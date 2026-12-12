@@ -2,20 +2,22 @@ use app::auto_discovery;
 use app::cli::{self, Command, PanelOptions, Target};
 use app::cpu::process_cpu_time;
 use app::discovery::{
-    ChosenSession, WaitFilter, resolve_all, resolve_with_root, try_resolve_waiting_all,
-    try_resolve_waiting_with_root,
+    ChosenSession, SourceChoice, WaitFilter, resolve_all, resolve_with_root,
+    try_resolve_waiting_all, try_resolve_waiting_with_root,
 };
 use app::headless;
 use app::launch;
 use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL};
 use app::opencode::default_opencode_root;
-use app::polling::POLL_INTERVAL;
+use app::polling::{POLL_INTERVAL, Poller};
 use app::tui::config::config_from_environment;
 use app::tui::cpu_meter::Meter;
-use app::tui::event_loop::{self, Parameters};
+use app::tui::event_loop::{self, Parameters, RuntimeOptions, WaitingInfo};
 use app::tui::frame::{reset_slow_path_counter, strings_on_slow_path};
+use app::tui::layout::DEFAULT_TARGET_LOG_LINES;
 use app::tui::term_gfx::GfxSession;
 use app::tui::terminal::{Guard, RealEnvironment, install_panic_hook, install_signal_handlers};
+use domain::SessionPlatform;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::collections::HashSet;
@@ -242,6 +244,40 @@ fn try_choose_waiting(
     .map_err(|e| Failure::Execution(e.to_string()))
 }
 
+fn build_waiting_info(target: &Target, opts: &PanelOptions) -> WaitingInfo {
+    let (platform, source_name) = match target.source {
+        SourceChoice::Claude => (Some(SessionPlatform::ClaudeCode), Some("claude")),
+        SourceChoice::Antigravity => (Some(SessionPlatform::Antigravity), Some("antigravity")),
+        SourceChoice::OpenCode => (Some(SessionPlatform::OpenCode), Some("opencode")),
+        SourceChoice::Auto => (None, None),
+    };
+    let project_name = target
+        .request
+        .project
+        .as_deref()
+        .unwrap_or(&target.request.current_dir)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty());
+    let label = match (source_name, project_name) {
+        (Some(src), _) => src.to_owned(),
+        (None, _) if target.request.session.is_some() => target
+            .request
+            .session
+            .clone()
+            .unwrap_or_else(|| "session".to_owned()),
+        (None, Some(proj)) => proj.to_owned(),
+        (None, None) => "session".to_owned(),
+    };
+    let message = match (source_name, opts.wait_new) {
+        (Some(src), true) => format!("waiting for new {src} session..."),
+        (Some(src), false) => format!("waiting for {src} session..."),
+        (None, true) => "waiting for new session...".to_owned(),
+        (None, false) => "waiting for session...".to_owned(),
+    };
+    WaitingInfo::new(label, platform, message)
+}
+
 fn read_error(chosen: &ChosenSession, e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::PermissionDenied => {
@@ -253,9 +289,9 @@ fn read_error(chosen: &ChosenSession, e: &io::Error) -> String {
 
 fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     let waiting_mode = opts.wait || opts.wait_new;
-    let initial_chosen = if waiting_mode {
-        let filter = build_wait_filter(opts);
-        try_choose_waiting(target, &filter)?
+    let wait_filter = waiting_mode.then(|| build_wait_filter(opts));
+    let initial_chosen = if let Some(filter) = wait_filter.as_ref() {
+        try_choose_waiting(target, filter)?
     } else {
         Some(choose(target)?)
     };
@@ -267,32 +303,36 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
                 .to_owned(),
         ));
     }
-    let Some(chosen) = initial_chosen else {
-        // wired after tui-author merge: invoke `event_loop::run_waiting` polling `try_choose_waiting`
-        // until the session transcript appears instead of returning early here.
-        return Err(Failure::Execution(
-            "no matching session yet (waiting TUI attaches once tui-author's run_waiting is merged)"
-                .to_owned(),
-        ));
-    };
+
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let configuracao = config_from_environment(xdg.as_deref(), home.as_deref());
 
-    // The history load comes before taking over the terminal: an error here
-    // comes out on the normal screen, readable.
-    let (mut poller, mut observer) =
-        Observer::start_for_session(&chosen, POLL_INTERVAL, STALENESS_INTERVAL, DEFAULT_LOG_CAP)
-            .map_err(|e| Failure::Execution(read_error(&chosen, &e)))?;
+    // When a session already exists, load its history before taking over the terminal:
+    // an error here comes out on the normal screen, readable.
+    let mut attached = match initial_chosen {
+        Some(chosen) => Some(
+            Observer::start_for_session(
+                &chosen,
+                POLL_INTERVAL,
+                STALENESS_INTERVAL,
+                DEFAULT_LOG_CAP,
+            )
+            .map_err(|e| Failure::Execution(read_error(&chosen, &e)))?,
+        ),
+        None => None,
+    };
 
     let mut parameters = Parameters::from_config(configuracao);
     if opts.logs {
         parameters.initial_view.boxes_only = false;
     }
-    // wired after tui-author merge: construct `event_loop::RuntimeOptions` from
-    // `opts.{tmux_auto_resize, tmux_pane, log_lines, watch_pid}` and call
-    // `event_loop::run_with_options` (or `event_loop::run_waiting` with `WaitingInfo`
-    // + `try_choose_waiting` when `waiting_mode && initial_chosen.is_none()`).
+    let runtime_options = RuntimeOptions {
+        tmux_auto_resize: opts.tmux_auto_resize,
+        tmux_pane: opts.tmux_pane.clone(),
+        target_log_lines: opts.log_lines.unwrap_or(DEFAULT_TARGET_LOG_LINES),
+        watch_pid: opts.watch_pid,
+    };
     let terminal_failure = |e: io::Error| Failure::Execution(format!("terminal error: {e}"));
 
     install_panic_hook();
@@ -309,15 +349,51 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
         reset_slow_path_counter();
         let cpu_start = process_cpu_time();
         let start = Instant::now();
-        let loop_result = event_loop::run_with_gfx(
-            &mut terminal,
-            &mut environment,
-            &mut poller,
-            &mut observer,
-            &mut meter,
-            &parameters,
-            Some(&mut gfx),
-        );
+        let loop_result = match attached.as_mut() {
+            Some((poller, observer)) => event_loop::run_with_options(
+                &mut terminal,
+                &mut environment,
+                poller,
+                observer,
+                &mut meter,
+                &parameters,
+                &runtime_options,
+                Some(&mut gfx),
+            ),
+            None => {
+                let waiting = build_waiting_info(target, opts);
+                let filter = wait_filter.as_ref().expect("waiting_mode implies filter");
+                let probe = || -> io::Result<Option<(Poller, Observer)>> {
+                    let chosen = match try_choose_waiting(target, filter) {
+                        Ok(Some(chosen)) => chosen,
+                        Ok(None) => return Ok(None),
+                        Err(Failure::Execution(msg) | Failure::Usage(msg)) => {
+                            return Err(io::Error::other(msg));
+                        }
+                    };
+                    match Observer::start_for_session(
+                        &chosen,
+                        POLL_INTERVAL,
+                        STALENESS_INTERVAL,
+                        DEFAULT_LOG_CAP,
+                    ) {
+                        Ok(pair) => Ok(Some(pair)),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                        Err(e) => Err(io::Error::new(e.kind(), read_error(&chosen, &e))),
+                    }
+                };
+                event_loop::run_waiting(
+                    &mut terminal,
+                    &mut environment,
+                    waiting,
+                    probe,
+                    &mut meter,
+                    &parameters,
+                    &runtime_options,
+                    Some(&mut gfx),
+                )
+            }
+        };
         // `Guard` restores the cursor and screen; if `stdout` is already closed
         // (e.g., terminal hangup), `ratatui::Terminal::drop` would `eprintln!` and
         // panic when `show_cursor()` fails on a dead PTY.

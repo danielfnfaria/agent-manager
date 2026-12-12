@@ -484,3 +484,196 @@ fn waiting_discovery_claude_antigravity_and_opencode() {
     .expect("should detect new opencode session");
     assert_eq!(found.session.as_str(), "ses_new");
 }
+
+#[test]
+fn panel_wait_mode_without_session_reaches_terminal_check_not_discovery_error() {
+    let tmp = TempDir::new();
+    let claude_root = tmp.path().join("claude");
+    std::fs::create_dir_all(&claude_root).unwrap();
+
+    let output = binary()
+        .args([
+            "--wait",
+            "--logs",
+            "--source",
+            "claude",
+            "--session",
+            "11111111-2222-4333-8444-555555555555",
+            "--root",
+        ])
+        .arg(&claude_root)
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_ne!(output.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("interactive terminal"),
+        "expected terminal check rather than discovery error, got: {err}"
+    );
+}
+
+#[test]
+fn waiting_tui_transitions_to_live_session_when_transcript_appears() {
+    use app::discovery::{
+        Request, SourceChoice, WaitFilter, project_dir_name, try_resolve_waiting_all,
+    };
+    use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL};
+    use app::polling::POLL_INTERVAL;
+    use app::tui::cpu_meter::Meter;
+    use app::tui::event_loop::{Environment, Parameters, RuntimeOptions, WaitingInfo, run_waiting};
+    use app::tui::keys::Input as KeyInput;
+    use app::tui::layout::View;
+    use app::tui::theme::Theme;
+    use chrono::{DateTime, Utc};
+    use domain::SessionPlatform;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::io;
+    use std::time::Duration;
+
+    struct ScriptedEnv {
+        now: Duration,
+        base: DateTime<Utc>,
+        events: VecDeque<(Duration, KeyInput)>,
+    }
+
+    impl Environment for ScriptedEnv {
+        fn now(&self) -> Duration {
+            self.now
+        }
+        fn now_utc(&self) -> DateTime<Utc> {
+            self.base + self.now
+        }
+        fn wait(&mut self, limit: Duration) -> io::Result<Option<KeyInput>> {
+            assert!(
+                self.now < Duration::from_secs(60),
+                "scripted loop did not terminate"
+            );
+            let deadline = self.now + limit;
+            match self.events.front() {
+                Some((when, _)) if *when <= deadline => {
+                    let (when, input) = self.events.pop_front().unwrap();
+                    self.now = self.now.max(when);
+                    Ok(Some(input))
+                }
+                _ => {
+                    self.now = deadline;
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    let tmp = TempDir::new();
+    let claude_root = tmp.path().join("claude");
+    let project = tmp.path().join("repo");
+    let proj_dir = claude_root
+        .join("projects")
+        .join(project_dir_name(&project.to_string_lossy()));
+    fs::create_dir_all(&proj_dir).unwrap();
+    fs::create_dir_all(&project).unwrap();
+
+    let session_uuid = "99999999-8888-4777-8666-555555555555";
+    let transcript = proj_dir.join(format!("{session_uuid}.jsonl"));
+    let request = Request {
+        session: Some(session_uuid.to_owned()),
+        project: Some(project.clone()),
+        current_dir: project,
+        ..Request::default()
+    };
+    let filter = WaitFilter::default();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 14)).unwrap();
+    let mut env = ScriptedEnv {
+        now: Duration::ZERO,
+        base: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+        events: VecDeque::from([(Duration::from_millis(800), KeyInput::character('q'))]),
+    };
+    let mut meter = Meter::new(|| None, Duration::from_secs(1));
+    let params = Parameters {
+        frame_rate: 4,
+        theme: Theme::default(),
+        config_warnings: Vec::new(),
+        initial_view: View {
+            boxes_only: false,
+            hide_bars: true,
+            border_info: true,
+            ..View::default()
+        },
+    };
+    let options = RuntimeOptions::default();
+
+    let mut attempts = 0u32;
+    let outcome = run_waiting::<_, _, _, io::Sink, _>(
+        &mut terminal,
+        &mut env,
+        WaitingInfo::new(
+            "claude",
+            Some(SessionPlatform::ClaudeCode),
+            "waiting for claude session...",
+        ),
+        || {
+            attempts += 1;
+            if attempts == 2 {
+                // Simulate Claude creating its transcript on disk mid-wait.
+                fs::write(
+                    &transcript,
+                    concat!(
+                        "{\"type\":\"user\",\"timestamp\":\"2026-12-12T20:00:00Z\",\"sessionId\":\"99999999-8888-4777-8666-555555555555\",\"cwd\":\"/tmp/repo\",\"message\":{\"role\":\"user\",\"content\":\"hello from launch\"}}\n",
+                        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-12T20:00:01Z\",\"sessionId\":\"99999999-8888-4777-8666-555555555555\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"attached live!\"}]}}\n"
+                    ),
+                )?;
+            }
+            let Some(chosen) = try_resolve_waiting_all(
+                Some(&claude_root),
+                None,
+                None,
+                SourceChoice::Claude,
+                &request,
+                &filter,
+            )
+            .map_err(|e| io::Error::other(e.to_string()))?
+            else {
+                return Ok(None);
+            };
+            Observer::start_for_session(
+                &chosen,
+                POLL_INTERVAL,
+                STALENESS_INTERVAL,
+                DEFAULT_LOG_CAP,
+            )
+            .map(Some)
+        },
+        &mut meter,
+        &params,
+        &options,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(attempts, 2, "probe should stop once attached");
+    assert!(outcome.draws >= 2, "expected waiting draw + live draw");
+
+    let buf = terminal.backend().buffer();
+    let w = buf.area.width as usize;
+    let screen: String = buf
+        .content()
+        .chunks(w.max(1))
+        .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !screen.contains("waiting for claude session..."),
+        "waiting placeholder should be replaced after attach:\n{screen}"
+    );
+    assert!(
+        screen.contains("attached live!") || screen.contains("opus-4.6"),
+        "expected live transcript content after attach:\n{screen}"
+    );
+}
