@@ -16,3 +16,4 @@ pub mod swarm_art;
 pub mod term_gfx;
 pub mod terminal;
 pub mod theme;
+pub mod tmux_resize;

@@ -34,6 +34,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Floor of the log in the vertical contest (spec: "Altura disputada", contested height).
 pub const LOG_FLOOR: u16 = 4;
+/// Default number of visible log entry lines targeted by dynamic auto-resize.
+pub const DEFAULT_TARGET_LOG_LINES: u16 = 5;
 const TITLE_HEIGHT: u16 = 1;
 const LEGEND_HEIGHT: u16 = 1;
 /// Only the status bar: what separates the log from what comes above it is the
@@ -270,6 +272,65 @@ impl Snapshot {
             tick: 0,
             graph_height: None,
             session_color: state.session_color().cloned(),
+            console: Console::Closed,
+        }
+    }
+
+    /// Builds a clean placeholder snapshot for waiting/late-attach mode before a
+    /// transcript appears on disk. Keeps the same outer border title, provider
+    /// root card, and (when logs are enabled) dotted divider + helpful log line
+    /// so transitioning to live observation is seamless with no layout jump.
+    pub fn waiting(
+        label: impl Into<String>,
+        platform: Option<SessionPlatform>,
+        message: impl Into<String>,
+        theme: Theme,
+        view: View,
+        now: DateTime<Utc>,
+        cpu: Option<f64>,
+    ) -> Self {
+        let label = label.into();
+        let message = message.into();
+        let tree = Tree::build(
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            now,
+            chrono::TimeDelta::seconds(300),
+        );
+        let log_entries = if message.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![LogEntry {
+                timestamp: now,
+                seq: 0,
+                origin: Origin::Main,
+                kind: LogKind::Assistant,
+                text: message,
+            }]
+        };
+        Self {
+            session: MainSession {
+                title: Some(label),
+                platform,
+                busy: false,
+                ..MainSession::default()
+            },
+            counts: tree.counts(),
+            tree,
+            log_entries,
+            tokens: Tokens::ZERO,
+            warnings: Vec::new(),
+            config_warnings: Vec::new(),
+            unrecognized: 0,
+            malformed: 0,
+            view,
+            theme,
+            now,
+            cpu,
+            tick: 0,
+            graph_height: None,
+            session_color: None,
             console: Console::Closed,
         }
     }
@@ -1425,6 +1486,74 @@ fn outline_fits(width: u16, height: u16) -> bool {
     width >= MIN_OUTLINE_WIDTH && height >= MIN_OUTLINE_HEIGHT
 }
 
+/// Pure desired pane height for `snapshot` at `width` columns, targeting
+/// `target_log_lines` visible log entries and capped by `max_height`.
+///
+/// Depends strictly on `(snapshot, width, target_log_lines, max_height)` —
+/// never on the terminal's current height — so tmux auto-resizing converges in
+/// one step without `SIGWINCH` oscillation loops.
+pub fn desired_height(
+    snapshot: &Snapshot,
+    width: u16,
+    target_log_lines: u16,
+    max_height: u16,
+) -> u16 {
+    if max_height == 0 {
+        return 0;
+    }
+
+    let has_outline = width >= MIN_OUTLINE_WIDTH;
+    let outline_rows: u16 = if has_outline { 2 } else { 0 };
+    let inner_w = if has_outline {
+        width.saturating_sub(4)
+    } else {
+        width
+    };
+    let tree = Graph::new(snapshot);
+
+    let total = if snapshot.view.boxes_only {
+        let console_h = u16::from(snapshot.console.is_open());
+        let help_h = if snapshot.view.help {
+            (2 + SHORTCUTS.len()) as u16
+        } else {
+            0
+        };
+        let chrome = outline_rows
+            .saturating_add(console_h)
+            .saturating_add(help_h);
+        let avail_graph_h = max_height.saturating_sub(chrome).max(1);
+        let graph_h = tree.requested_height_in(inner_w, avail_graph_h).max(1);
+        chrome.saturating_add(graph_h)
+    } else {
+        let has_warning = !snapshot.config_warnings.is_empty();
+        let has_failure = !snapshot.warnings.is_empty();
+        let full_footer = FOOTER_HEIGHT + u16::from(has_warning) + u16::from(has_failure);
+        let bars_h = if snapshot.view.hide_bars {
+            u16::from(snapshot.console.is_open())
+        } else {
+            TITLE_HEIGHT.saturating_add(full_footer)
+        };
+        let log_block_h = if target_log_lines >= LOG_FLOOR {
+            // Includes the 1-row dotted ruler (`┈┈┈`) drawn when `log_h > LOG_FLOOR`.
+            target_log_lines.saturating_add(1)
+        } else {
+            target_log_lines
+        };
+        let chrome = outline_rows
+            .saturating_add(bars_h)
+            .saturating_add(LEGEND_HEIGHT)
+            .saturating_add(log_block_h);
+        let avail_graph_h = max_height.saturating_sub(chrome).max(1);
+        let graph_h = match snapshot.graph_height {
+            Some(chosen) => chosen.max(1),
+            None => tree.requested_height_in(inner_w, avail_graph_h).max(1),
+        };
+        chrome.saturating_add(graph_h)
+    };
+
+    total.min(max_height).max(1)
+}
+
 fn inner_layout(i: &Snapshot, width: u16, height: u16, stage: Option<Stage>) -> Frame {
     let cols = width as usize;
     let has_warning = !i.config_warnings.is_empty();
@@ -1673,5 +1802,265 @@ fn inner_layout(i: &Snapshot, width: u16, height: u16, stage: Option<Stage>) -> 
         corner_logo: None,
         text: i.theme.text,
         background: i.theme.background,
+    }
+}
+
+#[cfg(test)]
+mod desired_height_tests {
+    use super::*;
+    use chrono::TimeDelta;
+    use domain::{AgentId, AgentMeta, AgentNode};
+
+    fn fixed_now() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("valid timestamp")
+    }
+
+    fn barless_log_view() -> View {
+        View {
+            boxes_only: false,
+            hide_bars: true,
+            border_info: true,
+            ..View::default()
+        }
+    }
+
+    fn full_bars_view() -> View {
+        View {
+            boxes_only: false,
+            hide_bars: false,
+            border_info: true,
+            ..View::default()
+        }
+    }
+
+    fn boxes_only_view() -> View {
+        View {
+            boxes_only: true,
+            hide_bars: true,
+            border_info: true,
+            ..View::default()
+        }
+    }
+
+    fn make_agent(id: &str, desc: &str, now: DateTime<Utc>) -> AgentNode {
+        AgentNode {
+            id: AgentId::new(id),
+            meta: Some(AgentMeta {
+                kind: Some("worker".into()),
+                description: Some(desc.into()),
+                tool_use_id: None,
+                depth: Some(1),
+                parent: None,
+                model: Some("claude-sonnet-4-6".into()),
+                finished: None,
+                stopped_by_user: None,
+            }),
+            meta_mtime: Some(now),
+            transcript_mtime: Some(now - TimeDelta::seconds(1)),
+        }
+    }
+
+    fn snapshot_with_agents(
+        view: View,
+        platform: Option<SessionPlatform>,
+        nodes: &[AgentNode],
+    ) -> Snapshot {
+        let now = fixed_now();
+        let tree = Tree::build(
+            nodes,
+            &HashMap::new(),
+            &HashMap::new(),
+            now,
+            TimeDelta::seconds(300),
+        );
+        Snapshot {
+            session: MainSession {
+                id: Some("sess-1".into()),
+                title: Some("demo".into()),
+                platform,
+                model: Some("claude-opus-4-6".into()),
+                effort: Some("high".into()),
+                busy: true,
+                ..MainSession::default()
+            },
+            counts: tree.counts(),
+            tree,
+            log_entries: Vec::new(),
+            tokens: Tokens::ZERO,
+            warnings: Vec::new(),
+            config_warnings: Vec::new(),
+            unrecognized: 0,
+            malformed: 0,
+            view,
+            theme: Theme::default(),
+            now,
+            cpu: None,
+            tick: 0,
+            graph_height: None,
+            session_color: None,
+            console: Console::Closed,
+        }
+    }
+
+    #[test]
+    fn single_agent_barless_log_mode_accounts_for_outline_legend_graph_and_ruler() {
+        let snap = snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let inner_w = 120u16 - 4;
+        let graph_h = Graph::new(&snap).requested_height_in(inner_w, 24);
+
+        // target_log_lines = 5 (>= LOG_FLOOR=4) => 6 rows (1 ruler + 5 entries)
+        // total = 2 (outline) + 1 (legend) + 6 (log) + graph_h
+        assert_eq!(desired_height(&snap, 120, 5, 24), 2 + 1 + 6 + graph_h);
+
+        // target_log_lines = 4 (== LOG_FLOOR) => 5 rows (1 ruler + 4 entries)
+        assert_eq!(desired_height(&snap, 120, 4, 24), 2 + 1 + 5 + graph_h);
+
+        // target_log_lines = 3 (< LOG_FLOOR) => 3 rows (no ruler)
+        assert_eq!(desired_height(&snap, 120, 3, 24), 2 + 1 + 3 + graph_h);
+
+        // Rendered layout at desired_height includes outer border and dotted log ruler.
+        let h = desired_height(&snap, 120, 5, 24);
+        let frame = layout(&snap, 120, h);
+        assert!(frame.outline.is_some());
+        let log_block = frame.block(Region::Log).expect("log block");
+        assert_eq!(log_block.area.height, 6);
+        assert!(log_block.lines.first().is_none_or(|l| l.starts_with('┈')));
+    }
+
+    #[test]
+    fn full_bars_mode_adds_title_and_footer_over_barless_mode() {
+        let barless =
+            snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let full = snapshot_with_agents(full_bars_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        assert_eq!(
+            desired_height(&full, 120, 5, 30),
+            desired_height(&barless, 120, 5, 30) + 2
+        );
+    }
+
+    #[test]
+    fn boxes_only_toggle_shrinks_height_by_omitting_legend_and_log() {
+        let with_logs =
+            snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let boxes_only =
+            snapshot_with_agents(boxes_only_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let h_logs = desired_height(&with_logs, 120, 5, 24);
+        let h_boxes = desired_height(&boxes_only, 120, 5, 24);
+        assert!(
+            h_boxes < h_logs,
+            "boxes={h_boxes} should be < logs={h_logs}"
+        );
+        // Difference is exactly LEGEND_HEIGHT (1) + log_block_h (6) = 7 rows.
+        assert_eq!(h_logs - h_boxes, 7);
+    }
+
+    #[test]
+    fn open_console_adds_one_row_in_barless_and_boxes_only_but_not_full_bars() {
+        let barless =
+            snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let barless_console = barless.clone().with_console(Console::open());
+        assert_eq!(
+            desired_height(&barless_console, 120, 5, 30),
+            desired_height(&barless, 120, 5, 30) + 1
+        );
+
+        let boxes = snapshot_with_agents(boxes_only_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let boxes_console = boxes.clone().with_console(Console::open());
+        assert_eq!(
+            desired_height(&boxes_console, 120, 5, 30),
+            desired_height(&boxes, 120, 5, 30) + 1
+        );
+
+        // Full bars mode: console replaces the existing status bar line.
+        let full = snapshot_with_agents(full_bars_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let full_console = full.clone().with_console(Console::open());
+        assert_eq!(
+            desired_height(&full_console, 120, 5, 30),
+            desired_height(&full, 120, 5, 30)
+        );
+    }
+
+    #[test]
+    fn multi_subagent_grows_and_wraps_within_max_height() {
+        let now = fixed_now();
+        let single =
+            snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let three_nodes = vec![
+            make_agent("a1", "task one", now),
+            make_agent("a2", "task two", now),
+            make_agent("a3", "task three", now),
+        ];
+        let multi = snapshot_with_agents(
+            barless_log_view(),
+            Some(SessionPlatform::ClaudeCode),
+            &three_nodes,
+        );
+
+        let h_single = desired_height(&single, 160, 5, 30);
+        let h_multi = desired_height(&multi, 160, 5, 30);
+        assert!(
+            h_multi > h_single,
+            "3 subagents ({h_multi}) should request more rows than solo ({h_single})"
+        );
+
+        // When bounded by a tighter max_height (e.g. 20), 1-level fan-out wraps across
+        // columns in wide terminals instead of blindly hitting the ceiling.
+        let six_nodes: Vec<AgentNode> = (0..6)
+            .map(|i| make_agent(&format!("w{i}"), &format!("worker {i}"), now))
+            .collect();
+        let crowded = snapshot_with_agents(
+            barless_log_view(),
+            Some(SessionPlatform::ClaudeCode),
+            &six_nodes,
+        );
+        let h_capped = desired_height(&crowded, 180, 5, 22);
+        assert!(h_capped <= 22);
+        assert!(h_capped >= h_single);
+    }
+
+    #[test]
+    fn narrow_width_omits_outline_and_zero_max_returns_zero() {
+        let snap = snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        assert_eq!(desired_height(&snap, 120, 5, 0), 0);
+
+        let narrow_w = MIN_OUTLINE_WIDTH - 1;
+        let graph_h = Graph::new(&snap).requested_height_in(narrow_w, 24);
+        assert_eq!(desired_height(&snap, narrow_w, 5, 24), 1 + 6 + graph_h);
+    }
+
+    #[test]
+    fn waiting_snapshot_renders_clean_border_divider_and_message() {
+        let now = fixed_now();
+        let snap = Snapshot::waiting(
+            "claude",
+            Some(SessionPlatform::ClaudeCode),
+            "waiting for claude session...",
+            Theme::default(),
+            barless_log_view(),
+            now,
+            None,
+        );
+        let h = desired_height(&snap, 100, 5, 24);
+        assert!(h >= MIN_OUTLINE_HEIGHT);
+        let frame = layout(&snap, 100, h);
+        assert!(frame.outline.is_some());
+        assert!(
+            frame
+                .outline_text
+                .top
+                .as_deref()
+                .is_some_and(|t| t.contains("claude")),
+            "top border should display label: {:?}",
+            frame.outline_text.top
+        );
+        let log_text = frame.text(Region::Log);
+        assert!(
+            log_text.contains('┈'),
+            "expected dotted divider:\n{log_text}"
+        );
+        assert!(
+            log_text.contains("waiting for claude session..."),
+            "expected waiting message:\n{log_text}"
+        );
     }
 }

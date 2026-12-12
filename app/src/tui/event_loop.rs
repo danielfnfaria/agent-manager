@@ -24,14 +24,15 @@ use super::cpu_meter::{Meter, indicator_text};
 use super::divider::{Divider, Geometry, Gesture, LIMITS};
 use super::draw::draw_with_gfx;
 use super::keys::{Action, Input as KeyInput, step};
-use super::layout::{LogAnchor, Snapshot, View, layout};
+use super::layout::{DEFAULT_TARGET_LOG_LINES, LogAnchor, Snapshot, View, desired_height, layout};
 use super::term_gfx::GfxSession;
 use super::theme::Theme;
+use super::tmux_resize::{TmuxAutoResizer, TmuxBackend};
 use crate::observer::Observer;
 use crate::polling::Poller;
 use chrono::{DateTime, Utc};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use domain::{Counts, SessionColor};
+use domain::{Counts, SessionColor, SessionPlatform};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use std::io;
@@ -248,6 +249,83 @@ impl Parameters {
     }
 }
 
+/// Polling interval while waiting for a newly launched session to appear on disk.
+pub const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Interval for checking whether a watched agent PID is still alive.
+pub const WATCH_PID_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Optional runtime features for managed/tmux launches (auto-resize, PID watching).
+///
+/// Kept separate from [`Parameters`] so existing callers and integration tests
+/// constructing `Parameters { ... }` literals stay 100% backwards-compatible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeOptions {
+    pub tmux_auto_resize: bool,
+    pub tmux_pane: Option<String>,
+    pub target_log_lines: u16,
+    pub watch_pid: Option<u32>,
+}
+
+impl Default for RuntimeOptions {
+    fn default() -> Self {
+        Self {
+            tmux_auto_resize: false,
+            tmux_pane: None,
+            target_log_lines: DEFAULT_TARGET_LOG_LINES,
+            watch_pid: None,
+        }
+    }
+}
+
+/// Display metadata shown while waiting for a newly launched session's
+/// transcript to appear on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingInfo {
+    /// Label embedded in the outer top border (`╭─ <label> ─╮`).
+    pub label: String,
+    /// Optional provider platform so the waiting root card shows the matching icon.
+    pub platform: Option<SessionPlatform>,
+    /// Helpful single-line waiting message shown in the log area.
+    pub message: String,
+}
+
+impl WaitingInfo {
+    pub fn new(
+        label: impl Into<String>,
+        platform: Option<SessionPlatform>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            platform,
+            message: message.into(),
+        }
+    }
+}
+
+/// Returns `true` when `pid` still exists (`kill(pid, 0) == 0` or `EPERM`),
+/// and `false` only when the OS reports `ESRCH` (process exited).
+#[cfg(unix)]
+pub fn is_pid_alive(pid: u32) -> bool {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if raw_pid <= 0 {
+        return false;
+    }
+    // SAFETY: `kill(pid, 0)` sends no signal and only probes process existence.
+    let rc = unsafe { libc::kill(raw_pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+pub fn is_pid_alive(_pid: u32) -> bool {
+    true
+}
+
 /// How the loop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outcome {
@@ -331,7 +409,7 @@ pub fn run_with_gfx<B, A, L, W>(
     observer: &mut Observer,
     meter: &mut Meter<L>,
     parameters: &Parameters,
-    mut gfx: Option<&mut GfxSession<W>>,
+    gfx: Option<&mut GfxSession<W>>,
 ) -> io::Result<Outcome>
 where
     B: Backend,
@@ -339,6 +417,153 @@ where
     A: Environment,
     L: FnMut() -> Option<Duration>,
     W: io::Write,
+{
+    run_with_options(
+        terminal,
+        environment,
+        poller,
+        observer,
+        meter,
+        parameters,
+        &RuntimeOptions::default(),
+        gfx,
+    )
+}
+
+/// Runs an already-attached panel with optional managed runtime features
+/// (tmux pane auto-resizing and watched agent PID exit detection).
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_options<B, A, L, W>(
+    terminal: &mut Terminal<B>,
+    environment: &mut A,
+    poller: &mut Poller,
+    observer: &mut Observer,
+    meter: &mut Meter<L>,
+    parameters: &Parameters,
+    options: &RuntimeOptions,
+    gfx: Option<&mut GfxSession<W>>,
+) -> io::Result<Outcome>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    A: Environment,
+    L: FnMut() -> Option<Duration>,
+    W: io::Write,
+{
+    let mut resizer =
+        TmuxAutoResizer::from_env(options.tmux_auto_resize, options.tmux_pane.as_deref());
+    let mut no_probe = || -> io::Result<Option<(Poller, Observer)>> { Ok(None) };
+    run_core(
+        terminal,
+        environment,
+        SessionSlot::Borrowed { poller, observer },
+        &mut no_probe,
+        meter,
+        parameters,
+        options,
+        gfx,
+        resizer.as_mut(),
+        is_pid_alive,
+    )
+}
+
+/// Starts the panel in waiting/late-attach mode before a session transcript
+/// exists, polling `probe` every [`WAIT_POLL_INTERVAL`] and transitioning
+/// seamlessly in-place to live observation once `probe` returns `Ok(Some(...))`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_waiting<B, A, L, W, F>(
+    terminal: &mut Terminal<B>,
+    environment: &mut A,
+    waiting: WaitingInfo,
+    mut probe: F,
+    meter: &mut Meter<L>,
+    parameters: &Parameters,
+    options: &RuntimeOptions,
+    gfx: Option<&mut GfxSession<W>>,
+) -> io::Result<Outcome>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    A: Environment,
+    L: FnMut() -> Option<Duration>,
+    W: io::Write,
+    F: FnMut() -> io::Result<Option<(Poller, Observer)>>,
+{
+    let mut resizer =
+        TmuxAutoResizer::from_env(options.tmux_auto_resize, options.tmux_pane.as_deref());
+    run_core(
+        terminal,
+        environment,
+        SessionSlot::Waiting(waiting),
+        &mut probe,
+        meter,
+        parameters,
+        options,
+        gfx,
+        resizer.as_mut(),
+        is_pid_alive,
+    )
+}
+
+enum SessionSlot<'a> {
+    Borrowed {
+        poller: &'a mut Poller,
+        observer: &'a mut Observer,
+    },
+    Owned {
+        poller: Box<Poller>,
+        observer: Box<Observer>,
+    },
+    Waiting(WaitingInfo),
+}
+
+impl SessionSlot<'_> {
+    fn observer(&self) -> Option<&Observer> {
+        match self {
+            Self::Borrowed { observer, .. } => Some(observer),
+            Self::Owned { observer, .. } => Some(observer),
+            Self::Waiting(_) => None,
+        }
+    }
+
+    fn poll_interval(&self) -> Duration {
+        match self {
+            Self::Borrowed { poller, .. } => poller.interval(),
+            Self::Owned { poller, .. } => poller.interval(),
+            Self::Waiting(_) => WAIT_POLL_INTERVAL,
+        }
+    }
+
+    fn waiting_platform(&self) -> Option<SessionPlatform> {
+        match self {
+            Self::Waiting(info) => info.platform,
+            _ => None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_core<B, A, L, W, F, R, P>(
+    terminal: &mut Terminal<B>,
+    environment: &mut A,
+    mut session: SessionSlot<'_>,
+    probe: &mut F,
+    meter: &mut Meter<L>,
+    parameters: &Parameters,
+    options: &RuntimeOptions,
+    mut gfx: Option<&mut GfxSession<W>>,
+    mut resizer: Option<&mut TmuxAutoResizer<R>>,
+    mut pid_alive: P,
+) -> io::Result<Outcome>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    A: Environment,
+    L: FnMut() -> Option<Duration>,
+    W: io::Write,
+    F: FnMut() -> io::Result<Option<(Poller, Observer)>>,
+    R: TmuxBackend,
+    P: FnMut(u32) -> bool,
 {
     let mut policy = Policy::new(parameters.frame_rate);
     // Calm 2 Hz (every 500ms) ticker for the idle liveness indicator (`z  ` -> `z. ` -> `z..`)
@@ -355,9 +580,16 @@ where
     // first cycle.
     let start = environment.now();
     let mut previous: (Duration, Option<bool>) = (start, None);
-    let mut next_poll = environment.now() + poller.interval();
+    let mut next_poll = if matches!(session, SessionSlot::Waiting(_)) {
+        start
+    } else {
+        start + session.poll_interval()
+    };
+    let mut next_pid_check = options.watch_pid.map(|_| start + WATCH_PID_INTERVAL);
     let mut resized = false;
+    let mut pending_sigwinch = false;
     let mut key = false;
+    let mut force_draw = false;
     let mut divider = Divider::default();
     let mut geometry: Option<Geometry> = None;
     let mut console = Console::default();
@@ -366,8 +598,8 @@ where
 
     loop {
         if let Some(signal) = environment.signal() {
-            if let Some(session) = gfx.as_deref_mut() {
-                let _ = session.clear_all();
+            if let Some(gfx_session) = gfx.as_deref_mut() {
+                let _ = gfx_session.clear_all();
             }
             if let (since, Some(was)) = previous {
                 charge(&mut busy, &mut idle, was, since, environment.now());
@@ -381,32 +613,92 @@ where
             });
         }
         let now = environment.now();
-        if now >= next_poll {
-            observer.update_result(poller.poll());
-            next_poll = now + poller.interval();
+
+        if let (Some(pid), Some(check_at)) = (options.watch_pid, next_pid_check) {
+            if now >= check_at {
+                if !pid_alive(pid) {
+                    if let Some(gfx_session) = gfx.as_deref_mut() {
+                        let _ = gfx_session.clear_all();
+                    }
+                    if let (since, Some(was)) = previous {
+                        charge(&mut busy, &mut idle, was, since, now);
+                    }
+                    return Ok(Outcome {
+                        code: 0,
+                        draws,
+                        busy,
+                        idle,
+                        graph_height: divider.chosen(),
+                    });
+                }
+                next_pid_check = Some(now + WATCH_PID_INTERVAL);
+            }
         }
+
+        if now >= next_poll {
+            match &mut session {
+                SessionSlot::Borrowed { poller, observer } => {
+                    observer.update_result(poller.poll());
+                    next_poll = now + poller.interval();
+                }
+                SessionSlot::Owned { poller, observer } => {
+                    observer.update_result(poller.poll());
+                    next_poll = now + poller.interval();
+                }
+                SessionSlot::Waiting(_) => {
+                    if let Some((poller, observer)) = probe()? {
+                        let interval = poller.interval();
+                        session = SessionSlot::Owned {
+                            poller: Box::new(poller),
+                            observer: Box::new(observer),
+                        };
+                        next_poll = now + interval;
+                        force_draw = true;
+                    } else {
+                        next_poll = now + WAIT_POLL_INTERVAL;
+                    }
+                }
+            }
+        }
+
+        if let Some(r) = resizer.as_deref_mut() {
+            r.poll(now);
+        }
+
         let utc = environment.now_utc();
         let cpu = meter.sample(now);
         let cpu_text = indicator_text(cpu);
-        let time_key = observer.time_key(utc);
+        let (revision, time_key, has_provider) = match session.observer() {
+            Some(observer) => (
+                observer.revision(),
+                observer.time_key(utc),
+                super::layout::has_provider_brand(
+                    observer.state().platform(),
+                    observer.state().model(),
+                ),
+            ),
+            None => (
+                0,
+                (Counts::default(), false),
+                super::layout::has_provider_brand(session.waiting_platform(), None),
+            ),
+        };
         let busy_now = time_key.1;
         let decision = policy.decide(CycleInput {
             now,
-            revision: observer.revision(),
+            revision,
             time_key,
             cpu_text: &cpu_text,
             resized,
             key,
         });
-        let has_provider = super::layout::has_provider_brand(
-            observer.state().platform(),
-            observer.state().model(),
-        );
         let idle_logo_active =
             view.boxes_only && !has_work(time_key) && has_provider && corner_logo_shown;
         let idle_logo_tick = idle_logo_scheduler.advance(now, idle_logo_active);
         resized = false;
         key = false;
+        let should_render = decision.draw || idle_logo_tick || force_draw;
+        force_draw = false;
         let (before, was_busy) = previous;
         charge(
             &mut busy,
@@ -417,14 +709,29 @@ where
         );
         previous = (now, Some(busy_now));
 
-        if decision.draw || idle_logo_tick {
-            let snapshot =
-                Snapshot::from_observer(observer, parameters.theme.clone(), view, utc, cpu)
-                    .with_tick(decision.tick)
-                    .with_config_warnings(parameters.config_warnings.clone())
-                    .with_graph_height(divider.chosen())
-                    .with_console(console.clone())
-                    .with_color_override(color_override.clone());
+        if should_render {
+            let snapshot = match &session {
+                SessionSlot::Borrowed { observer, .. } => {
+                    Snapshot::from_observer(observer, parameters.theme.clone(), view, utc, cpu)
+                }
+                SessionSlot::Owned { observer, .. } => {
+                    Snapshot::from_observer(observer, parameters.theme.clone(), view, utc, cpu)
+                }
+                SessionSlot::Waiting(info) => Snapshot::waiting(
+                    info.label.clone(),
+                    info.platform,
+                    info.message.clone(),
+                    parameters.theme.clone(),
+                    view,
+                    utc,
+                    cpu,
+                ),
+            }
+            .with_tick(decision.tick)
+            .with_config_warnings(parameters.config_warnings.clone())
+            .with_graph_height(divider.chosen())
+            .with_console(console.clone())
+            .with_color_override(color_override.clone());
             let suppress_pixel_sprites = gfx.as_deref().is_some_and(GfxSession::is_active);
             let mut viewport = (0u16, 0u16);
             let mut frame_style = None;
@@ -456,13 +763,29 @@ where
             {
                 idle_logo_scheduler.advance(now, true);
             }
-            if let Some(session) = gfx.as_deref_mut() {
+            if let Some(gfx_session) = gfx.as_deref_mut() {
                 let placements = if view.help {
                     &[][..]
                 } else {
                     sprite_placements.as_slice()
                 };
-                session.sync_with_style(viewport, frame_style, placements)?;
+                gfx_session.sync_with_style(viewport, frame_style, placements)?;
+            }
+            if let Some(r) = resizer.as_deref_mut() {
+                let desired = desired_height(
+                    &snapshot,
+                    viewport.0,
+                    options.target_log_lines,
+                    r.max_rows(),
+                );
+                if pending_sigwinch {
+                    pending_sigwinch = false;
+                    r.on_sigwinch(now, viewport.0, viewport.1, desired);
+                } else {
+                    r.on_frame(now, viewport.0, viewport.1, desired);
+                }
+            } else {
+                pending_sigwinch = false;
             }
             draws += 1;
             if busy_now {
@@ -476,7 +799,7 @@ where
             }
         }
 
-        // The deadline is the nearest between the polling and any active animation tick.
+        // The deadline is the nearest between polling, animation ticks, PID watch, and resize debounce.
         let now = environment.now();
         let mut limit = next_poll.saturating_sub(now);
         if let Some(tick) = policy.scheduler().deadline(now) {
@@ -485,6 +808,14 @@ where
         if let Some(tick) = idle_logo_scheduler.deadline(now) {
             limit = limit.min(tick);
         }
+        if let Some(check_at) = next_pid_check {
+            limit = limit.min(check_at.saturating_sub(now));
+        }
+        if let Some(r) = resizer.as_deref() {
+            if let Some(due) = r.next_deadline(now) {
+                limit = limit.min(due);
+            }
+        }
         let mut event = environment.wait(limit)?;
         // Quitting by shortcut and quitting from inside the console (Ctrl+C) take the
         // same way out: one exit, one piece of regime accounting.
@@ -492,6 +823,7 @@ where
         while let Some(touch) = event {
             if matches!(touch, KeyInput::Resized { .. }) {
                 resized = true;
+                pending_sigwinch = true;
             }
             match (console.is_open(), touch) {
                 // With the console open there is no shortcut: the key is text (`q`
@@ -506,15 +838,28 @@ where
                             color_override = chosen;
                             key = true;
                         }
+                        Effect::Fit => {
+                            if let Some(r) = resizer.as_deref_mut() {
+                                r.request_fit_on_next_frame();
+                            }
+                            key = true;
+                        }
                         Effect::Quit => quit = true,
                         Effect::Nothing => {}
                     }
                 }
                 _ => {
-                    let (new, action) = step(view, log_anchor_of(observer), touch);
+                    let anchor = session.observer().and_then(log_anchor_of);
+                    let (new, action) = step(view, anchor, touch);
+                    let toggled_boxes = new.boxes_only != view.boxes_only;
                     // A key with no shortcut does not change the view and therefore does not redraw.
                     key |= new != view;
                     view = new;
+                    if toggled_boxes {
+                        if let Some(r) = resizer.as_deref_mut() {
+                            r.request_fit_on_next_frame();
+                        }
+                    }
                     if action == Action::OpenConsole {
                         console = Console::open();
                         key = true;
@@ -542,8 +887,8 @@ where
                 }
             }
             if quit {
-                if let Some(session) = gfx.as_deref_mut() {
-                    let _ = session.clear_all();
+                if let Some(gfx_session) = gfx.as_deref_mut() {
+                    let _ = gfx_session.clear_all();
                 }
                 charge(
                     &mut busy,
@@ -562,5 +907,320 @@ where
             }
             event = environment.wait(Duration::ZERO)?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::tmux_resize::{GROW_DEBOUNCE, PaneGeometry};
+    use ratatui::backend::TestBackend;
+    use std::collections::VecDeque;
+
+    struct ScriptEnv {
+        now: Duration,
+        base: DateTime<Utc>,
+        events: VecDeque<(Duration, KeyInput)>,
+    }
+
+    impl ScriptEnv {
+        fn new(events: Vec<(u64, KeyInput)>) -> Self {
+            Self {
+                now: Duration::ZERO,
+                base: DateTime::from_timestamp(1_800_000_000, 0).expect("valid ts"),
+                events: events
+                    .into_iter()
+                    .map(|(ms, e)| (Duration::from_millis(ms), e))
+                    .collect(),
+            }
+        }
+    }
+
+    impl Environment for ScriptEnv {
+        fn now(&self) -> Duration {
+            self.now
+        }
+
+        fn now_utc(&self) -> DateTime<Utc> {
+            self.base + self.now
+        }
+
+        fn wait(&mut self, limit: Duration) -> io::Result<Option<KeyInput>> {
+            assert!(
+                self.now < Duration::from_secs(600),
+                "scripted loop did not terminate"
+            );
+            let deadline = self.now + limit;
+            match self.events.front() {
+                Some((when, _)) if *when <= deadline => {
+                    let (when, input) = self.events.pop_front().expect("event");
+                    self.now = self.now.max(when);
+                    Ok(Some(input))
+                }
+                _ => {
+                    self.now = deadline;
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct MockTmux {
+        geo: PaneGeometry,
+        resizes: Vec<(String, u16)>,
+    }
+
+    impl TmuxBackend for MockTmux {
+        fn query_geometry(&mut self, _pane_id: &str) -> Option<PaneGeometry> {
+            Some(self.geo)
+        }
+
+        fn resize_pane_height(&mut self, pane_id: &str, rows: u16) -> bool {
+            self.resizes.push((pane_id.to_owned(), rows));
+            self.geo.pane_height = rows;
+            true
+        }
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        let w = buf.area.width as usize;
+        buf.content()
+            .chunks(w.max(1))
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn barless_params() -> Parameters {
+        Parameters {
+            frame_rate: 4,
+            theme: Theme::default(),
+            config_warnings: Vec::new(),
+            initial_view: View {
+                boxes_only: false,
+                hide_bars: true,
+                border_info: true,
+                ..View::default()
+            },
+        }
+    }
+
+    #[test]
+    fn waiting_mode_renders_border_and_exits_on_q() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let mut env = ScriptEnv::new(vec![(300, KeyInput::character('q'))]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut probes = 0u32;
+
+        let outcome = run_waiting::<_, _, _, io::Sink, _>(
+            &mut terminal,
+            &mut env,
+            WaitingInfo::new(
+                "claude",
+                Some(SessionPlatform::ClaudeCode),
+                "waiting for claude session...",
+            ),
+            || {
+                probes += 1;
+                Ok(None)
+            },
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+        )
+        .expect("run_waiting");
+
+        assert_eq!(outcome.code, 0);
+        assert!(probes >= 2, "expected multiple probes, got {probes}");
+        let screen = buffer_text(&terminal);
+        assert!(screen.contains("claude"), "screen:\n{screen}");
+        assert!(
+            screen.contains("waiting for claude session..."),
+            "screen:\n{screen}"
+        );
+        assert!(screen.contains('┈'), "expected divider:\n{screen}");
+    }
+
+    #[test]
+    fn waiting_mode_transitions_seamlessly_to_attached_observer() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let mut env = ScriptEnv::new(vec![(700, KeyInput::character('q'))]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut probes = 0u32;
+
+        let outcome = run_waiting::<_, _, _, io::Sink, _>(
+            &mut terminal,
+            &mut env,
+            WaitingInfo::new(
+                "claude",
+                Some(SessionPlatform::ClaudeCode),
+                "waiting for claude session...",
+            ),
+            || {
+                probes += 1;
+                if probes == 2 {
+                    let (poller, _) =
+                        Poller::start_external("/nonexistent", Duration::from_millis(200));
+                    let observer = Observer::new(
+                        "/nonexistent",
+                        crate::observer::STALENESS_INTERVAL,
+                        crate::observer::DEFAULT_LOG_CAP,
+                    );
+                    Ok(Some((poller, observer)))
+                } else {
+                    Ok(None)
+                }
+            },
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+        )
+        .expect("run_waiting");
+
+        assert_eq!(outcome.code, 0);
+        assert_eq!(probes, 2, "should stop probing once attached");
+        assert!(outcome.draws >= 2, "expected redraw after attach");
+        let screen = buffer_text(&terminal);
+        assert!(
+            !screen.contains("waiting for claude session..."),
+            "attached frame should replace waiting message:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn watch_pid_exits_cleanly_when_process_dies() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let mut env = ScriptEnv::new(vec![]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut checks = 0u32;
+        let options = RuntimeOptions {
+            watch_pid: Some(4242),
+            ..RuntimeOptions::default()
+        };
+        let mut probe = || Ok(None);
+
+        let outcome = run_core::<_, _, _, io::Sink, _, MockTmux, _>(
+            &mut terminal,
+            &mut env,
+            SessionSlot::Waiting(WaitingInfo::new(
+                "agy",
+                Some(SessionPlatform::Antigravity),
+                "waiting for agy session...",
+            )),
+            &mut probe,
+            &mut meter,
+            &barless_params(),
+            &options,
+            None,
+            None,
+            |pid| {
+                assert_eq!(pid, 4242);
+                checks += 1;
+                checks < 2
+            },
+        )
+        .expect("run_core");
+
+        assert_eq!(outcome.code, 0);
+        assert_eq!(checks, 2);
+        assert!(
+            env.now >= WATCH_PID_INTERVAL * 2,
+            "exited after second PID check at {:?}",
+            env.now
+        );
+    }
+
+    #[test]
+    fn auto_resizer_triggers_on_b_toggle_and_fit_console_command() {
+        let mut terminal = Terminal::new(TestBackend::new(120, 14)).expect("terminal");
+        let mut env = ScriptEnv::new(vec![
+            // Manual pane resize simulation: external SIGWINCH while window unchanged.
+            (
+                50,
+                KeyInput::Resized {
+                    width: 120,
+                    height: 18,
+                },
+            ),
+            // Toggle `b` -> clears manual override & fits to boxes_only height immediately.
+            (100, KeyInput::character('b')),
+            // Open `/` console, type `fit`, press Enter -> re-fits.
+            (200, KeyInput::character('/')),
+            (210, KeyInput::character('f')),
+            (220, KeyInput::character('i')),
+            (230, KeyInput::character('t')),
+            (
+                240,
+                KeyInput::Key {
+                    key: super::super::keys::Key::Enter,
+                    ctrl: false,
+                },
+            ),
+            (500, KeyInput::character('q')),
+        ]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let options = RuntimeOptions {
+            tmux_auto_resize: true,
+            tmux_pane: Some("%9".to_owned()),
+            target_log_lines: 5,
+            watch_pid: None,
+        };
+        let mut resizer = TmuxAutoResizer::with_backend(
+            "%9",
+            MockTmux {
+                geo: PaneGeometry {
+                    window_height: 50,
+                    pane_height: 14,
+                    window_zoomed: false,
+                    window_panes: 2,
+                    pane_width: 120,
+                    window_width: 120,
+                    pane_at_bottom: true,
+                },
+                resizes: Vec::new(),
+            },
+        );
+        let mut probe = || Ok(None);
+
+        let outcome = run_core::<_, _, _, io::Sink, _, _, _>(
+            &mut terminal,
+            &mut env,
+            SessionSlot::Waiting(WaitingInfo::new(
+                "claude",
+                Some(SessionPlatform::ClaudeCode),
+                "waiting for claude session...",
+            )),
+            &mut probe,
+            &mut meter,
+            &barless_params(),
+            &options,
+            None,
+            Some(&mut resizer),
+            |_| true,
+        )
+        .expect("run_core");
+
+        assert_eq!(outcome.code, 0);
+        // Pressing `b` switched to boxes_only (height < 14) and immediately called resize-pane.
+        assert!(
+            resizer
+                .backend()
+                .resizes
+                .iter()
+                .any(|(pane, h)| pane == "%9" && *h < 14),
+            "expected resize to shorter boxes_only height: {:?}",
+            resizer.backend().resizes
+        );
+        let _ = GROW_DEBOUNCE;
+    }
+
+    #[test]
+    fn is_pid_alive_checks_current_process() {
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
     }
 }

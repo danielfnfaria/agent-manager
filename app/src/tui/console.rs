@@ -4,9 +4,9 @@
 //! `terminal`): `step(console, key, ctrl) -> (console, effect)`. The panel stays
 //! **read-only** — the console commands the panel, never the observed session.
 //!
-//! There is a single command, `color`, which overrides the outline color for the
-//! current run. Precedence between the console's choice and the one the transcript
-//! brought does not live here: it lives in `Snapshot::with_color_override`.
+//! Commands:
+//! - `color <name> | auto` — overrides the outline color for the current run.
+//! - `fit` — re-enables tmux auto-resize (clears manual resize override) and fits the pane.
 
 use super::frame::graphemes_with_width;
 use super::keys::Key;
@@ -51,6 +51,8 @@ pub enum Effect {
     /// `Some(color)` overrides the session color; `None` goes back to following the
     /// transcript (`color auto`).
     SetColor(Option<SessionColor>),
+    /// Re-enables tmux pane auto-resizing (clears manual override) and fits the pane to content.
+    Fit,
 }
 
 /// One key over the console. With it closed nothing happens: it is the loop that
@@ -138,8 +140,13 @@ fn execute(input: &str) -> (Console, Effect) {
             Effect::Nothing,
         ),
         ("color", None) => (refused(input, usage()), Effect::Nothing),
+        ("fit", None) => (Console::Closed, Effect::Fit),
+        ("fit", Some(_)) => (refused(input, "usage: fit".to_owned()), Effect::Nothing),
         (other, _) => (
-            refused(input, format!("unknown command: {other}; {}", usage())),
+            refused(
+                input,
+                format!("unknown command: {other}; {} | fit", usage()),
+            ),
             Effect::Nothing,
         ),
     }
@@ -262,6 +269,18 @@ mod tests {
         assert_eq!(input_of(&console), "cor açã");
         let (console, _) = step(console, Key::Backspace, false);
         assert_eq!(input_of(&console), "cor aç", "the multi-byte ã went whole");
+    }
+
+    #[test]
+    fn fit_command_emits_fit_and_refuses_arguments() {
+        let (console, effect) = step(typed(Console::open(), "fit").0, Key::Enter, false);
+        assert_eq!(effect, Effect::Fit);
+        assert_eq!(console, Console::Closed);
+
+        let (console, effect) = step(typed(Console::open(), "fit extra").0, Key::Enter, false);
+        assert_eq!(effect, Effect::Nothing);
+        assert!(console.is_open());
+        assert_eq!(message_of(&console), Some("usage: fit"));
     }
 
     #[test]
