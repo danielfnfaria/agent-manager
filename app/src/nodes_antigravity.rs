@@ -8,12 +8,14 @@
 
 use crate::discovery::antigravity_transcript_path;
 use crate::nodes::DiscoveredNode;
-use crate::translation::antigravity::AntigravitySignal;
+use crate::translation::antigravity::{AntigravitySignal, is_valid_id};
 use chrono::{DateTime, Utc};
-use domain::{AgentId, AgentMeta, AgentNode, Origin, ToolUseId};
+use domain::{AgentId, AgentMeta, AgentNode, Origin, SessionId, ToolUseId};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone)]
 struct PendingInvoke {
@@ -53,11 +55,15 @@ struct TrackedSubagent {
     transcript: PathBuf,
 }
 
-/// Tracks subagents and swarm workers discovered from Antigravity transcript signals.
+/// Tracks subagents and swarm workers discovered from Antigravity transcript signals
+/// and the read-only `.system_generated/swarm/members.json` roster.
 #[derive(Debug)]
 pub struct AntigravityTracker {
     /// Equivalent of `~/.gemini/antigravity-cli` (parent of `brain/`).
     root: Option<PathBuf>,
+    main_session: Option<SessionId>,
+    swarm_members_path: Option<PathBuf>,
+    swarm_members_stamp: Option<(Option<SystemTime>, u64)>,
     pending: HashMap<Origin, VecDeque<PendingInvoke>>,
     pending_swarm_adds: HashMap<Origin, VecDeque<PendingSwarmAdd>>,
     children: BTreeMap<AgentId, TrackedSubagent>,
@@ -65,8 +71,25 @@ pub struct AntigravityTracker {
 
 impl AntigravityTracker {
     pub fn new(root: Option<PathBuf>) -> Self {
+        Self::with_session(root, None)
+    }
+
+    pub fn with_session(root: Option<PathBuf>, session: Option<SessionId>) -> Self {
+        let swarm_members_path = match (&root, &session) {
+            (Some(r), Some(s)) if is_valid_id(s.as_str()) => Some(
+                r.join("brain")
+                    .join(s.as_str())
+                    .join(".system_generated")
+                    .join("swarm")
+                    .join("members.json"),
+            ),
+            _ => None,
+        };
         Self {
             root,
+            main_session: session,
+            swarm_members_path,
+            swarm_members_stamp: None,
             pending: HashMap::new(),
             pending_swarm_adds: HashMap::new(),
             children: BTreeMap::new(),
@@ -81,6 +104,7 @@ impl AntigravityTracker {
                 self.children.clear();
                 self.pending.clear();
                 self.pending_swarm_adds.clear();
+                self.swarm_members_stamp = None;
             }
             Origin::Subagent(id) => {
                 if let Some(child) = self.children.get_mut(id) {
@@ -174,16 +198,49 @@ impl AntigravityTracker {
                     model,
                     is_batch,
                 } => {
-                    self.pending_swarm_adds
-                        .entry(origin.clone())
-                        .or_default()
-                        .push_back(PendingSwarmAdd {
-                            tool_use: tool_use.clone(),
-                            timestamp: *timestamp,
-                            base_name: name.clone(),
-                            model: model.clone(),
-                            is_batch: *is_batch,
-                        });
+                    // If the worker was already discovered from `members.json` before its
+                    // parent's transcript was read, backfill the tool_use correlation now.
+                    let mut linked_single = false;
+                    if let Some(req_name) = name.as_deref() {
+                        for child in self.children.values_mut() {
+                            if !child.is_swarm
+                                || &child.parent_origin != origin
+                                || child.tool_use_id.is_some()
+                            {
+                                continue;
+                            }
+                            let matches = child.swarm_name.as_deref().is_some_and(|wn| {
+                                wn == req_name
+                                    || (*is_batch
+                                        && wn
+                                            .strip_prefix(req_name)
+                                            .is_some_and(|rest| rest.starts_with('-')))
+                            });
+                            if matches {
+                                child.tool_use_id = Some(tool_use.clone());
+                                child.spawn_time = *timestamp;
+                                if child.requested_model.is_none() {
+                                    child.requested_model = model.clone();
+                                }
+                                if !*is_batch {
+                                    linked_single = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !linked_single {
+                        self.pending_swarm_adds
+                            .entry(origin.clone())
+                            .or_default()
+                            .push_back(PendingSwarmAdd {
+                                tool_use: tool_use.clone(),
+                                timestamp: *timestamp,
+                                base_name: name.clone(),
+                                model: model.clone(),
+                                is_batch: *is_batch,
+                            });
+                    }
                 }
                 AntigravitySignal::SwarmWorkerAdded {
                     child_id,
@@ -325,6 +382,180 @@ impl AntigravityTracker {
                 }
             }
         }
+    }
+
+    /// Reconciles the tracker against `<root>/brain/<session>/.system_generated/swarm/members.json`.
+    ///
+    /// Strictly read-only (`fs::metadata` + `fs::read_to_string`). Uses an `(mtime, len)`
+    /// stamp so idle polls and non-swarm sessions incur zero file reads. Only caches the
+    /// stamp after valid JSON parses, so a partial mid-write read retries on the next tick.
+    pub fn poll_swarm_roster(&mut self) -> bool {
+        let Some(path) = self.swarm_members_path.as_ref() else {
+            return false;
+        };
+        let Some(root) = self.root.clone() else {
+            return false;
+        };
+        let Ok(meta) = fs::metadata(path) else {
+            self.swarm_members_stamp = None;
+            return false;
+        };
+        let stamp = (meta.modified().ok(), meta.len());
+        if self.swarm_members_stamp == Some(stamp) {
+            return false;
+        }
+        let Ok(raw) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+            return false;
+        };
+        self.swarm_members_stamp = Some(stamp);
+
+        let Some(members) = parsed.get("members").and_then(Value::as_object) else {
+            return false;
+        };
+
+        let fallback_spawn_time = stamp
+            .0
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|| DateTime::<Utc>::from(SystemTime::now()));
+
+        // Map every valid non-coordinator member name to its conversation ID so
+        // nested `added_by` references resolve regardless of iteration order.
+        let mut name_to_id: HashMap<&str, AgentId> = HashMap::new();
+        for (name, entry) in members {
+            if let Some(conv_id) =
+                non_empty_str(entry.get("conversation_id")).filter(|id| is_valid_id(id))
+            {
+                name_to_id.insert(name.as_str(), AgentId::new(conv_id));
+            }
+        }
+
+        let mut changed = false;
+        for (name, entry) in members {
+            let Some(child_id) = name_to_id.get(name.as_str()).cloned() else {
+                continue;
+            };
+            if non_empty_str(entry.get("role")) == Some("coordinator") {
+                continue;
+            }
+            if self
+                .main_session
+                .as_ref()
+                .is_some_and(|main| main.as_str() == child_id.as_str())
+            {
+                continue;
+            }
+
+            let parent = non_empty_str(entry.get("added_by"))
+                .filter(|adder| *adder != "coordinator" && *adder != name.as_str())
+                .filter(|adder| {
+                    members
+                        .get(*adder)
+                        .and_then(|e| non_empty_str(e.get("role")))
+                        != Some("coordinator")
+                })
+                .and_then(|adder| name_to_id.get(adder))
+                .filter(|pid| {
+                    pid.as_str() != child_id.as_str()
+                        && self
+                            .main_session
+                            .as_ref()
+                            .is_none_or(|main| main.as_str() != pid.as_str())
+                })
+                .cloned();
+            let parent_origin = match &parent {
+                Some(pid) => Origin::Subagent(pid.clone()),
+                None => Origin::Main,
+            };
+
+            let roster_model = non_empty_str(entry.get("applied_model"))
+                .or_else(|| non_empty_str(entry.get("model")))
+                .or_else(|| non_empty_str(entry.get("desired_model")))
+                .map(str::to_owned);
+
+            let killed = entry
+                .get("killed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || non_empty_str(entry.get("phase"))
+                    .is_some_and(|p| p.eq_ignore_ascii_case("KILLED"))
+                || non_empty_str(entry.get("desired_state"))
+                    .is_some_and(|s| s.eq_ignore_ascii_case("KILLED"));
+
+            if !self.children.contains_key(&child_id) {
+                let pending = self.take_pending_swarm_add(&parent_origin, Some(name.as_str()));
+                let resolved_model =
+                    roster_model.or_else(|| pending.as_ref().and_then(|p| p.model.clone()));
+                let transcript = antigravity_transcript_path(&root, child_id.as_str());
+                self.children.insert(
+                    child_id.clone(),
+                    TrackedSubagent {
+                        id: child_id,
+                        parent,
+                        parent_origin,
+                        tool_use_id: pending.as_ref().map(|p| p.tool_use.clone()),
+                        kind: Some("swarm".to_owned()),
+                        description: Some(name.clone()),
+                        swarm_name: Some(name.clone()),
+                        is_swarm: true,
+                        requested_model: resolved_model,
+                        observed_model: None,
+                        spawn_time: pending
+                            .as_ref()
+                            .map(|p| p.timestamp)
+                            .unwrap_or(fallback_spawn_time),
+                        turn_closed: false,
+                        waiting: false,
+                        open_tasks: HashSet::new(),
+                        interrupted: killed,
+                        transcript,
+                    },
+                );
+                changed = true;
+            } else {
+                let mut needs_kill = false;
+                if let Some(existing) = self.children.get_mut(&child_id) {
+                    if !existing.is_swarm {
+                        existing.is_swarm = true;
+                        changed = true;
+                    }
+                    if existing.kind.is_none() {
+                        existing.kind = Some("swarm".to_owned());
+                        changed = true;
+                    }
+                    if existing.parent.is_none() && parent.is_some() {
+                        existing.parent = parent;
+                        existing.parent_origin = parent_origin;
+                        changed = true;
+                    }
+                    if existing.swarm_name.is_none() {
+                        existing.swarm_name = Some(name.clone());
+                        changed = true;
+                    }
+                    if existing.description.is_none() {
+                        existing.description = Some(name.clone());
+                        changed = true;
+                    }
+                    if existing.requested_model.is_none() {
+                        if let Some(m) = roster_model {
+                            existing.requested_model = Some(m);
+                            changed = true;
+                        }
+                    }
+                    if killed && !existing.interrupted {
+                        needs_kill = true;
+                    }
+                }
+                if needs_kill {
+                    self.kill_swarm_worker(Some(name.as_str()), Some(&child_id));
+                    changed = true;
+                }
+            }
+        }
+
+        changed
     }
 
     fn take_pending_swarm_add(
@@ -475,4 +706,10 @@ fn mtime(path: &Path) -> Option<DateTime<Utc>> {
         .and_then(|m| m.modified())
         .map(DateTime::<Utc>::from)
         .ok()
+}
+
+fn non_empty_str(val: Option<&Value>) -> Option<&str> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }

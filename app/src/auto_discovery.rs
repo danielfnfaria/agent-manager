@@ -903,7 +903,10 @@ fn evaluate_antigravity_activity(
         is_subagent: false,
     });
     let mut state = SessionState::new(0);
-    let mut tracker = AntigravityTracker::new(Some(antigravity_root.to_path_buf()));
+    let mut tracker = AntigravityTracker::with_session(
+        Some(antigravity_root.to_path_buf()),
+        Some(SessionId::new(session_id)),
+    );
 
     for line in BufReader::new(file).lines() {
         let line = match line {
@@ -928,6 +931,10 @@ fn evaluate_antigravity_activity(
 
     let main_mtime_dt = DateTime::<Utc>::from(main_mtime);
     let main_turn_busy = state.busy(Some(main_mtime_dt), ctx.now_dt, ctx.staleness_td);
+
+    // Reconcile the swarm roster (`members.json`) before traversing children so
+    // workers whose `swarm add` tool response errored are still counted as active.
+    tracker.poll_swarm_roster();
 
     // Traverse referenced sibling child subagents (bounded fixpoint for nested
     // children) to determine which children are still running.

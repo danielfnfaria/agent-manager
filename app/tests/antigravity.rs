@@ -3,6 +3,7 @@
 
 mod common;
 
+use app::auto_discovery::detect_with_root;
 use app::discovery::{
     Precedence, Request, SourceChoice, antigravity_transcript_path, resolve_antigravity,
     resolve_multi, resolve_with_root,
@@ -11,12 +12,12 @@ use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL, now};
 use app::reader::IncrementalReader;
 use app::translation::antigravity::AntigravityContext;
 use app::translation::{FormatTranslator, SourceKind};
-use chrono::TimeDelta;
+use chrono::{DateTime, TimeDelta, Utc};
 use common::*;
 use domain::{AgentId, AgentState, Parent, SessionId, SessionPlatform, Tokens};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const AGY_BASIC_MAIN: &str = "11111111-1111-4111-8111-111111111111";
 const AGY_BASIC_DONE: &str = "22222222-2222-4222-8222-222222222222";
@@ -873,4 +874,536 @@ fn observer_tracks_batch_swarm_add_workers() {
         assert_eq!(node.parent, Parent::Session);
         assert!(!node.assumed_parent);
     }
+}
+
+fn swarm_members_path(root: &std::path::Path, main_id: &str) -> PathBuf {
+    root.join("brain")
+        .join(main_id)
+        .join(".system_generated")
+        .join("swarm")
+        .join("members.json")
+}
+
+#[test]
+fn observer_discovers_errored_swarm_add_workers_from_members_json() {
+    let tmp = TempDir::new();
+    let root = tmp.path().join("agy");
+    let main_id = "92000000-0000-4000-8000-000000000000";
+    let tui_id = "92000000-0000-4000-8000-000000000001";
+    let launch_id = "92000000-0000-4000-8000-000000000002";
+
+    let main_path = antigravity_transcript_path(&root, main_id);
+    std::fs::create_dir_all(main_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        root.join("history.jsonl"),
+        format!("{{\"display\":\"/swarm build\",\"timestamp\":1796037200000,\"workspace\":\"/Users/dev/proj-roster\",\"conversationId\":\"{main_id}\"}}\n"),
+    )
+    .unwrap();
+
+    // Both `swarm add` tool responses have status=ERROR so `SwarmWorkerAdded` is never emitted.
+    // The main turn closes at step 5 so `auto_discovery` can only treat the session as active
+    // if it discovers the running workers via `members.json`.
+    std::fs::write(
+        &main_path,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:25:00Z\",\"content\":\"<USER_REQUEST>\\n/swarm build\\n</USER_REQUEST>\"}\n\
+         {\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:25:01Z\",\"model\":\"gemini-4-neon-high\",\"tool_calls\":[{\"name\":\"swarm\",\"args\":{\"action\":\"\\\"add\\\"\",\"name\":\"\\\"tui-author\\\"\"}}]}\n\
+         {\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"ERROR\",\"created_at\":\"2026-11-30T11:25:02Z\",\"error\":\"transient worktree warning\"}\n\
+         {\"step_index\":3,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:25:03Z\",\"model\":\"gemini-4-neon-high\",\"tool_calls\":[{\"name\":\"swarm\",\"args\":{\"action\":\"\\\"add\\\"\",\"name\":\"\\\"launch-author\\\"\"}}]}\n\
+         {\"step_index\":4,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"ERROR\",\"created_at\":\"2026-11-30T11:25:04Z\",\"error\":\"transient worktree warning\"}\n\
+         {\"step_index\":5,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:25:05Z\",\"model\":\"gemini-4-neon-high\",\"response\":\"Waiting on workers.\"}\n",
+    )
+    .unwrap();
+
+    let members_file = swarm_members_path(&root, main_id);
+    std::fs::create_dir_all(members_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &members_file,
+        format!(
+            r#"{{
+  "title": "tmux launch integration",
+  "members": {{
+    "coordinator": {{
+      "conversation_id": "{main_id}",
+      "role": "coordinator",
+      "killed": false,
+      "phase": "RUNNING"
+    }},
+    "tui-author": {{
+      "conversation_id": "{tui_id}",
+      "role": "worker",
+      "killed": false,
+      "phase": "RUNNING",
+      "desired_state": "RUNNING",
+      "applied_model": "gemini-4-neon-high",
+      "model": "gemini-fallback",
+      "desired_model": "gemini-desired"
+    }},
+    "launch-author": {{
+      "conversation_id": "{launch_id}",
+      "role": "worker",
+      "killed": false,
+      "phase": "RUNNING",
+      "desired_state": "RUNNING",
+      "applied_model": "",
+      "model": "",
+      "desired_model": "gemini-4-hydrogen-tiered-high"
+    }}
+  }}
+}}"#
+        ),
+    )
+    .unwrap();
+
+    let tui_path = antigravity_transcript_path(&root, tui_id);
+    std::fs::create_dir_all(tui_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &tui_path,
+        "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:25:06Z\",\"content\":\"Build TUI\"}\n\
+         {\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:25:07Z\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":420,\"output_tokens\":80,\"cache_read_tokens\":100,\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"\\\"app/src/lib.rs\\\"\"}}]}\n",
+    )
+    .unwrap();
+
+    let launch_path = antigravity_transcript_path(&root, launch_id);
+    std::fs::create_dir_all(launch_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &launch_path,
+        "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:25:06Z\",\"content\":\"Build launcher\"}\n",
+    )
+    .unwrap();
+
+    mtime_ago(&main_path, 2);
+    mtime_ago(&tui_path, 2);
+    mtime_ago(&launch_path, 2);
+
+    let chosen = resolve_antigravity(
+        &root,
+        &Request {
+            current_dir: PathBuf::from("/Users/dev/proj-roster"),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    let (_poller, observer) = Observer::start_for_session(
+        &chosen,
+        Duration::from_millis(50),
+        STALENESS_INTERVAL,
+        DEFAULT_LOG_CAP,
+    )
+    .unwrap();
+
+    let tree = observer.tree(now());
+    assert_eq!(
+        tree.len(),
+        2,
+        "coordinator skipped; both errored-add workers discovered"
+    );
+
+    let tui = tree.agent(&AgentId::new(tui_id)).expect("tui-author");
+    assert_eq!(tui.state, AgentState::Running);
+    assert_eq!(tui.kind.as_deref(), Some("swarm"));
+    assert_eq!(tui.description.as_deref(), Some("tui-author"));
+    assert_eq!(tui.model.as_deref(), Some("gemini-4-neon-high"));
+    assert_eq!(tui.parent, Parent::Session);
+    assert!(!tui.assumed_parent);
+    assert_eq!(tui.depth, 1);
+    assert_eq!(
+        tui.start,
+        Some("2026-11-30T11:25:01Z".parse::<DateTime<Utc>>().unwrap()),
+        "start linked from earlier SwarmAddRequested"
+    );
+    assert!(tui.activity > 0, "worker transcript activity counted");
+
+    let launch = tree.agent(&AgentId::new(launch_id)).expect("launch-author");
+    assert_eq!(launch.state, AgentState::Running);
+    assert_eq!(launch.kind.as_deref(), Some("swarm"));
+    assert_eq!(launch.description.as_deref(), Some("launch-author"));
+    assert_eq!(
+        launch.model.as_deref(),
+        Some("gemini-4-hydrogen-tiered-high"),
+        "falls back applied_model -> model -> desired_model"
+    );
+    assert_eq!(launch.parent, Parent::Session);
+    assert!(!launch.assumed_parent);
+    assert_eq!(
+        launch.start,
+        Some("2026-11-30T11:25:03Z".parse::<DateTime<Utc>>().unwrap())
+    );
+
+    assert_eq!(
+        observer.state().tokens(),
+        Tokens {
+            input: 420,
+            output: 80,
+            cache_read: 100,
+            cache_creation: 0,
+        },
+        "tokens from errored-add worker transcript are accumulated"
+    );
+
+    // `--auto` also treats the session as active via the running errored-add worker.
+    let detected = detect_with_root(
+        &root,
+        SourceChoice::Antigravity,
+        &PathBuf::from("/Users/dev/proj-roster"),
+        None,
+        SystemTime::now(),
+        Duration::from_secs(300),
+    )
+    .unwrap();
+    assert_eq!(detected.chosen.session.as_str(), main_id);
+    assert!(
+        detected.active,
+        "auto_discovery must count running errored-add swarm workers as active"
+    );
+}
+
+#[test]
+fn observer_places_nested_added_by_swarm_helper_at_depth_2() {
+    let tmp = TempDir::new();
+    let root = tmp.path().join("agy");
+    let main_id = "93000000-0000-4000-8000-000000000000";
+    let worker_id = "93000000-0000-4000-8000-000000000001";
+    let helper_id = "93000000-0000-4000-8000-000000000002";
+
+    let main_path = antigravity_transcript_path(&root, main_id);
+    std::fs::create_dir_all(main_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        root.join("history.jsonl"),
+        format!("{{\"display\":\"/swarm nested\",\"timestamp\":1796037200000,\"workspace\":\"/Users/dev/proj-nested-roster\",\"conversationId\":\"{main_id}\"}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        &main_path,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:30:00Z\",\"content\":\"<USER_REQUEST>\\n/swarm nested\\n</USER_REQUEST>\"}\n\
+         {\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:30:01Z\",\"model\":\"gemini-4-neon-high\",\"tool_calls\":[{\"name\":\"swarm\",\"args\":{\"action\":\"\\\"add\\\"\",\"name\":\"\\\"parent-worker\\\"\"}}]}\n\
+         {\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"ERROR\",\"created_at\":\"2026-11-30T11:30:02Z\",\"error\":\"add error\"}\n",
+    )
+    .unwrap();
+
+    let worker_path = antigravity_transcript_path(&root, worker_id);
+    std::fs::create_dir_all(worker_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &worker_path,
+        "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:30:03Z\",\"content\":\"Work\"}\n\
+         {\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:30:04Z\",\"model\":\"gemini-4-neon-high\",\"tool_calls\":[{\"name\":\"swarm\",\"args\":{\"action\":\"\\\"add\\\"\",\"name\":\"\\\"sub-helper\\\"\"}}]}\n\
+         {\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"ERROR\",\"created_at\":\"2026-11-30T11:30:05Z\",\"error\":\"helper add error\"}\n",
+    )
+    .unwrap();
+
+    let helper_path = antigravity_transcript_path(&root, helper_id);
+    std::fs::create_dir_all(helper_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &helper_path,
+        "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:30:06Z\",\"content\":\"Assist\"}\n",
+    )
+    .unwrap();
+
+    let members_file = swarm_members_path(&root, main_id);
+    std::fs::create_dir_all(members_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &members_file,
+        format!(
+            r#"{{
+  "members": {{
+    "sub-helper": {{
+      "conversation_id": "{helper_id}",
+      "role": "worker",
+      "added_by": "parent-worker",
+      "killed": false,
+      "phase": "RUNNING",
+      "model": "gemini-4-hydrogen-tiered-high"
+    }},
+    "parent-worker": {{
+      "conversation_id": "{worker_id}",
+      "role": "worker",
+      "added_by": "coordinator",
+      "killed": false,
+      "phase": "RUNNING",
+      "model": "gemini-4-neon-high"
+    }}
+  }}
+}}"#
+        ),
+    )
+    .unwrap();
+
+    mtime_ago(&main_path, 2);
+    mtime_ago(&worker_path, 2);
+    mtime_ago(&helper_path, 2);
+
+    let chosen = resolve_antigravity(
+        &root,
+        &Request {
+            current_dir: PathBuf::from("/Users/dev/proj-nested-roster"),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    let (_poller, observer) = Observer::start_for_session(
+        &chosen,
+        Duration::from_millis(50),
+        STALENESS_INTERVAL,
+        DEFAULT_LOG_CAP,
+    )
+    .unwrap();
+
+    let tree = observer.tree(now());
+    assert_eq!(tree.len(), 2);
+
+    let worker = tree.agent(&AgentId::new(worker_id)).expect("parent-worker");
+    assert_eq!(worker.depth, 1);
+    assert_eq!(worker.parent, Parent::Session);
+    assert!(!worker.assumed_parent);
+    assert_eq!(worker.state, AgentState::Running);
+
+    let helper = tree.agent(&AgentId::new(helper_id)).expect("sub-helper");
+    assert_eq!(helper.depth, 2);
+    assert_eq!(helper.parent, Parent::Agent(AgentId::new(worker_id)));
+    assert!(!helper.assumed_parent);
+    assert_eq!(helper.state, AgentState::Running);
+    assert_eq!(
+        helper.model.as_deref(),
+        Some("gemini-4-hydrogen-tiered-high")
+    );
+    assert_eq!(
+        helper.start,
+        Some("2026-11-30T11:30:04Z".parse::<DateTime<Utc>>().unwrap())
+    );
+}
+
+#[test]
+fn observer_marks_swarm_worker_interrupted_from_members_json_killed_fields() {
+    let tmp = TempDir::new();
+    let root = tmp.path().join("agy");
+    let main_id = "94000000-0000-4000-8000-000000000000";
+    let w1_id = "94000000-0000-4000-8000-000000000001";
+    let w2_id = "94000000-0000-4000-8000-000000000002";
+    let w3_id = "94000000-0000-4000-8000-000000000003";
+
+    let main_path = antigravity_transcript_path(&root, main_id);
+    std::fs::create_dir_all(main_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        root.join("history.jsonl"),
+        format!("{{\"display\":\"/swarm kill\",\"timestamp\":1796037200000,\"workspace\":\"/Users/dev/proj-killed-roster\",\"conversationId\":\"{main_id}\"}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        &main_path,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:35:00Z\",\"content\":\"<USER_REQUEST>\\n/swarm kill\\n</USER_REQUEST>\"}\n",
+    )
+    .unwrap();
+
+    for wid in [w1_id, w2_id, w3_id] {
+        let p = antigravity_transcript_path(&root, wid);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:35:01Z\",\"content\":\"Running\"}\n",
+        )
+        .unwrap();
+        mtime_ago(&p, 2);
+    }
+    mtime_ago(&main_path, 2);
+
+    let members_file = swarm_members_path(&root, main_id);
+    std::fs::create_dir_all(members_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &members_file,
+        format!(
+            r#"{{
+  "members": {{
+    "live-then-killed": {{
+      "conversation_id": "{w1_id}",
+      "role": "worker",
+      "killed": false,
+      "phase": "RUNNING",
+      "desired_state": "RUNNING",
+      "model": "gemini-4-neon-high"
+    }},
+    "killed-by-phase": {{
+      "conversation_id": "{w2_id}",
+      "role": "worker",
+      "killed": false,
+      "phase": "KILLED",
+      "desired_state": "RUNNING",
+      "model": "gemini-4-neon-high"
+    }},
+    "killed-by-desired": {{
+      "conversation_id": "{w3_id}",
+      "role": "worker",
+      "killed": false,
+      "phase": "RUNNING",
+      "desired_state": "KILLED",
+      "model": "gemini-4-neon-high"
+    }}
+  }}
+}}"#
+        ),
+    )
+    .unwrap();
+    mtime_ago(&members_file, 10);
+
+    let chosen = resolve_antigravity(
+        &root,
+        &Request {
+            current_dir: PathBuf::from("/Users/dev/proj-killed-roster"),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    let (mut poller, mut observer) = Observer::start_for_session(
+        &chosen,
+        Duration::from_millis(50),
+        STALENESS_INTERVAL,
+        DEFAULT_LOG_CAP,
+    )
+    .unwrap();
+
+    let tree = observer.tree(now());
+    assert_eq!(
+        tree.agent(&AgentId::new(w1_id)).unwrap().state,
+        AgentState::Running
+    );
+    assert_eq!(
+        tree.agent(&AgentId::new(w2_id)).unwrap().state,
+        AgentState::Interrupted
+    );
+    assert_eq!(
+        tree.agent(&AgentId::new(w3_id)).unwrap().state,
+        AgentState::Interrupted
+    );
+
+    // Update `members.json` to mark `live-then-killed` as `killed: true` with no transcript changes.
+    let rev_before = observer.revision();
+    replace_file(
+        &members_file,
+        &format!(
+            r#"{{
+  "members": {{
+    "live-then-killed": {{
+      "conversation_id": "{w1_id}",
+      "role": "worker",
+      "killed": true,
+      "phase": "KILLED",
+      "desired_state": "KILLED",
+      "model": "gemini-4-neon-high"
+    }},
+    "killed-by-phase": {{
+      "conversation_id": "{w2_id}",
+      "role": "worker",
+      "killed": false,
+      "phase": "KILLED",
+      "desired_state": "RUNNING",
+      "model": "gemini-4-neon-high"
+    }},
+    "killed-by-desired": {{
+      "conversation_id": "{w3_id}",
+      "role": "worker",
+      "killed": false,
+      "phase": "RUNNING",
+      "desired_state": "KILLED",
+      "model": "gemini-4-neon-high"
+    }}
+  }}
+}}"#
+        ),
+    );
+    mtime_ago(&members_file, 1);
+
+    observer.update(poller.poll().unwrap());
+    assert!(
+        observer.revision() > rev_before,
+        "roster kill update must advance observer revision"
+    );
+    assert_eq!(
+        observer
+            .tree(now())
+            .agent(&AgentId::new(w1_id))
+            .unwrap()
+            .state,
+        AgentState::Interrupted,
+        "killed: true in members.json marks worker Interrupted without kill transcript line"
+    );
+}
+
+#[test]
+fn observer_ignores_missing_and_malformed_swarm_members_json() {
+    let tmp = TempDir::new();
+    let root = tmp.path().join("agy");
+    let main_id = "95000000-0000-4000-8000-000000000000";
+    let w1_id = "95000000-0000-4000-8000-000000000001";
+
+    let main_path = antigravity_transcript_path(&root, main_id);
+    std::fs::create_dir_all(main_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        root.join("history.jsonl"),
+        format!("{{\"display\":\"/swarm partial\",\"timestamp\":1796037200000,\"workspace\":\"/Users/dev/proj-malformed-roster\",\"conversationId\":\"{main_id}\"}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        &main_path,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:40:00Z\",\"content\":\"<USER_REQUEST>\\n/swarm partial\\n</USER_REQUEST>\"}\n",
+    )
+    .unwrap();
+    mtime_ago(&main_path, 2);
+
+    let chosen = resolve_antigravity(
+        &root,
+        &Request {
+            current_dir: PathBuf::from("/Users/dev/proj-malformed-roster"),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+
+    // 1. Missing `members.json` is gracefully ignored.
+    let (mut poller, mut observer) = Observer::start_for_session(
+        &chosen,
+        Duration::from_millis(50),
+        STALENESS_INTERVAL,
+        DEFAULT_LOG_CAP,
+    )
+    .unwrap();
+    assert_eq!(observer.tree(now()).len(), 0);
+    assert!(observer.failures().is_empty());
+    assert_eq!(observer.malformed(), 0);
+
+    // 2. Malformed/partial `members.json` is gracefully ignored and does not cache the stamp.
+    let members_file = swarm_members_path(&root, main_id);
+    std::fs::create_dir_all(members_file.parent().unwrap()).unwrap();
+    let valid_json = format!(
+        r#"{{"members":{{"recovered":{{"conversation_id":"{w1_id}","role":"worker","killed":false,"model":"gemini-4-neon-high"}}}}}}"#
+    );
+    // Write a malformed payload with the exact same byte length and mtime to prove
+    // parse failure never caches `(mtime, len)`.
+    let malformed_json = "{".repeat(valid_json.len());
+    std::fs::write(&members_file, &malformed_json).unwrap();
+    mtime_ago(&members_file, 5);
+
+    observer.update(poller.poll().unwrap());
+    assert_eq!(observer.tree(now()).len(), 0);
+    assert!(observer.failures().is_empty());
+    assert_eq!(observer.malformed(), 0);
+
+    // 3. Once valid JSON lands (even with identical length & mtime), the next poll recovers.
+    let worker_path = antigravity_transcript_path(&root, w1_id);
+    std::fs::create_dir_all(worker_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &worker_path,
+        "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-30T11:40:02Z\",\"content\":\"Recovered\"}\n",
+    )
+    .unwrap();
+    mtime_ago(&worker_path, 2);
+
+    replace_file(&members_file, &valid_json);
+    mtime_ago(&members_file, 5);
+
+    observer.update(poller.poll().unwrap());
+    let tree = observer.tree(now());
+    let recovered = tree
+        .agent(&AgentId::new(w1_id))
+        .expect("worker recovered after valid members.json");
+    assert_eq!(recovered.state, AgentState::Running);
+    assert_eq!(recovered.description.as_deref(), Some("recovered"));
+    assert_eq!(recovered.model.as_deref(), Some("gemini-4-neon-high"));
 }

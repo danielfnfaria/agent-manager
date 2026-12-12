@@ -277,13 +277,16 @@ impl Observer {
         match chosen.source {
             SourceKind::Claude => Self::new(&chosen.path, staleness, log_cap),
             SourceKind::Antigravity => {
-                let root = antigravity_parts_from_transcript(&chosen.path).map(|(r, _)| r);
+                let (root, session) = match antigravity_parts_from_transcript(&chosen.path) {
+                    Some((r, s)) => (Some(r), Some(s)),
+                    None => (None, None),
+                };
                 let annotation =
                     antigravity_annotation_path(&chosen.path).map(AnnotationWatcher::new);
                 Self {
                     transcript: chosen.path.clone(),
                     node_source: NodeSource::Antigravity {
-                        tracker: AntigravityTracker::new(root),
+                        tracker: AntigravityTracker::with_session(root, session),
                         annotation,
                     },
                     staleness,
@@ -559,6 +562,9 @@ impl Observer {
 
     fn poll_antigravity_subagents(&mut self) -> bool {
         let mut changed = false;
+        if let NodeSource::Antigravity { tracker, .. } = &mut self.node_source {
+            changed |= tracker.poll_swarm_roster();
+        }
         let mut polled: HashSet<AgentId> = HashSet::new();
         // Fixpoint loop so nested subagents (child -> grandchild -> ...) are
         // discovered and read within the same round.
