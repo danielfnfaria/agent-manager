@@ -3,7 +3,10 @@
 //! Supports both Claude Code (`~/.claude`) and Antigravity CLI (`~/.gemini/antigravity-cli`).
 //! Roots are parameters so tests pass fixture trees without touching `$HOME`.
 
-use crate::opencode::{is_sqlite_file, opencode_db_path, resolve_opencode};
+use crate::opencode::{
+    find_new_opencode_session, is_sqlite_file, list_opencode_session_ids, opencode_db_path,
+    resolve_opencode,
+};
 use crate::translation::SourceKind;
 use crate::translation::antigravity::is_valid_id;
 use chrono::{DateTime, Utc};
@@ -14,7 +17,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Converts a working path into Claude Code's project directory name:
 /// every non-alphanumeric (Unicode) character becomes `-`, one per character.
@@ -763,4 +766,418 @@ fn most_recent_claude(dir: &Path, precedence: Precedence) -> Result<ChosenSessio
         source: SourceKind::Claude,
         directory: None,
     })
+}
+
+/// Filter options for waiting / new-session discovery (`--wait` and `--wait-new`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WaitFilter {
+    /// When `true`, wait for a newly created/updated session rather than an existing one.
+    pub wait_new: bool,
+    /// Launch timestamp in Unix epoch milliseconds (`--after`).
+    pub after_ms: Option<i64>,
+    /// Pre-launch session IDs to ignore (`--exclude-session`).
+    pub exclude_sessions: HashSet<String>,
+}
+
+fn system_time_to_epoch_ms(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn workspace_variants(dir: &Path) -> Vec<String> {
+    let raw = normalize_workspace(&dir.to_string_lossy());
+    let mut variants = vec![raw.clone()];
+    if let Ok(canon) = fs::canonicalize(dir) {
+        let c = normalize_workspace(&canon.to_string_lossy());
+        if c != raw {
+            variants.push(c);
+        }
+    }
+    variants
+}
+
+fn claude_project_dirs(root: &Path, project_dir: &Path) -> Vec<PathBuf> {
+    let projects = root.join("projects");
+    let mut dirs = Vec::new();
+    for variant in workspace_variants(project_dir) {
+        let d = projects.join(project_dir_name(&variant));
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
+}
+
+fn collect_antigravity_ids_for_workspace(
+    root: &Path,
+    project_dir: &Path,
+) -> Result<Vec<(SystemTime, PathBuf, String)>, DiscoveryError> {
+    let brain = root.join("brain");
+    let variants = workspace_variants(project_dir);
+    let history = read_antigravity_history(root)?;
+
+    let mut matched_ids: HashSet<String> = HashSet::new();
+    let mut pending_first_turns: Vec<(i64, String)> = Vec::new();
+    for entry in &history {
+        let ws = normalize_workspace(&entry.workspace);
+        if !variants.iter().any(|v| v == &ws) {
+            continue;
+        }
+        if let Some(id) = &entry.conversation_id {
+            if is_valid_id(id) {
+                matched_ids.insert(id.clone());
+            }
+        } else if entry.entry_type.as_deref() != Some("slash_command") {
+            if let (Some(ts_ms), Some(display)) = (entry.timestamp_ms, &entry.display) {
+                if !display.is_empty() {
+                    pending_first_turns.push((ts_ms, display.clone()));
+                }
+            }
+        }
+    }
+
+    if !pending_first_turns.is_empty() {
+        for dir in list_directories(&brain)? {
+            let Some(id) = dir.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_valid_id(id) || matched_ids.contains(id) {
+                continue;
+            }
+            let transcript = antigravity_transcript_path(root, id);
+            if matches_first_turn(&transcript, &pending_first_turns) {
+                matched_ids.insert(id.to_owned());
+            }
+        }
+    }
+
+    let mut items = Vec::new();
+    for id in matched_ids {
+        let path = antigravity_transcript_path(root, &id);
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(mtime) = meta.modified() else {
+            continue;
+        };
+        items.push((mtime, path, id));
+    }
+    items.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    Ok(items)
+}
+
+/// Captures existing session IDs for `project_dir` (most recently modified first)
+/// before launching an agent, so `--wait-new` can exclude pre-existing sessions.
+/// Read-only; ignores missing roots/directories.
+pub fn snapshot_session_ids(
+    claude_root: Option<&Path>,
+    antigravity_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    choice: SourceChoice,
+    project_dir: &Path,
+) -> Vec<String> {
+    match choice {
+        SourceChoice::Claude => {
+            let Some(root) = claude_root else {
+                return Vec::new();
+            };
+            let mut items: Vec<(SystemTime, String)> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
+            for dir in claude_project_dirs(root, project_dir) {
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.filter_map(Result::ok) {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || !path.is_file()
+                    {
+                        continue;
+                    }
+                    let id = session_of_file(&path).as_str().to_owned();
+                    if id.is_empty() || !seen.insert(id.clone()) {
+                        continue;
+                    }
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(UNIX_EPOCH);
+                    items.push((mtime, id));
+                }
+            }
+            items.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+            items.into_iter().map(|(_, id)| id).collect()
+        }
+        SourceChoice::Antigravity => {
+            let Some(root) = antigravity_root else {
+                return Vec::new();
+            };
+            collect_antigravity_ids_for_workspace(root, project_dir)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, _, id)| id)
+                .collect()
+        }
+        SourceChoice::OpenCode => {
+            let Some(root) = opencode_root else {
+                return Vec::new();
+            };
+            list_opencode_session_ids(root, project_dir).unwrap_or_default()
+        }
+        SourceChoice::Auto => {
+            let mut combined = Vec::new();
+            let mut seen = HashSet::new();
+            for src in [
+                SourceChoice::Claude,
+                SourceChoice::Antigravity,
+                SourceChoice::OpenCode,
+            ] {
+                for id in snapshot_session_ids(
+                    claude_root,
+                    antigravity_root,
+                    opencode_root,
+                    src,
+                    project_dir,
+                ) {
+                    if seen.insert(id.clone()) {
+                        combined.push(id);
+                    }
+                }
+            }
+            combined
+        }
+    }
+}
+
+fn find_new_claude_session(
+    root: &Path,
+    project_dir: &Path,
+    filter: &WaitFilter,
+) -> Result<Option<(ChosenSession, SystemTime)>, DiscoveryError> {
+    let grace_ms = if filter.exclude_sessions.is_empty() {
+        0
+    } else {
+        2_000
+    };
+    let mut best: Option<(SystemTime, PathBuf, String)> = None;
+    for dir in claude_project_dirs(root, project_dir) {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_error(&dir, e)),
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || !path.is_file() {
+                continue;
+            }
+            let id = session_of_file(&path).as_str().to_owned();
+            if id.is_empty() || filter.exclude_sessions.contains(&id) {
+                continue;
+            }
+            let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            if let Some(t0) = filter.after_ms {
+                let threshold = t0.saturating_sub(grace_ms);
+                if system_time_to_epoch_ms(mtime) < threshold {
+                    continue;
+                }
+            }
+            if best
+                .as_ref()
+                .is_none_or(|(m, p, _)| (mtime, &path) > (*m, p))
+            {
+                best = Some((mtime, path, id));
+            }
+        }
+    }
+    Ok(best.map(|(mtime, path, id)| {
+        (
+            ChosenSession {
+                path,
+                session: SessionId::new(id),
+                precedence: Precedence::ProjectDirectory,
+                source: SourceKind::Claude,
+                directory: None,
+            },
+            mtime,
+        )
+    }))
+}
+
+fn find_new_antigravity_session(
+    root: &Path,
+    project_dir: &Path,
+    filter: &WaitFilter,
+) -> Result<Option<(ChosenSession, SystemTime)>, DiscoveryError> {
+    let grace_ms = if filter.exclude_sessions.is_empty() {
+        0
+    } else {
+        2_000
+    };
+    let items = collect_antigravity_ids_for_workspace(root, project_dir)?;
+    let target_norm = normalize_workspace(&project_dir.to_string_lossy());
+    for (mtime, path, id) in items {
+        if filter.exclude_sessions.contains(&id) {
+            continue;
+        }
+        if let Some(t0) = filter.after_ms {
+            let threshold = t0.saturating_sub(grace_ms);
+            if system_time_to_epoch_ms(mtime) < threshold {
+                continue;
+            }
+        }
+        return Ok(Some((
+            ChosenSession {
+                path,
+                session: SessionId::new(id),
+                precedence: Precedence::ProjectDirectory,
+                source: SourceKind::Antigravity,
+                directory: Some(target_norm),
+            },
+            mtime,
+        )));
+    }
+    Ok(None)
+}
+
+/// Non-failing poll helper for waiting mode with an explicit `--root`.
+/// Returns `Ok(None)` while no matching session exists yet, propagating real I/O
+/// or permission errors.
+pub fn try_resolve_waiting_with_root(
+    root: &Path,
+    choice: SourceChoice,
+    request: &Request,
+    filter: &WaitFilter,
+) -> Result<Option<ChosenSession>, DiscoveryError> {
+    if !filter.wait_new {
+        return match resolve_with_root(root, choice, request) {
+            Ok(chosen) => Ok(Some(chosen)),
+            Err(DiscoveryError::NoSession { .. } | DiscoveryError::TargetNotFound { .. }) => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        };
+    }
+    match choice {
+        SourceChoice::Claude => try_resolve_waiting_all(
+            Some(root),
+            None,
+            None,
+            SourceChoice::Claude,
+            request,
+            filter,
+        ),
+        SourceChoice::Antigravity => try_resolve_waiting_all(
+            None,
+            Some(root),
+            None,
+            SourceChoice::Antigravity,
+            request,
+            filter,
+        ),
+        SourceChoice::OpenCode => try_resolve_waiting_all(
+            None,
+            None,
+            Some(root),
+            SourceChoice::OpenCode,
+            request,
+            filter,
+        ),
+        SourceChoice::Auto => try_resolve_waiting_all(
+            Some(root),
+            Some(root),
+            Some(root),
+            SourceChoice::Auto,
+            request,
+            filter,
+        ),
+    }
+}
+
+/// Non-failing poll helper for waiting mode across optional Claude, Antigravity,
+/// and OpenCode roots.
+///
+/// - When `filter.wait_new` is `false` (`--wait`), polls normal resolution (e.g.
+///   pre-assigned `--session <id>` or latest project session) and returns `Ok(None)`
+///   until the transcript appears on disk.
+/// - When `filter.wait_new` is `true` (`--wait-new`), polls for a session matching
+///   the project directory whose ID is not in `filter.exclude_sessions` and whose
+///   timestamp satisfies `filter.after_ms`.
+pub fn try_resolve_waiting_all(
+    claude_root: Option<&Path>,
+    antigravity_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    choice: SourceChoice,
+    request: &Request,
+    filter: &WaitFilter,
+) -> Result<Option<ChosenSession>, DiscoveryError> {
+    if !filter.wait_new {
+        return match resolve_all(
+            claude_root,
+            antigravity_root,
+            opencode_root,
+            choice,
+            request,
+        ) {
+            Ok(chosen) => Ok(Some(chosen)),
+            Err(DiscoveryError::NoSession { .. } | DiscoveryError::TargetNotFound { .. }) => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        };
+    }
+
+    let target_dir = request.project.as_deref().unwrap_or(&request.current_dir);
+
+    match choice {
+        SourceChoice::Claude => match claude_root {
+            Some(r) => Ok(find_new_claude_session(r, target_dir, filter)?.map(|(c, _)| c)),
+            None => Ok(None),
+        },
+        SourceChoice::Antigravity => match antigravity_root {
+            Some(r) => Ok(find_new_antigravity_session(r, target_dir, filter)?.map(|(c, _)| c)),
+            None => Ok(None),
+        },
+        SourceChoice::OpenCode => match opencode_root {
+            Some(r) => {
+                find_new_opencode_session(r, target_dir, filter.after_ms, &filter.exclude_sessions)
+            }
+            None => Ok(None),
+        },
+        SourceChoice::Auto => {
+            let mut best: Option<(ChosenSession, SystemTime)> = None;
+            if let Some(r) = claude_root {
+                if let Some((c, mtime)) = find_new_claude_session(r, target_dir, filter)? {
+                    best = Some((c, mtime));
+                }
+            }
+            if let Some(r) = antigravity_root {
+                if let Some((c, mtime)) = find_new_antigravity_session(r, target_dir, filter)? {
+                    if best.as_ref().is_none_or(|(_, bm)| mtime > *bm) {
+                        best = Some((c, mtime));
+                    }
+                }
+            }
+            if let Some(r) = opencode_root {
+                if let Some(c) = find_new_opencode_session(
+                    r,
+                    target_dir,
+                    filter.after_ms,
+                    &filter.exclude_sessions,
+                )? {
+                    let mtime = file_mtime(&c.path).unwrap_or(UNIX_EPOCH);
+                    if best.as_ref().is_none_or(|(_, bm)| mtime > *bm) {
+                        best = Some((c, mtime));
+                    }
+                }
+            }
+            Ok(best.map(|(c, _)| c))
+        }
+    }
 }

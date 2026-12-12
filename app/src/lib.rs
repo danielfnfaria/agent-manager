@@ -5,6 +5,7 @@ pub mod cli;
 pub mod cpu;
 pub mod discovery;
 pub mod headless;
+pub mod launch;
 pub mod nodes;
 pub mod nodes_antigravity;
 pub mod observer;

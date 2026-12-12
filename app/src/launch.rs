@@ -1,0 +1,1392 @@
+//! Tmux orchestration for `agent-monitor launch <claude|agy|opencode>`.
+//!
+//! Launches the target CLI agent inside tmux with a compact footer split running
+//! `agent-monitor` attached to that specific session. Strictly read-only on disk
+//! (never writes temp files; communicates with tmux only via `Command`).
+
+use crate::cli::{LaunchAgent, LaunchOptions};
+use crate::discovery::snapshot_session_ids;
+use crate::opencode::default_opencode_root;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Default steady-state footer height when logs are enabled (`--logs`, default).
+pub const DEFAULT_LOGS_FOOTER_HEIGHT: u16 = 14;
+/// Default steady-state footer height when `--boxes-only` is set.
+pub const DEFAULT_BOXES_FOOTER_HEIGHT: u16 = 10;
+/// Cap on `--exclude-session` arguments to stay comfortably under tmux's `IMSG_MAXSIZE`.
+pub const MAX_EXCLUDE_SESSIONS: usize = 64;
+/// Minimum rows reserved for the agent pane above the footer.
+const MIN_AGENT_ROWS: u16 = 12;
+/// Maximum share (percent) of terminal height given to the initial footer split.
+const MAX_FOOTER_RATIO_PCT: u16 = 45;
+/// Maximum unforced initial footer height.
+const MAX_INITIAL_FOOTER_ROWS: u16 = 24;
+
+/// How the spawned footer monitor binds to the launched agent session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionBinding {
+    /// Wait for and attach to a specific session identifier (`--session <id> --wait`).
+    ExplicitSession(String),
+    /// Attach to the project's most recent session or wait until one appears (`--wait`).
+    LatestInProject,
+    /// Wait for a newly created/updated session after `after_ms`, ignoring `exclude_sessions`.
+    WaitNew {
+        after_ms: i64,
+        exclude_sessions: Vec<String>,
+    },
+}
+
+/// Planned agent arguments and monitor binding produced before spawning tmux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorrelationPlan {
+    pub agent_args: Vec<String>,
+    pub binding: SessionBinding,
+}
+
+/// Environment variables forwarded into new tmux panes (`-e KEY=VAL`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForwardedEnv {
+    pub path: Option<String>,
+    pub colorterm: Option<String>,
+}
+
+impl ForwardedEnv {
+    pub fn from_current_env() -> Self {
+        Self {
+            path: std::env::var("PATH").ok().filter(|s| !s.is_empty()),
+            colorterm: std::env::var("COLORTERM").ok().filter(|s| !s.is_empty()),
+        }
+    }
+
+    fn push_tmux_flags(&self, args: &mut Vec<String>) {
+        if let Some(path) = &self.path {
+            args.push("-e".to_owned());
+            args.push(format!("PATH={path}"));
+        }
+        if let Some(ct) = &self.colorterm {
+            args.push("-e".to_owned());
+            args.push(format!("COLORTERM={ct}"));
+        }
+    }
+}
+
+/// Generates an RFC 4122 UUIDv4 using `/dev/urandom` (read-only).
+pub fn generate_uuid_v4() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    let mut f = File::open("/dev/urandom")?;
+    f.read_exact(&mut bytes)?;
+    Ok(format_uuid_v4(bytes))
+}
+
+/// Formats 16 random bytes as an RFC 4122 version 4, variant 1 UUID string.
+pub fn format_uuid_v4(mut bytes: [u8; 16]) -> String {
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    )
+}
+
+/// Returns `true` when `s` is a canonical 36-character hyphenated UUID.
+pub fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return false;
+    }
+    for (i, ch) in b.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if *ch != b'-' {
+                return false;
+            }
+        } else if !ch.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Computes the initial footer split height, clamped safely against `term_rows`.
+pub fn compute_initial_height(opts: &LaunchOptions, term_rows: u16) -> u16 {
+    let target = if let Some(explicit) = opts.height {
+        explicit
+    } else if opts.boxes_only {
+        DEFAULT_BOXES_FOOTER_HEIGHT
+    } else {
+        // border(2) + legend(1) + root mascot box(5) + divider(1) + log_lines
+        9u16.saturating_add(opts.log_lines)
+            .min(MAX_INITIAL_FOOTER_ROWS)
+    };
+    let max_by_agent = term_rows.saturating_sub(MIN_AGENT_ROWS + 1);
+    let max_by_ratio = term_rows.saturating_mul(MAX_FOOTER_RATIO_PCT) / 100;
+    let absolute_max = term_rows.saturating_sub(2).max(1);
+    let cap = max_by_agent.min(max_by_ratio).max(4).min(absolute_max);
+    target.min(cap).max(1)
+}
+
+/// Inspects forwarded `user_args` and decides how to correlate the launched agent
+/// with the footer `agent-monitor`.
+pub fn plan_correlation<F>(
+    agent: LaunchAgent,
+    user_args: &[String],
+    now_ms: i64,
+    snapshot_ids: &[String],
+    uuid_gen: F,
+) -> CorrelationPlan
+where
+    F: FnOnce() -> String,
+{
+    match agent {
+        LaunchAgent::Claude => plan_claude_correlation(user_args, now_ms, snapshot_ids, uuid_gen),
+        LaunchAgent::Antigravity => plan_agy_correlation(user_args, now_ms, snapshot_ids),
+        LaunchAgent::OpenCode => plan_opencode_correlation(user_args, now_ms, snapshot_ids),
+    }
+}
+
+fn capped_excludes(snapshot_ids: &[String]) -> Vec<String> {
+    snapshot_ids
+        .iter()
+        .take(MAX_EXCLUDE_SESSIONS)
+        .cloned()
+        .collect()
+}
+
+fn plan_claude_correlation<F>(
+    user_args: &[String],
+    now_ms: i64,
+    snapshot_ids: &[String],
+    uuid_gen: F,
+) -> CorrelationPlan
+where
+    F: FnOnce() -> String,
+{
+    let mut explicit_session_id: Option<String> = None;
+    let mut has_resume = false;
+    let mut resume_value: Option<String> = None;
+    let mut has_continue = false;
+    let mut has_fork = false;
+
+    let mut i = 0;
+    while i < user_args.len() {
+        let arg = user_args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--session-id" {
+            if let Some(val) = user_args.get(i + 1) {
+                explicit_session_id = Some(val.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = arg.strip_prefix("--session-id=") {
+            if !val.is_empty() {
+                explicit_session_id = Some(val.to_owned());
+            }
+        } else if arg == "--fork-session" {
+            has_fork = true;
+        } else if arg == "-c" || arg == "--continue" {
+            has_continue = true;
+        } else if arg == "-r" || arg == "--resume" {
+            has_resume = true;
+            if let Some(next) = user_args.get(i + 1) {
+                if !next.starts_with('-') {
+                    resume_value = Some(next.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+        } else if let Some(val) = arg.strip_prefix("--resume=") {
+            has_resume = true;
+            if !val.is_empty() {
+                resume_value = Some(val.to_owned());
+            }
+        }
+        i += 1;
+    }
+
+    if let Some(id) = explicit_session_id {
+        return CorrelationPlan {
+            agent_args: user_args.to_vec(),
+            binding: SessionBinding::ExplicitSession(id),
+        };
+    }
+
+    if has_fork {
+        return CorrelationPlan {
+            agent_args: user_args.to_vec(),
+            binding: SessionBinding::WaitNew {
+                after_ms: now_ms,
+                exclude_sessions: capped_excludes(snapshot_ids),
+            },
+        };
+    }
+
+    if has_resume {
+        let binding = match resume_value {
+            Some(ref id) if is_uuid(id) => SessionBinding::ExplicitSession(id.clone()),
+            _ => SessionBinding::WaitNew {
+                after_ms: now_ms,
+                exclude_sessions: Vec::new(),
+            },
+        };
+        return CorrelationPlan {
+            agent_args: user_args.to_vec(),
+            binding,
+        };
+    }
+
+    if has_continue {
+        return CorrelationPlan {
+            agent_args: user_args.to_vec(),
+            binding: SessionBinding::LatestInProject,
+        };
+    }
+
+    // Fresh Claude session: assign a deterministic UUIDv4 up front.
+    let uuid = uuid_gen();
+    let mut agent_args = Vec::with_capacity(user_args.len() + 2);
+    agent_args.push("--session-id".to_owned());
+    agent_args.push(uuid.clone());
+    agent_args.extend(user_args.iter().cloned());
+    CorrelationPlan {
+        agent_args,
+        binding: SessionBinding::ExplicitSession(uuid),
+    }
+}
+
+fn plan_agy_correlation(
+    user_args: &[String],
+    now_ms: i64,
+    snapshot_ids: &[String],
+) -> CorrelationPlan {
+    let mut explicit_id: Option<String> = None;
+    let mut has_continue = false;
+
+    let mut i = 0;
+    while i < user_args.len() {
+        let arg = user_args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if matches!(arg, "-r" | "--resume" | "--conversation") {
+            if let Some(val) = user_args.get(i + 1) {
+                if !val.starts_with('-') {
+                    explicit_id = Some(val.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+        } else if let Some(val) = arg
+            .strip_prefix("--resume=")
+            .or_else(|| arg.strip_prefix("--conversation="))
+        {
+            if !val.is_empty() {
+                explicit_id = Some(val.to_owned());
+            }
+        } else if arg == "-c" || arg == "--continue" {
+            has_continue = true;
+        }
+        i += 1;
+    }
+
+    let binding = if let Some(id) = explicit_id {
+        SessionBinding::ExplicitSession(id)
+    } else if has_continue {
+        SessionBinding::LatestInProject
+    } else {
+        SessionBinding::WaitNew {
+            after_ms: now_ms,
+            exclude_sessions: capped_excludes(snapshot_ids),
+        }
+    };
+
+    CorrelationPlan {
+        agent_args: user_args.to_vec(),
+        binding,
+    }
+}
+
+fn plan_opencode_correlation(
+    user_args: &[String],
+    now_ms: i64,
+    snapshot_ids: &[String],
+) -> CorrelationPlan {
+    let mut explicit_id: Option<String> = None;
+    let mut has_continue = false;
+    let mut has_fork = false;
+
+    let mut i = 0;
+    while i < user_args.len() {
+        let arg = user_args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--fork" {
+            has_fork = true;
+        } else if arg == "-c" || arg == "--continue" {
+            has_continue = true;
+        } else if arg == "-s" || arg == "--session" {
+            if let Some(val) = user_args.get(i + 1) {
+                if !val.starts_with('-') {
+                    explicit_id = Some(val.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+        } else if let Some(val) = arg.strip_prefix("--session=") {
+            if !val.is_empty() {
+                explicit_id = Some(val.to_owned());
+            }
+        }
+        i += 1;
+    }
+
+    let binding = if has_fork {
+        SessionBinding::WaitNew {
+            after_ms: now_ms,
+            exclude_sessions: capped_excludes(snapshot_ids),
+        }
+    } else if let Some(id) = explicit_id {
+        SessionBinding::ExplicitSession(id)
+    } else if has_continue {
+        SessionBinding::LatestInProject
+    } else {
+        SessionBinding::WaitNew {
+            after_ms: now_ms,
+            exclude_sessions: capped_excludes(snapshot_ids),
+        }
+    };
+
+    CorrelationPlan {
+        agent_args: user_args.to_vec(),
+        binding,
+    }
+}
+
+/// Builds the CLI arguments passed to the `agent-monitor` footer pane.
+pub fn build_monitor_args(
+    opts: &LaunchOptions,
+    binding: &SessionBinding,
+    watch_pid: Option<u32>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--source".to_owned(),
+        opts.agent.source_flag().to_owned(),
+        "--project".to_owned(),
+        opts.current_dir.to_string_lossy().into_owned(),
+    ];
+    if !opts.boxes_only {
+        args.push("--logs".to_owned());
+    }
+    args.push("--log-lines".to_owned());
+    args.push(opts.log_lines.to_string());
+
+    match binding {
+        SessionBinding::ExplicitSession(id) => {
+            args.push("--session".to_owned());
+            args.push(id.clone());
+            args.push("--wait".to_owned());
+        }
+        SessionBinding::LatestInProject => {
+            args.push("--wait".to_owned());
+        }
+        SessionBinding::WaitNew {
+            after_ms,
+            exclude_sessions,
+        } => {
+            args.push("--wait-new".to_owned());
+            args.push("--after".to_owned());
+            args.push(after_ms.to_string());
+            for id in exclude_sessions {
+                args.push("--exclude-session".to_owned());
+                args.push(id.clone());
+            }
+        }
+    }
+
+    if opts.auto_resize {
+        args.push("--tmux-auto-resize".to_owned());
+    }
+    if let Some(pid) = watch_pid {
+        args.push("--watch-pid".to_owned());
+        args.push(pid.to_string());
+    }
+    args
+}
+
+/// Builds a direct-exec command vector prefixed with `/usr/bin/env` so tmux 3.5
+/// always receives >= 2 arguments and invokes `execvp` directly (never `/bin/sh -c`).
+pub fn build_env_exec_argv(bin: &Path, extra_args: &[String]) -> Vec<String> {
+    let mut argv = Vec::with_capacity(2 + extra_args.len());
+    argv.push("/usr/bin/env".to_owned());
+    argv.push(bin.to_string_lossy().into_owned());
+    argv.extend(extra_args.iter().cloned());
+    argv
+}
+
+/// Builds the tmux `new-session` arguments (for launching outside `$TMUX`).
+pub fn build_new_session_args(
+    session_name: &str,
+    window_name: &str,
+    cwd: &Path,
+    size: (u16, u16),
+    env: &ForwardedEnv,
+    agent_bin: &Path,
+    agent_args: &[String],
+) -> Vec<String> {
+    let (cols, rows) = size;
+    let mut args = vec![
+        "new-session".to_owned(),
+        "-d".to_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        "#{session_id} #{window_id} #{pane_id} #{pane_pid}".to_owned(),
+        "-s".to_owned(),
+        session_name.to_owned(),
+        "-n".to_owned(),
+        window_name.to_owned(),
+        "-c".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+        "-x".to_owned(),
+        cols.to_string(),
+        "-y".to_owned(),
+        rows.to_string(),
+    ];
+    env.push_tmux_flags(&mut args);
+    args.push("--".to_owned());
+    args.extend(build_env_exec_argv(agent_bin, agent_args));
+    args
+}
+
+/// Builds the tmux `new-window` arguments (default when already inside `$TMUX`).
+pub fn build_new_window_args(
+    window_name: &str,
+    cwd: &Path,
+    env: &ForwardedEnv,
+    agent_bin: &Path,
+    agent_args: &[String],
+) -> Vec<String> {
+    let mut args = vec![
+        "new-window".to_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        "#{window_id} #{pane_id} #{pane_pid}".to_owned(),
+        "-n".to_owned(),
+        window_name.to_owned(),
+        "-c".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+    ];
+    env.push_tmux_flags(&mut args);
+    args.push("--".to_owned());
+    args.extend(build_env_exec_argv(agent_bin, agent_args));
+    args
+}
+
+/// Builds the tmux `split-window` arguments for the footer monitor pane.
+pub fn build_split_footer_args(
+    target_pane: &str,
+    height: u16,
+    cwd: &Path,
+    env: &ForwardedEnv,
+    monitor_bin: &Path,
+    monitor_args: &[String],
+) -> Vec<String> {
+    let mut args = vec![
+        "split-window".to_owned(),
+        "-d".to_owned(),
+        "-v".to_owned(),
+        "-l".to_owned(),
+        height.to_string(),
+        "-t".to_owned(),
+        target_pane.to_owned(),
+        "-c".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        "#{pane_id}".to_owned(),
+    ];
+    env.push_tmux_flags(&mut args);
+    args.push("--".to_owned());
+    args.extend(build_env_exec_argv(monitor_bin, monitor_args));
+    args
+}
+
+/// Builds the guarded static `window-resized` hook command used when auto-resize is disabled.
+pub fn fixed_height_resize_hook(footer_pane: &str, height: u16) -> String {
+    format!(
+        "if-shell -F '#{{&&:#{{!=:#{{window_zoomed_flag}},1}},#{{==:#{{window_panes}},2}}}}' 'resize-pane -t {footer_pane} -y {height}'"
+    )
+}
+
+/// Builds the agent pane's `pane-exited` teardown hook command.
+pub fn agent_exit_hook(footer_pane: &str) -> String {
+    format!("run-shell -b 'tmux kill-pane -t {footer_pane} >/dev/null 2>&1 || true'")
+}
+
+/// Sanitizes a tmux session or window name component (keeps ASCII alphanumeric, `-`, `_`).
+pub fn sanitize_tmux_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        "session".to_owned()
+    } else {
+        trimmed.chars().take(24).collect()
+    }
+}
+
+fn default_session_name(opts: &LaunchOptions, suffix: &str) -> String {
+    if let Some(custom) = &opts.session_name {
+        return custom.clone();
+    }
+    let dir_name = opts
+        .current_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(sanitize_tmux_name)
+        .unwrap_or_else(|| "work".to_owned());
+    format!("am-{}-{dir_name}-{suffix}", opts.agent.display_name())
+}
+
+fn default_window_name(opts: &LaunchOptions) -> String {
+    opts.session_name
+        .clone()
+        .unwrap_or_else(|| opts.agent.display_name().to_owned())
+}
+
+/// Resolves an executable `name` using the provided `PATH` value.
+pub fn resolve_in_path(name: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
+    let candidate = Path::new(name);
+    if candidate.components().count() > 1 {
+        return is_executable(candidate).then(|| candidate.to_path_buf());
+    }
+    let path_var = path_var?;
+    for dir in std::env::split_paths(path_var) {
+        let full = dir.join(name);
+        if is_executable(&full) {
+            return Some(full);
+        }
+    }
+    None
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn run_tmux_output(tmux_bin: &Path, args: &[String]) -> Result<String, String> {
+    let output = Command::new(tmux_bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run tmux: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        };
+        return Err(format!(
+            "tmux {} failed: {detail}",
+            args.first().map(String::as_str).unwrap_or("")
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn run_tmux_quiet(tmux_bin: &Path, args: &[&str]) {
+    let _ = Command::new(tmux_bin).args(args).output();
+}
+
+fn format_shell_preview(bin: &Path, args: &[String]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(shell_escape(&bin.to_string_lossy()));
+    for a in args {
+        parts.push(shell_escape(a));
+    }
+    parts.join(" ")
+}
+
+fn shell_escape(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':' | b'=' | b'%')
+        })
+    {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Executes `agent-monitor launch`.
+pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
+    let path_env: Option<OsString> = std::env::var_os("PATH");
+    let tmux_bin = resolve_in_path("tmux", path_env.as_deref()).ok_or_else(|| {
+        "tmux not found in PATH; install tmux (e.g. `brew install tmux`) to use `agent-monitor launch`"
+            .to_owned()
+    })?;
+    let agent_name = opts.agent.binary_name();
+    let agent_bin = resolve_in_path(agent_name, path_env.as_deref()).ok_or_else(|| {
+        format!(
+            "'{agent_name}' not found in PATH; install it or ensure it is on PATH before launching"
+        )
+    })?;
+    let monitor_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-monitor"));
+    let env = ForwardedEnv::from_current_env();
+
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+    let claude_root = home.as_ref().map(|h| h.join(".claude"));
+    let agy_root = home
+        .as_ref()
+        .map(|h| h.join(".gemini").join("antigravity-cli"));
+    let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
+
+    let snapshot_ids = snapshot_session_ids(
+        claude_root.as_deref(),
+        agy_root.as_deref(),
+        opencode_root.as_deref(),
+        opts.agent.source_choice(),
+        &opts.current_dir,
+    );
+    let now_ms = now_epoch_ms();
+    let uuid = generate_uuid_v4()
+        .map_err(|e| format!("failed to generate session UUID from /dev/urandom: {e}"))?;
+    let short_id = uuid.get(..8).unwrap_or("launch").to_owned();
+    let plan = plan_correlation(opts.agent, &opts.agent_args, now_ms, &snapshot_ids, || {
+        uuid.clone()
+    });
+
+    let inside_tmux = std::env::var("TMUX")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let (term_cols, term_rows) = crossterm::terminal::size().unwrap_or((120, 40));
+
+    if opts.dry_run {
+        let initial_height = compute_initial_height(opts, term_rows);
+        let session_name = default_session_name(opts, &short_id);
+        let window_name = default_window_name(opts);
+        let monitor_args = build_monitor_args(opts, &plan.binding, None);
+        let mode = if !inside_tmux {
+            "outside-tmux (new-session + attach)"
+        } else if opts.in_place {
+            "inside-tmux (in-place split + exec)"
+        } else {
+            "inside-tmux (new-window)"
+        };
+        println!("mode: {mode}");
+        println!("agent: {}", agent_bin.display());
+        println!("monitor: {}", monitor_bin.display());
+        println!("cwd: {}", opts.current_dir.display());
+        println!(
+            "initial_height: {initial_height} (auto_resize={})",
+            opts.auto_resize
+        );
+        println!("binding: {:?}", plan.binding);
+        if !inside_tmux {
+            let create = build_new_session_args(
+                &session_name,
+                &window_name,
+                &opts.current_dir,
+                (term_cols, term_rows),
+                &env,
+                &agent_bin,
+                &plan.agent_args,
+            );
+            println!("tmux create: {}", format_shell_preview(&tmux_bin, &create));
+        } else if !opts.in_place {
+            let create = build_new_window_args(
+                &window_name,
+                &opts.current_dir,
+                &env,
+                &agent_bin,
+                &plan.agent_args,
+            );
+            println!("tmux create: {}", format_shell_preview(&tmux_bin, &create));
+        }
+        let split = build_split_footer_args(
+            "<agent_pane>",
+            initial_height,
+            &opts.current_dir,
+            &env,
+            &monitor_bin,
+            &monitor_args,
+        );
+        println!("tmux footer: {}", format_shell_preview(&tmux_bin, &split));
+        return Ok(0);
+    }
+
+    let ctx = LaunchContext {
+        tmux_bin: &tmux_bin,
+        agent_bin: &agent_bin,
+        monitor_bin: &monitor_bin,
+        opts,
+        plan: &plan,
+        env: &env,
+    };
+
+    if inside_tmux && opts.in_place {
+        return run_in_place(&ctx, term_rows);
+    }
+
+    if inside_tmux {
+        return run_new_window(&ctx, term_rows);
+    }
+
+    run_new_session(&ctx, &short_id, (term_cols, term_rows))
+}
+
+struct LaunchContext<'a> {
+    tmux_bin: &'a Path,
+    agent_bin: &'a Path,
+    monitor_bin: &'a Path,
+    opts: &'a LaunchOptions,
+    plan: &'a CorrelationPlan,
+    env: &'a ForwardedEnv,
+}
+
+fn wire_footer_and_hooks(
+    ctx: &LaunchContext<'_>,
+    window_id: &str,
+    agent_pane: &str,
+    agent_pid: Option<u32>,
+    initial_height: u16,
+) -> Result<String, String> {
+    let tmux_bin = ctx.tmux_bin;
+    let opts = ctx.opts;
+    // Temporarily prevent fast-exiting agent from destroying the pane mid-setup.
+    run_tmux_quiet(
+        tmux_bin,
+        &["set-option", "-p", "-t", agent_pane, "remain-on-exit", "on"],
+    );
+
+    let monitor_args = build_monitor_args(opts, &ctx.plan.binding, agent_pid);
+    let split_args = build_split_footer_args(
+        agent_pane,
+        initial_height,
+        &opts.current_dir,
+        ctx.env,
+        ctx.monitor_bin,
+        &monitor_args,
+    );
+    let footer_pane = run_tmux_output(tmux_bin, &split_args)?;
+
+    // Check whether the agent already died during setup.
+    let dead_check = run_tmux_output(
+        tmux_bin,
+        &[
+            "display-message".to_owned(),
+            "-p".to_owned(),
+            "-t".to_owned(),
+            agent_pane.to_owned(),
+            "#{pane_dead}".to_owned(),
+        ],
+    )
+    .unwrap_or_default();
+    if dead_check == "1" {
+        let captured = run_tmux_output(
+            tmux_bin,
+            &[
+                "capture-pane".to_owned(),
+                "-p".to_owned(),
+                "-t".to_owned(),
+                agent_pane.to_owned(),
+            ],
+        )
+        .unwrap_or_default();
+        run_tmux_quiet(tmux_bin, &["kill-pane", "-t", &footer_pane]);
+        run_tmux_quiet(tmux_bin, &["kill-pane", "-t", agent_pane]);
+        let snippet = captured.trim();
+        return Err(if snippet.is_empty() {
+            format!(
+                "{} exited immediately after launch",
+                opts.agent.display_name()
+            )
+        } else {
+            format!(
+                "{} exited immediately after launch:\n{snippet}",
+                opts.agent.display_name()
+            )
+        });
+    }
+
+    // Explicitly turn remain-on-exit off on both panes (overrides any global ~/.tmux.conf setting).
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            agent_pane,
+            "remain-on-exit",
+            "off",
+        ],
+    );
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            &footer_pane,
+            "remain-on-exit",
+            "off",
+        ],
+    );
+
+    // Agent exit -> kill footer cleanly (no command-error flash if footer already closed).
+    let exit_hook = agent_exit_hook(&footer_pane);
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-hook",
+            "-p",
+            "-t",
+            agent_pane,
+            "pane-exited",
+            &exit_hook,
+        ],
+    );
+
+    // Static window-resized hook ONLY when dynamic auto-resize is disabled.
+    if !opts.auto_resize {
+        let resize_hook = fixed_height_resize_hook(&footer_pane, initial_height);
+        run_tmux_quiet(
+            tmux_bin,
+            &[
+                "set-hook",
+                "-w",
+                "-t",
+                window_id,
+                "window-resized",
+                &resize_hook,
+            ],
+        );
+        let cleanup_hook = format!("set-hook -wu -t {window_id} window-resized");
+        run_tmux_quiet(
+            tmux_bin,
+            &[
+                "set-hook",
+                "-p",
+                "-t",
+                &footer_pane,
+                "pane-exited",
+                &cleanup_hook,
+            ],
+        );
+    }
+
+    // Defensively keep focus on the top agent pane.
+    run_tmux_quiet(tmux_bin, &["select-pane", "-t", agent_pane]);
+    Ok(footer_pane)
+}
+
+fn run_new_session(
+    ctx: &LaunchContext<'_>,
+    short_id: &str,
+    size: (u16, u16),
+) -> Result<u8, String> {
+    let session_name = default_session_name(ctx.opts, short_id);
+    let window_name = default_window_name(ctx.opts);
+    let create_args = build_new_session_args(
+        &session_name,
+        &window_name,
+        &ctx.opts.current_dir,
+        size,
+        ctx.env,
+        ctx.agent_bin,
+        &ctx.plan.agent_args,
+    );
+    let created = run_tmux_output(ctx.tmux_bin, &create_args)?;
+    let mut parts = created.split_whitespace();
+    let (Some(session_id), Some(window_id), Some(agent_pane)) =
+        (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!("unexpected tmux new-session output: {created:?}"));
+    };
+    let agent_pid = parts.next().and_then(|s| s.parse::<u32>().ok());
+    let initial_height = compute_initial_height(ctx.opts, size.1);
+
+    if let Err(err) = wire_footer_and_hooks(ctx, window_id, agent_pane, agent_pid, initial_height) {
+        run_tmux_quiet(ctx.tmux_bin, &["kill-session", "-t", session_id]);
+        return Err(err);
+    }
+
+    let err = Command::new(ctx.tmux_bin)
+        .args(["attach-session", "-t", session_id])
+        .exec();
+    Err(format!("failed to exec tmux attach-session: {err}"))
+}
+
+fn run_new_window(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, String> {
+    let win_rows = run_tmux_output(
+        ctx.tmux_bin,
+        &[
+            "display-message".to_owned(),
+            "-p".to_owned(),
+            "#{window_height}".to_owned(),
+        ],
+    )
+    .ok()
+    .and_then(|s| s.parse::<u16>().ok())
+    .unwrap_or(fallback_rows);
+
+    let window_name = default_window_name(ctx.opts);
+    let create_args = build_new_window_args(
+        &window_name,
+        &ctx.opts.current_dir,
+        ctx.env,
+        ctx.agent_bin,
+        &ctx.plan.agent_args,
+    );
+    let created = run_tmux_output(ctx.tmux_bin, &create_args)?;
+    let mut parts = created.split_whitespace();
+    let (Some(window_id), Some(agent_pane)) = (parts.next(), parts.next()) else {
+        return Err(format!("unexpected tmux new-window output: {created:?}"));
+    };
+    let agent_pid = parts.next().and_then(|s| s.parse::<u32>().ok());
+    let initial_height = compute_initial_height(ctx.opts, win_rows);
+
+    if let Err(err) = wire_footer_and_hooks(ctx, window_id, agent_pane, agent_pid, initial_height) {
+        run_tmux_quiet(ctx.tmux_bin, &["kill-window", "-t", window_id]);
+        return Err(err);
+    }
+
+    Ok(0)
+}
+
+fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, String> {
+    let current_pane = match std::env::var("TMUX_PANE").ok().filter(|s| !s.is_empty()) {
+        Some(p) => p,
+        None => run_tmux_output(
+            ctx.tmux_bin,
+            &[
+                "display-message".to_owned(),
+                "-p".to_owned(),
+                "#{pane_id}".to_owned(),
+            ],
+        )?,
+    };
+    let geom = run_tmux_output(
+        ctx.tmux_bin,
+        &[
+            "display-message".to_owned(),
+            "-p".to_owned(),
+            "-t".to_owned(),
+            current_pane.clone(),
+            "#{window_id} #{pane_height}".to_owned(),
+        ],
+    )?;
+    let mut parts = geom.split_whitespace();
+    let window_id = parts.next().unwrap_or_default().to_owned();
+    let pane_rows = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(fallback_rows);
+
+    let initial_height = compute_initial_height(ctx.opts, pane_rows);
+    // `exec` below keeps the same PID for the agent process, so `--watch-pid`
+    // cleanly closes the footer when the agent finishes and returns to the shell.
+    let our_pid = std::process::id();
+    let monitor_args = build_monitor_args(ctx.opts, &ctx.plan.binding, Some(our_pid));
+    let split_args = build_split_footer_args(
+        &current_pane,
+        initial_height,
+        &ctx.opts.current_dir,
+        ctx.env,
+        ctx.monitor_bin,
+        &monitor_args,
+    );
+    let footer_pane = run_tmux_output(ctx.tmux_bin, &split_args)?;
+    run_tmux_quiet(
+        ctx.tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            &footer_pane,
+            "remain-on-exit",
+            "off",
+        ],
+    );
+    if !ctx.opts.auto_resize && !window_id.is_empty() {
+        let resize_hook = fixed_height_resize_hook(&footer_pane, initial_height);
+        run_tmux_quiet(
+            ctx.tmux_bin,
+            &[
+                "set-hook",
+                "-w",
+                "-t",
+                &window_id,
+                "window-resized",
+                &resize_hook,
+            ],
+        );
+        let cleanup_hook = format!("set-hook -wu -t {window_id} window-resized");
+        run_tmux_quiet(
+            ctx.tmux_bin,
+            &[
+                "set-hook",
+                "-p",
+                "-t",
+                &footer_pane,
+                "pane-exited",
+                &cleanup_hook,
+            ],
+        );
+    }
+    run_tmux_quiet(ctx.tmux_bin, &["select-pane", "-t", &current_pane]);
+
+    let err = Command::new(ctx.agent_bin)
+        .args(&ctx.plan.agent_args)
+        .exec();
+    run_tmux_quiet(ctx.tmux_bin, &["kill-pane", "-t", &footer_pane]);
+    Err(format!("failed to exec {}: {err}", ctx.agent_bin.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_opts(agent: LaunchAgent) -> LaunchOptions {
+        LaunchOptions {
+            agent,
+            agent_args: Vec::new(),
+            current_dir: PathBuf::from("/Users/dev/my-project"),
+            height: None,
+            auto_resize: true,
+            boxes_only: false,
+            in_place: false,
+            session_name: None,
+            log_lines: 5,
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn uuid_v4_format_and_validation() {
+        let id = format_uuid_v4([0xff; 16]);
+        assert!(is_uuid(&id), "invalid uuid: {id}");
+        assert_eq!(id.len(), 36);
+        assert_eq!(&id[14..15], "4");
+        assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
+
+        let generated = generate_uuid_v4().unwrap();
+        assert!(is_uuid(&generated), "generated invalid uuid: {generated}");
+        assert_eq!(&generated[14..15], "4");
+        assert!(matches!(&generated[19..20], "8" | "9" | "a" | "b"));
+
+        assert!(!is_uuid("not-a-uuid"));
+        assert!(!is_uuid("12345678-1234-1234-1234-12345678901z"));
+    }
+
+    #[test]
+    fn claude_fresh_launch_injects_uuid_and_binds_explicit_session() {
+        let uuid = "11111111-2222-4333-8444-555555555555".to_owned();
+        let user_args = vec!["--model".to_owned(), "opus".to_owned()];
+        let plan = plan_correlation(
+            LaunchAgent::Claude,
+            &user_args,
+            1_700_000_000_000,
+            &["old-1".to_owned()],
+            || uuid.clone(),
+        );
+        assert_eq!(
+            plan.agent_args,
+            vec!["--session-id", &uuid, "--model", "opus"]
+        );
+        assert_eq!(plan.binding, SessionBinding::ExplicitSession(uuid));
+    }
+
+    #[test]
+    fn claude_respects_explicit_session_id_resume_continue_and_fork() {
+        let explicit = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".to_owned();
+
+        // Explicit --session-id: no duplicate injection.
+        let plan = plan_correlation(
+            LaunchAgent::Claude,
+            &["--session-id".to_owned(), explicit.clone()],
+            1000,
+            &[],
+            || panic!("should not generate uuid"),
+        );
+        assert_eq!(plan.agent_args, vec!["--session-id", &explicit]);
+        assert_eq!(
+            plan.binding,
+            SessionBinding::ExplicitSession(explicit.clone())
+        );
+
+        // Explicit --resume <uuid>: binds directly.
+        let plan = plan_correlation(
+            LaunchAgent::Claude,
+            &["--resume".to_owned(), explicit.clone()],
+            1000,
+            &[],
+            || panic!("should not generate uuid"),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::ExplicitSession(explicit.clone())
+        );
+
+        // Bare -r picker: waits for updated session >= T0 without excluding existing IDs.
+        let plan = plan_correlation(
+            LaunchAgent::Claude,
+            &["-r".to_owned()],
+            1000,
+            &["old-1".to_owned()],
+            || panic!("should not generate uuid"),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::WaitNew {
+                after_ms: 1000,
+                exclude_sessions: Vec::new(),
+            }
+        );
+
+        // -c / --continue without fork: latest in project.
+        let plan = plan_correlation(
+            LaunchAgent::Claude,
+            &["-c".to_owned()],
+            1000,
+            &["old-1".to_owned()],
+            || panic!("should not generate uuid"),
+        );
+        assert_eq!(plan.binding, SessionBinding::LatestInProject);
+
+        // --fork-session with -r: creates a new session, excludes existing IDs.
+        let plan = plan_correlation(
+            LaunchAgent::Claude,
+            &["-r".to_owned(), explicit, "--fork-session".to_owned()],
+            2000,
+            &["old-1".to_owned(), "old-2".to_owned()],
+            || panic!("should not generate uuid"),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::WaitNew {
+                after_ms: 2000,
+                exclude_sessions: vec!["old-1".to_owned(), "old-2".to_owned()],
+            }
+        );
+    }
+
+    #[test]
+    fn agy_and_opencode_correlation_modes() {
+        // Fresh agy -> wait-new with pre-launch snapshot.
+        let plan = plan_correlation(
+            LaunchAgent::Antigravity,
+            &["--model".to_owned(), "gemini-4-neon-high".to_owned()],
+            3000,
+            &["conv-1".to_owned()],
+            || unreachable!(),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::WaitNew {
+                after_ms: 3000,
+                exclude_sessions: vec!["conv-1".to_owned()],
+            }
+        );
+
+        // agy --conversation <id> -> explicit session.
+        let plan = plan_correlation(
+            LaunchAgent::Antigravity,
+            &["--conversation=conv-99".to_owned()],
+            3000,
+            &[],
+            || unreachable!(),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::ExplicitSession("conv-99".to_owned())
+        );
+
+        // opencode -s <id> -> explicit; opencode -s <id> --fork -> wait-new.
+        let plan = plan_correlation(
+            LaunchAgent::OpenCode,
+            &["-s".to_owned(), "ses_abc".to_owned()],
+            4000,
+            &["ses_abc".to_owned()],
+            || unreachable!(),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::ExplicitSession("ses_abc".to_owned())
+        );
+
+        let plan = plan_correlation(
+            LaunchAgent::OpenCode,
+            &["-s".to_owned(), "ses_abc".to_owned(), "--fork".to_owned()],
+            4000,
+            &["ses_abc".to_owned()],
+            || unreachable!(),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::WaitNew {
+                after_ms: 4000,
+                exclude_sessions: vec!["ses_abc".to_owned()],
+            }
+        );
+
+        // Cap excludes at MAX_EXCLUDE_SESSIONS.
+        let many: Vec<String> = (0..120).map(|i| format!("s-{i}")).collect();
+        let plan = plan_correlation(
+            LaunchAgent::Antigravity,
+            &[],
+            5000,
+            &many,
+            || unreachable!(),
+        );
+        let SessionBinding::WaitNew {
+            exclude_sessions, ..
+        } = plan.binding
+        else {
+            panic!("expected wait-new");
+        };
+        assert_eq!(exclude_sessions.len(), MAX_EXCLUDE_SESSIONS);
+    }
+
+    #[test]
+    fn initial_height_clamping() {
+        let mut opts = base_opts(LaunchAgent::Claude);
+        // Normal tall terminal (50 rows): default logs height = 9 + 5 = 14.
+        assert_eq!(compute_initial_height(&opts, 50), 14);
+        // Medium terminal (30 rows): 45% of 30 = 13, max_by_agent = 17 -> 13.
+        assert_eq!(compute_initial_height(&opts, 30), 13);
+        // Compact 24-row terminal: 45% of 24 = 10, max_by_agent = 11 -> 10.
+        assert_eq!(compute_initial_height(&opts, 24), 10);
+        // Tiny 16-row terminal: clamped to floor 4.
+        assert_eq!(compute_initial_height(&opts, 16), 4);
+        // Boxes-only mode defaults to 10.
+        opts.boxes_only = true;
+        assert_eq!(compute_initial_height(&opts, 50), 10);
+        // Explicit --height is respected within safe cap.
+        opts.boxes_only = false;
+        opts.height = Some(18);
+        assert_eq!(compute_initial_height(&opts, 50), 18);
+        assert_eq!(compute_initial_height(&opts, 30), 13);
+    }
+
+    #[test]
+    fn tmux_command_builders_use_env_exec_and_forward_env_safely() {
+        let env = ForwardedEnv {
+            path: Some("/opt/homebrew/bin:/usr/bin".to_owned()),
+            colorterm: Some("truecolor".to_owned()),
+        };
+        let args = build_new_session_args(
+            "am-claude-proj-1234",
+            "claude",
+            Path::new("/tmp/proj"),
+            (140, 45),
+            &env,
+            Path::new("/opt/bin/claude"),
+            &["--session-id".to_owned(), "uuid-1".to_owned()],
+        );
+        assert!(args.windows(2).any(|w| w == ["-x", "140"]));
+        assert!(args.windows(2).any(|w| w == ["-y", "45"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-e", "PATH=/opt/homebrew/bin:/usr/bin"])
+        );
+        assert!(args.windows(2).any(|w| w == ["-e", "COLORTERM=truecolor"]));
+        // Never override TERM.
+        assert!(!args.iter().any(|a| a.starts_with("TERM=")));
+        // Ends with `-- /usr/bin/env <bin> <args...>` (>= 2 args after `--`).
+        let sep = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(
+            &args[sep + 1..],
+            &["/usr/bin/env", "/opt/bin/claude", "--session-id", "uuid-1"]
+        );
+
+        // Even with zero agent args, `/usr/bin/env <bin>` has 2 args so tmux skips `sh -c`.
+        let win = build_new_window_args(
+            "agy",
+            Path::new("/tmp/proj"),
+            &env,
+            Path::new("/Users/me/.local/bin/agy"),
+            &[],
+        );
+        let sep = win.iter().position(|a| a == "--").unwrap();
+        assert_eq!(
+            &win[sep + 1..],
+            &["/usr/bin/env", "/Users/me/.local/bin/agy"]
+        );
+
+        // Footer monitor args include --logs, --tmux-auto-resize, --watch-pid.
+        let opts = base_opts(LaunchAgent::Claude);
+        let mon = build_monitor_args(
+            &opts,
+            &SessionBinding::ExplicitSession("uuid-1".to_owned()),
+            Some(999),
+        );
+        assert!(mon.contains(&"--logs".to_owned()));
+        assert!(mon.contains(&"--wait".to_owned()));
+        assert!(mon.contains(&"--tmux-auto-resize".to_owned()));
+        assert!(mon.windows(2).any(|w| w == ["--watch-pid", "999"]));
+
+        let split = build_split_footer_args(
+            "%1",
+            14,
+            Path::new("/tmp/proj"),
+            &env,
+            Path::new("/usr/local/bin/agent-monitor"),
+            &mon,
+        );
+        assert!(split.contains(&"-d".to_owned()));
+        assert!(split.contains(&"-v".to_owned()));
+        assert!(split.windows(2).any(|w| w == ["-l", "14"]));
+        assert!(split.windows(2).any(|w| w == ["-t", "%1"]));
+    }
+
+    #[test]
+    fn sanitize_tmux_name_strips_special_chars() {
+        assert_eq!(sanitize_tmux_name("agent-monitor"), "agent-monitor");
+        assert_eq!(sanitize_tmux_name("my.proj:v2"), "my-proj-v2");
+        assert_eq!(sanitize_tmux_name("///"), "session");
+    }
+}

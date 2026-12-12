@@ -11,17 +11,108 @@ use std::time::Duration;
 pub const NAME: &str = "agent-monitor";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--stats] [TARGET]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
+pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs] [--wait | --wait-new] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
+
+pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--boxes-only] [--in-place|--here] [--session-name NAME] [--log-lines N] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+
+/// Default number of visible log lines in the tmux footer.
+pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
+
+/// Agent supported by `agent-monitor launch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchAgent {
+    Claude,
+    Antigravity,
+    OpenCode,
+}
+
+impl LaunchAgent {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "agy" | "antigravity" => Some(Self::Antigravity),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+
+    /// Executable name searched in `PATH`.
+    pub const fn binary_name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "agy",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    /// `--source` value passed to the spawned footer monitor.
+    pub const fn source_flag(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    pub const fn source_choice(self) -> SourceChoice {
+        match self {
+            Self::Claude => SourceChoice::Claude,
+            Self::Antigravity => SourceChoice::Antigravity,
+            Self::OpenCode => SourceChoice::OpenCode,
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "agy",
+            Self::OpenCode => "opencode",
+        }
+    }
+}
+
+/// Options parsed for `agent-monitor launch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchOptions {
+    pub agent: LaunchAgent,
+    pub agent_args: Vec<String>,
+    pub current_dir: PathBuf,
+    pub height: Option<u16>,
+    pub auto_resize: bool,
+    pub boxes_only: bool,
+    pub in_place: bool,
+    pub session_name: Option<String>,
+    pub log_lines: u16,
+    pub dry_run: bool,
+}
+
+/// Panel-specific runtime options.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PanelOptions {
+    pub stats: bool,
+    pub logs: bool,
+    pub wait: bool,
+    pub wait_new: bool,
+    pub after_ms: Option<i64>,
+    pub exclude_sessions: Vec<String>,
+    pub tmux_auto_resize: bool,
+    pub tmux_pane: Option<String>,
+    pub log_lines: Option<u16>,
+    pub watch_pid: Option<u32>,
+}
 
 /// What the user asked for.
 #[derive(Debug, Clone)]
 pub enum Command {
     Help,
+    LaunchHelp,
     Version,
-    /// Opens the panel (the main command). The `bool` is `--stats`.
-    Panel(Target, bool),
+    /// Opens the panel (the main command).
+    Panel(Target, PanelOptions),
     /// Mode without a panel: prints a summary per round.
     Headless(Target, headless::Config),
+    /// Launches an agent CLI inside tmux with an attached monitor footer split.
+    Launch(LaunchOptions),
 }
 
 /// Which session to observe.
@@ -43,6 +134,11 @@ pub fn help_text() -> String {
          \n\
          {USAGE}\n\
          \n\
+         Subcommands:\n\
+         \x20 launch <agent>  launch claude, agy (antigravity), or opencode in tmux with a\n\
+         \x20                 footer split running agent-monitor attached to that session\n\
+         \x20                 (run `agent-monitor launch --help` for launch options)\n\
+         \n\
          TARGET (optional): path of a .jsonl transcript / opencode.db, or a session identifier.\n\
          Without a target, observes the most recent session of the current directory.\n\
          \n\
@@ -55,10 +151,21 @@ pub fn help_text() -> String {
          \x20 --project DIR   working path of the project (its most recent session)\n\
          \x20 --root DIR      data directory (default: $HOME/.claude, $HOME/.gemini/antigravity-cli, $HOME/.local/share/opencode); only read\n\
          \n\
+         Panel & waiting options:\n\
+         \x20 --logs                 start with the event log visible (barless log view)\n\
+         \x20 --log-lines N          target visible log lines when auto-resizing (default {launch_log_lines})\n\
+         \x20 --wait                 wait for the target session to appear on disk instead of exiting\n\
+         \x20 --wait-new             wait for a new/updated project session after --after\n\
+         \x20 --after EPOCH_MS       launch timestamp filter in Unix epoch milliseconds (with --wait-new)\n\
+         \x20 --exclude-session ID   session ID to ignore in --wait-new (repeatable)\n\
+         \x20 --tmux-auto-resize     dynamically resize the tmux footer pane to fit content\n\
+         \x20 --tmux-pane PANE_ID    explicit tmux pane ID to resize (defaults to $TMUX_PANE)\n\
+         \x20 --watch-pid PID        exit cleanly when the watched process exits\n\
+         \n\
          Headless mode (no panel; prints a summary per round and the CPU measurement):\n\
          \x20 --headless          enables headless mode\n\
-         \x20 --duration S        observation duration, in seconds (default: 10)\n\
-         \x20 --interval MS       polling interval, in milliseconds (default: 200)\n\
+         \x20 --duration S        observation duration, in seconds (default 10)\n\
+         \x20 --interval MS       polling interval, in milliseconds (default 200)\n\
          \x20 --no-recompute     skips the derived state, to measure the cost of recalculation\n\
          \x20 --quiet        only the final summary\n\
          \n\
@@ -104,6 +211,37 @@ pub fn help_text() -> String {
         min = MIN_FRAME_RATE,
         max = MAX_FRAME_RATE,
         default = DEFAULT_FRAME_RATE,
+        launch_log_lines = DEFAULT_LAUNCH_LOG_LINES,
+    )
+}
+
+pub fn launch_help_text() -> String {
+    format!(
+        "agent-monitor launch: open Claude Code, Antigravity CLI (agy), or OpenCode\n\
+         inside tmux with a compact footer split running agent-monitor attached to that session.\n\
+         \n\
+         {LAUNCH_USAGE}\n\
+         \n\
+         Agents:\n\
+         \x20 claude               Claude Code CLI (`claude`)\n\
+         \x20 agy, antigravity     Antigravity CLI (`agy`)\n\
+         \x20 opencode             OpenCode CLI (`opencode`)\n\
+         \n\
+         Launch options (must appear before <agent>; everything after <agent> is forwarded):\n\
+         \x20 -H, --height N       fixed footer height in lines (disables dynamic auto-resize)\n\
+         \x20 --no-auto-resize     keep footer at a fixed height instead of auto-fitting content\n\
+         \x20 --boxes-only         start the footer in compact boxes-only mode (logs hidden)\n\
+         \x20 --in-place, --here   inside tmux, split the current pane instead of opening a new window\n\
+         \x20 --session-name NAME  custom tmux session (outside tmux) or window (inside tmux) name\n\
+         \x20 --log-lines N        target visible log lines in the footer (default {DEFAULT_LAUNCH_LOG_LINES})\n\
+         \x20 --dry-run            print the planned tmux & agent commands without executing\n\
+         \x20 -h, --help           show this help\n\
+         \n\
+         Examples:\n\
+         \x20 agent-monitor launch claude\n\
+         \x20 agent-monitor launch agy --model gemini-4-neon-high\n\
+         \x20 agent-monitor launch --height 12 claude -- --resume <session-id>\n\
+         \x20 agent-monitor launch --in-place opencode\n"
     )
 }
 
@@ -117,6 +255,12 @@ pub fn parse(
     args: impl IntoIterator<Item = String>,
     current_dir: PathBuf,
 ) -> Result<Command, String> {
+    let mut args = args.into_iter().peekable();
+    if args.peek().map(String::as_str) == Some("launch") {
+        let _ = args.next();
+        return parse_launch(args, current_dir);
+    }
+
     let mut request = Request {
         current_dir,
         ..Request::default()
@@ -126,10 +270,10 @@ pub fn parse(
     let mut auto = false;
     let mut explicit_target: Option<&'static str> = None;
     let mut headless_mode = false;
-    let mut statistics = false;
+    let mut panel_opts = PanelOptions::default();
+    let mut panel_option: Option<String> = None;
     let mut config = headless::Config::defaults(Duration::from_secs(10));
     let mut headless_option: Option<String> = None;
-    let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -151,7 +295,54 @@ pub fn parse(
             "--project" => request.project = Some(PathBuf::from(value()?)),
             "--root" => root = Some(PathBuf::from(value()?)),
             "--headless" => headless_mode = true,
-            "--stats" => statistics = true,
+            "--stats" => {
+                panel_opts.stats = true;
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--logs" => {
+                panel_opts.logs = true;
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--wait" => {
+                panel_opts.wait = true;
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--wait-new" => {
+                panel_opts.wait_new = true;
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--after" => {
+                panel_opts.after_ms = Some(parse_epoch_ms(&value()?, USAGE)?);
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--exclude-session" => {
+                let id = value()?;
+                if id.is_empty() {
+                    return Err(format!("--exclude-session cannot be empty\n{USAGE}"));
+                }
+                panel_opts.exclude_sessions.push(id);
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--tmux-auto-resize" => {
+                panel_opts.tmux_auto_resize = true;
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--tmux-pane" => {
+                let pane = value()?;
+                if pane.is_empty() {
+                    return Err(format!("--tmux-pane cannot be empty\n{USAGE}"));
+                }
+                panel_opts.tmux_pane = Some(pane);
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--log-lines" => {
+                panel_opts.log_lines = Some(parse_positive_u16("--log-lines", &value()?, USAGE)?);
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--watch-pid" => {
+                panel_opts.watch_pid = Some(parse_positive_u32("--watch-pid", &value()?, USAGE)?);
+                panel_option.get_or_insert(flag.clone());
+            }
             "--duration" => {
                 config.duration = seconds(&value()?)?;
                 headless_option.get_or_insert(flag.clone());
@@ -184,6 +375,11 @@ pub fn parse(
             "--auto cannot be combined with {conflict}\n{USAGE}"
         ));
     }
+    if let (true, Some(conflict)) = (panel_opts.wait_new, explicit_target) {
+        return Err(format!(
+            "--wait-new cannot be combined with {conflict}\n{USAGE}"
+        ));
+    }
     let target = Target {
         request,
         root,
@@ -191,15 +387,118 @@ pub fn parse(
         auto,
     };
     if headless_mode {
-        if statistics {
-            return Err(format!("--stats only applies to the panel\n{USAGE}"));
+        if let Some(opt) = panel_option {
+            return Err(format!("{opt} only applies to the panel\n{USAGE}"));
         }
         return Ok(Command::Headless(target, config));
     }
     match headless_option {
         Some(option) => Err(format!("{option} only applies with --headless\n{USAGE}")),
-        None => Ok(Command::Panel(target, statistics)),
+        None => Ok(Command::Panel(target, panel_opts)),
     }
+}
+
+fn parse_launch(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut height: Option<u16> = None;
+    let mut auto_resize = true;
+    let mut boxes_only = false;
+    let mut in_place = false;
+    let mut session_name: Option<String> = None;
+    let mut log_lines: u16 = DEFAULT_LAUNCH_LOG_LINES;
+    let mut dry_run = false;
+    let mut agent: Option<LaunchAgent> = None;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{LAUNCH_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::LaunchHelp),
+            "-H" | "--height" => {
+                let n = parse_positive_u16("--height", &value()?, LAUNCH_USAGE)?;
+                height = Some(n);
+                auto_resize = false;
+            }
+            "--no-auto-resize" => auto_resize = false,
+            "--boxes-only" => boxes_only = true,
+            "--in-place" | "--here" => in_place = true,
+            "--session-name" => {
+                let name = value()?;
+                if name.trim().is_empty() {
+                    return Err(format!("--session-name cannot be empty\n{LAUNCH_USAGE}"));
+                }
+                session_name = Some(name);
+            }
+            "--log-lines" => {
+                log_lines = parse_positive_u16("--log-lines", &value()?, LAUNCH_USAGE)?;
+            }
+            "--dry-run" => dry_run = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown launch option: {other}\n{LAUNCH_USAGE}"));
+            }
+            agent_name => {
+                agent = Some(LaunchAgent::parse(agent_name).ok_or_else(|| {
+                    format!(
+                        "unknown agent: {agent_name} (expected claude, agy, antigravity, or opencode)\n{LAUNCH_USAGE}"
+                    )
+                })?);
+                break;
+            }
+        }
+    }
+
+    let Some(agent) = agent else {
+        return Err(format!(
+            "missing agent to launch (expected claude, agy, antigravity, or opencode)\n{LAUNCH_USAGE}"
+        ));
+    };
+
+    // Strip a single optional `--` separator right after `<agent>`, then forward everything verbatim.
+    let mut agent_args: Vec<String> = Vec::new();
+    if let Some(first) = args.next() {
+        if first != "--" {
+            agent_args.push(first);
+        }
+        agent_args.extend(args);
+    }
+
+    Ok(Command::Launch(LaunchOptions {
+        agent,
+        agent_args,
+        current_dir,
+        height,
+        auto_resize,
+        boxes_only,
+        in_place,
+        session_name,
+        log_lines,
+        dry_run,
+    }))
+}
+
+fn parse_positive_u16(flag: &str, text: &str, usage: &str) -> Result<u16, String> {
+    text.parse::<u16>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("invalid {flag}: {text} (expected positive integer)\n{usage}"))
+}
+
+fn parse_positive_u32(flag: &str, text: &str, usage: &str) -> Result<u32, String> {
+    text.parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("invalid {flag}: {text} (expected positive integer)\n{usage}"))
+}
+
+fn parse_epoch_ms(text: &str, usage: &str) -> Result<i64, String> {
+    text.parse::<i64>()
+        .ok()
+        .filter(|ms| *ms >= 0)
+        .ok_or_else(|| format!("invalid --after: {text} (expected non-negative epoch ms)\n{usage}"))
 }
 
 fn parse_source(text: &str) -> Result<SourceChoice, String> {
@@ -243,11 +542,16 @@ mod tests {
 
     #[test]
     fn no_arguments_opens_the_panel() {
-        assert!(matches!(parse_args(&[]), Ok(Command::Panel(_, false))));
-        assert!(matches!(
-            parse_args(&["--stats"]),
-            Ok(Command::Panel(_, true))
-        ));
+        let Ok(Command::Panel(_, opts)) = parse_args(&[]) else {
+            panic!("expected panel");
+        };
+        assert!(!opts.stats);
+        assert!(!opts.logs);
+
+        let Ok(Command::Panel(_, opts)) = parse_args(&["--stats"]) else {
+            panic!("expected panel");
+        };
+        assert!(opts.stats);
     }
 
     #[test]
@@ -255,6 +559,14 @@ mod tests {
         assert!(matches!(parse_args(&["--help"]), Ok(Command::Help)));
         assert!(matches!(parse_args(&["-h"]), Ok(Command::Help)));
         assert!(matches!(parse_args(&["--version"]), Ok(Command::Version)));
+        assert!(matches!(
+            parse_args(&["launch", "--help"]),
+            Ok(Command::LaunchHelp)
+        ));
+        assert!(matches!(
+            parse_args(&["launch", "-h"]),
+            Ok(Command::LaunchHelp)
+        ));
     }
 
     #[test]
@@ -292,7 +604,17 @@ mod tests {
     fn the_help_documents_the_real_options_and_the_configuration() {
         let help = help_text();
         for expected in [
+            "launch <agent>",
             "--auto",
+            "--logs",
+            "--wait",
+            "--wait-new",
+            "--after",
+            "--exclude-session",
+            "--tmux-auto-resize",
+            "--tmux-pane",
+            "--log-lines",
+            "--watch-pid",
             "--headless",
             "--duration",
             "--interval",
@@ -315,6 +637,21 @@ mod tests {
             "gemini_flash",
         ] {
             assert!(help.contains(expected), "missing {expected:?}");
+        }
+        let lhelp = launch_help_text();
+        for expected in [
+            "claude",
+            "agy, antigravity",
+            "opencode",
+            "--height",
+            "--no-auto-resize",
+            "--boxes-only",
+            "--in-place",
+            "--session-name",
+            "--log-lines",
+            "--dry-run",
+        ] {
+            assert!(lhelp.contains(expected), "launch help missing {expected:?}");
         }
     }
 
@@ -343,11 +680,11 @@ mod tests {
 
     #[test]
     fn auto_flag_alone_opens_panel_with_auto_enabled() {
-        let Ok(Command::Panel(t, stats)) = parse_args(&["--auto"]) else {
+        let Ok(Command::Panel(t, opts)) = parse_args(&["--auto"]) else {
             panic!("expected panel");
         };
         assert!(t.auto);
-        assert!(!stats);
+        assert!(!opts.stats);
         assert_eq!(t.source, SourceChoice::Auto);
         assert_eq!(t.request.current_dir, PathBuf::from("/does/not/exist"));
         assert!(t.request.file.is_none());
@@ -358,7 +695,7 @@ mod tests {
 
     #[test]
     fn auto_flag_combines_with_source_project_root_stats_and_headless() {
-        let Ok(Command::Panel(t, stats)) = parse_args(&[
+        let Ok(Command::Panel(t, opts)) = parse_args(&[
             "--auto",
             "--source",
             "claude",
@@ -371,7 +708,7 @@ mod tests {
             panic!("expected panel");
         };
         assert!(t.auto);
-        assert!(stats);
+        assert!(opts.stats);
         assert_eq!(t.source, SourceChoice::Claude);
         assert_eq!(t.request.project, Some(PathBuf::from("/tmp/my-repo")));
         assert_eq!(t.root, Some(PathBuf::from("/tmp/root")));
@@ -422,5 +759,157 @@ mod tests {
                 "args={args:?} err={err}"
             );
         }
+    }
+
+    #[test]
+    fn panel_waiting_and_tmux_flags_parse() {
+        let Ok(Command::Panel(t, opts)) = parse_args(&[
+            "--source",
+            "antigravity",
+            "--project",
+            "/tmp/p",
+            "--logs",
+            "--wait-new",
+            "--after",
+            "1700000000000",
+            "--exclude-session",
+            "s1",
+            "--exclude-session",
+            "s2",
+            "--tmux-auto-resize",
+            "--tmux-pane",
+            "%42",
+            "--log-lines",
+            "6",
+            "--watch-pid",
+            "12345",
+        ]) else {
+            panic!("expected panel");
+        };
+        assert_eq!(t.source, SourceChoice::Antigravity);
+        assert_eq!(t.request.project, Some(PathBuf::from("/tmp/p")));
+        assert!(opts.logs);
+        assert!(opts.wait_new);
+        assert_eq!(opts.after_ms, Some(1_700_000_000_000));
+        assert_eq!(opts.exclude_sessions, vec!["s1", "s2"]);
+        assert!(opts.tmux_auto_resize);
+        assert_eq!(opts.tmux_pane.as_deref(), Some("%42"));
+        assert_eq!(opts.log_lines, Some(6));
+        assert_eq!(opts.watch_pid, Some(12345));
+    }
+
+    #[test]
+    fn wait_new_rejects_explicit_targets_and_headless_rejects_panel_flags() {
+        let err = parse_args(&["--wait-new", "--session", "abc"]).unwrap_err();
+        assert!(
+            err.contains("--wait-new cannot be combined with --session"),
+            "{err}"
+        );
+
+        let err = parse_args(&["--headless", "--logs"]).unwrap_err();
+        assert!(err.contains("--logs only applies to the panel"), "{err}");
+
+        let err = parse_args(&["--headless", "--tmux-auto-resize"]).unwrap_err();
+        assert!(
+            err.contains("--tmux-auto-resize only applies to the panel"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn launch_parses_all_agents_options_and_forwards_args() {
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude"]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.agent, LaunchAgent::Claude);
+        assert!(o.agent_args.is_empty());
+        assert_eq!(o.height, None);
+        assert!(o.auto_resize);
+        assert!(!o.boxes_only);
+        assert!(!o.in_place);
+        assert_eq!(o.log_lines, DEFAULT_LAUNCH_LOG_LINES);
+        assert!(!o.dry_run);
+
+        let Ok(Command::Launch(o)) = parse_args(&[
+            "launch",
+            "-H",
+            "12",
+            "--boxes-only",
+            "--here",
+            "--session-name",
+            "dev",
+            "--log-lines",
+            "4",
+            "--dry-run",
+            "agy",
+            "--",
+            "--model",
+            "gemini-4-neon-high",
+            "--help",
+        ]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.agent, LaunchAgent::Antigravity);
+        assert_eq!(o.height, Some(12));
+        assert!(!o.auto_resize);
+        assert!(o.boxes_only);
+        assert!(o.in_place);
+        assert_eq!(o.session_name.as_deref(), Some("dev"));
+        assert_eq!(o.log_lines, 4);
+        assert!(o.dry_run);
+        assert_eq!(
+            o.agent_args,
+            vec!["--model", "gemini-4-neon-high", "--help"]
+        );
+
+        // Forwarding without `--` stops parsing at `<agent>` and passes everything verbatim.
+        let Ok(Command::Launch(o)) = parse_args(&[
+            "launch",
+            "--no-auto-resize",
+            "opencode",
+            "--session",
+            "ses_123",
+            "--height",
+            "99",
+        ]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.agent, LaunchAgent::OpenCode);
+        assert!(!o.auto_resize);
+        assert_eq!(o.height, None);
+        assert_eq!(o.agent_args, vec!["--session", "ses_123", "--height", "99"]);
+
+        // `antigravity` alias maps to Antigravity (`agy`).
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "antigravity"]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.agent, LaunchAgent::Antigravity);
+        assert_eq!(o.agent.binary_name(), "agy");
+    }
+
+    #[test]
+    fn launch_validates_missing_or_unknown_agent_and_options() {
+        let err = parse_args(&["launch"]).unwrap_err();
+        assert!(err.contains("missing agent"), "{err}");
+
+        let err = parse_args(&["launch", "--boxes-only"]).unwrap_err();
+        assert!(err.contains("missing agent"), "{err}");
+
+        let err = parse_args(&["launch", "codex"]).unwrap_err();
+        assert!(err.contains("unknown agent: codex"), "{err}");
+
+        let err = parse_args(&["launch", "--bogus", "claude"]).unwrap_err();
+        assert!(err.contains("unknown launch option: --bogus"), "{err}");
+
+        let err = parse_args(&["launch", "--height", "0", "claude"]).unwrap_err();
+        assert!(err.contains("invalid --height"), "{err}");
+    }
+
+    #[test]
+    fn positional_target_still_works_for_non_launch_first_arg() {
+        let Ok(Command::Panel(t, _)) = parse_args(&["ses_abc123"]) else {
+            panic!("expected panel");
+        };
+        assert_eq!(t.request.session.as_deref(), Some("ses_abc123"));
     }
 }

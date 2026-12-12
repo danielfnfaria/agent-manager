@@ -1,8 +1,12 @@
 use app::auto_discovery;
-use app::cli::{self, Command, Target};
+use app::cli::{self, Command, PanelOptions, Target};
 use app::cpu::process_cpu_time;
-use app::discovery::{ChosenSession, resolve_all, resolve_with_root};
+use app::discovery::{
+    ChosenSession, WaitFilter, resolve_all, resolve_with_root, try_resolve_waiting_all,
+    try_resolve_waiting_with_root,
+};
 use app::headless;
+use app::launch;
 use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL};
 use app::opencode::default_opencode_root;
 use app::polling::POLL_INTERVAL;
@@ -14,6 +18,7 @@ use app::tui::term_gfx::GfxSession;
 use app::tui::terminal::{Guard, RealEnvironment, install_panic_hook, install_signal_handlers};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -90,10 +95,15 @@ fn run() -> Result<u8, Failure> {
             print!("{}", cli::help_text());
             Ok(0)
         }
+        Command::LaunchHelp => {
+            print!("{}", cli::launch_help_text());
+            Ok(0)
+        }
         Command::Version => {
             println!("{}", cli::version_text());
             Ok(0)
         }
+        Command::Launch(opts) => launch::run(&opts).map_err(Failure::Execution),
         Command::Headless(target, config) => {
             let chosen = choose(&target)?;
             let out = &mut io::stdout().lock();
@@ -101,7 +111,7 @@ fn run() -> Result<u8, Failure> {
                 .map_err(|e| Failure::Execution(read_error(&chosen, &e)))?;
             Ok(0)
         }
-        Command::Panel(target, statistics) => panel(&target, statistics),
+        Command::Panel(target, opts) => panel(&target, &opts),
     }
 }
 
@@ -178,6 +188,60 @@ fn choose(target: &Target) -> Result<ChosenSession, Failure> {
     .map_err(|e| Failure::Execution(e.to_string()))
 }
 
+fn build_wait_filter(opts: &PanelOptions) -> WaitFilter {
+    WaitFilter {
+        wait_new: opts.wait_new,
+        after_ms: opts.after_ms,
+        exclude_sessions: opts
+            .exclude_sessions
+            .iter()
+            .cloned()
+            .collect::<HashSet<_>>(),
+    }
+}
+
+/// Non-failing session poll used when `--wait` or `--wait-new` is active.
+/// Ready to be passed directly into `tui::event_loop::run_waiting` after merge.
+fn try_choose_waiting(
+    target: &Target,
+    filter: &WaitFilter,
+) -> Result<Option<ChosenSession>, Failure> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+    if let Some(root) = &target.root {
+        return try_resolve_waiting_with_root(root, target.source, &target.request, filter)
+            .map_err(|e| Failure::Execution(e.to_string()));
+    }
+    if target.request.file.is_some() {
+        let agy_root = home
+            .as_ref()
+            .map(|h| h.join(".gemini").join("antigravity-cli"));
+        let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
+        return try_resolve_waiting_all(
+            None,
+            agy_root.as_deref(),
+            opencode_root.as_deref(),
+            target.source,
+            &target.request,
+            filter,
+        )
+        .map_err(|e| Failure::Execution(e.to_string()));
+    }
+    let home = home.ok_or_else(|| Failure::Execution("HOME not set; use --root".to_owned()))?;
+    let claude_root = home.join(".claude");
+    let agy_root = home.join(".gemini").join("antigravity-cli");
+    let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home));
+    try_resolve_waiting_all(
+        Some(&claude_root),
+        Some(&agy_root),
+        opencode_root.as_deref(),
+        target.source,
+        &target.request,
+        filter,
+    )
+    .map_err(|e| Failure::Execution(e.to_string()))
+}
+
 fn read_error(chosen: &ChosenSession, e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::PermissionDenied => {
@@ -187,8 +251,14 @@ fn read_error(chosen: &ChosenSession, e: &io::Error) -> String {
     }
 }
 
-fn panel(target: &Target, statistics: bool) -> Result<u8, Failure> {
-    let chosen = choose(target)?;
+fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
+    let waiting_mode = opts.wait || opts.wait_new;
+    let initial_chosen = if waiting_mode {
+        let filter = build_wait_filter(opts);
+        try_choose_waiting(target, &filter)?
+    } else {
+        Some(choose(target)?)
+    };
     // Without an interactive terminal, the escape sequences would end up in a file
     // or pipe: refuses with a readable line.
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
@@ -197,6 +267,14 @@ fn panel(target: &Target, statistics: bool) -> Result<u8, Failure> {
                 .to_owned(),
         ));
     }
+    let Some(chosen) = initial_chosen else {
+        // wired after tui-author merge: invoke `event_loop::run_waiting` polling `try_choose_waiting`
+        // until the session transcript appears instead of returning early here.
+        return Err(Failure::Execution(
+            "no matching session yet (waiting TUI attaches once tui-author's run_waiting is merged)"
+                .to_owned(),
+        ));
+    };
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let configuracao = config_from_environment(xdg.as_deref(), home.as_deref());
@@ -207,7 +285,14 @@ fn panel(target: &Target, statistics: bool) -> Result<u8, Failure> {
         Observer::start_for_session(&chosen, POLL_INTERVAL, STALENESS_INTERVAL, DEFAULT_LOG_CAP)
             .map_err(|e| Failure::Execution(read_error(&chosen, &e)))?;
 
-    let parameters = Parameters::from_config(configuracao);
+    let mut parameters = Parameters::from_config(configuracao);
+    if opts.logs {
+        parameters.initial_view.boxes_only = false;
+    }
+    // wired after tui-author merge: construct `event_loop::RuntimeOptions` from
+    // `opts.{tmux_auto_resize, tmux_pane, log_lines, watch_pid}` and call
+    // `event_loop::run_with_options` (or `event_loop::run_waiting` with `WaitingInfo`
+    // + `try_choose_waiting` when `waiting_mode && initial_chosen.is_none()`).
     let terminal_failure = |e: io::Error| Failure::Execution(format!("terminal error: {e}"));
 
     install_panic_hook();
@@ -255,7 +340,7 @@ fn panel(target: &Target, statistics: bool) -> Result<u8, Failure> {
         )
     };
     let (output, measure) = output;
-    if statistics {
+    if opts.stats {
         let _ = writeln!(io::stderr(), "{}", statistics_line(&measure, &output));
     }
     Ok(u8::try_from(output.code).unwrap_or(1))

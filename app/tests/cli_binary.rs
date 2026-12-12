@@ -92,3 +92,395 @@ fn headless_redirected_keeps_working() {
         "{text}"
     );
 }
+
+#[test]
+fn launch_help_and_usage_errors() {
+    let output = binary().args(["launch", "--help"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "agent-monitor launch",
+        "claude",
+        "agy, antigravity",
+        "opencode",
+        "--height",
+        "--boxes-only",
+        "--in-place",
+        "--dry-run",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+
+    let output = binary().args(["launch"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("missing agent"), "{err}");
+
+    let output = binary().args(["launch", "unknown-cli"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("unknown agent: unknown-cli"), "{err}");
+}
+
+#[test]
+fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    for name in ["tmux", "claude", "agy", "opencode"] {
+        let p = bin_dir.join(name);
+        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let proj_dir = tmp.path().join("repo");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // Outside tmux: Claude fresh launch injects --session-id and uses new-session + --logs + --tmux-auto-resize.
+    let output = binary()
+        .args(["launch", "--dry-run", "claude", "--", "--model", "opus"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("outside-tmux (new-session + attach)"),
+        "{text}"
+    );
+    assert!(text.contains("new-session"), "{text}");
+    assert!(text.contains("--session-id"), "{text}");
+    assert!(text.contains("--model opus"), "{text}");
+    assert!(text.contains("--logs"), "{text}");
+    assert!(text.contains("--tmux-auto-resize"), "{text}");
+    assert!(text.contains("--wait"), "{text}");
+
+    // Inside tmux: agy defaults to new-window and --wait-new.
+    let output = binary()
+        .args([
+            "launch",
+            "--dry-run",
+            "--height",
+            "12",
+            "--boxes-only",
+            "agy",
+        ])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("inside-tmux (new-window)"), "{text}");
+    assert!(text.contains("new-window"), "{text}");
+    assert!(text.contains("auto_resize=false"), "{text}");
+    assert!(text.contains("--wait-new"), "{text}");
+    assert!(!text.contains("--logs"), "{text}");
+    assert!(!text.contains("--tmux-auto-resize"), "{text}");
+
+    // Inside tmux with --in-place: opencode uses in-place mode.
+    let output = binary()
+        .args([
+            "launch",
+            "--dry-run",
+            "--in-place",
+            "opencode",
+            "-s",
+            "ses_42",
+        ])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("inside-tmux (in-place split + exec)"),
+        "{text}"
+    );
+    assert!(text.contains("ExplicitSession(\"ses_42\")"), "{text}");
+
+    // Missing agent binary fails with clear error (exit 1).
+    let empty_bin = tmp.path().join("empty_bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+    fs::write(empty_bin.join("tmux"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(empty_bin.join("tmux"), fs::Permissions::from_mode(0o755)).unwrap();
+    let output = binary()
+        .args(["launch", "--dry-run", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &empty_bin)
+        .env("HOME", tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("'claude' not found in PATH"), "{err}");
+}
+
+#[test]
+fn waiting_discovery_claude_antigravity_and_opencode() {
+    use app::discovery::{
+        Request, SourceChoice, WaitFilter, project_dir_name, snapshot_session_ids,
+        try_resolve_waiting_all,
+    };
+    use chrono::{DateTime, Utc};
+    use std::collections::HashSet;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let tmp = TempDir::new();
+    let project = tmp.path().join("my-repo");
+    fs::create_dir_all(&project).unwrap();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    // 1. Claude `--session <uuid> --wait`: returns None before transcript exists, then finds it
+    //    even inside a separate worktree project directory.
+    let claude_root = tmp.path().join("claude");
+    let target_uuid = "11111111-2222-4333-8444-555555555555";
+    let req_wait_uuid = Request {
+        session: Some(target_uuid.to_owned()),
+        project: Some(project.clone()),
+        current_dir: project.clone(),
+        ..Request::default()
+    };
+    let wait_existing = WaitFilter::default();
+    assert_eq!(
+        try_resolve_waiting_all(
+            Some(&claude_root),
+            None,
+            None,
+            SourceChoice::Claude,
+            &req_wait_uuid,
+            &wait_existing,
+        )
+        .unwrap(),
+        None
+    );
+
+    let wt_proj_dir = claude_root
+        .join("projects")
+        .join(project_dir_name("/some/other/worktree"));
+    fs::create_dir_all(&wt_proj_dir).unwrap();
+    let transcript_path = wt_proj_dir.join(format!("{target_uuid}.jsonl"));
+    fs::write(&transcript_path, "{\"type\":\"user\"}\n").unwrap();
+    let found = try_resolve_waiting_all(
+        Some(&claude_root),
+        None,
+        None,
+        SourceChoice::Claude,
+        &req_wait_uuid,
+        &wait_existing,
+    )
+    .unwrap()
+    .expect("should find pre-assigned Claude session once created");
+    assert_eq!(found.session.as_str(), target_uuid);
+
+    // 2. Claude `--wait-new` with exclude list ignores old session and binds to new session.
+    let claude_proj_dir = claude_root
+        .join("projects")
+        .join(project_dir_name(&project.to_string_lossy()));
+    fs::create_dir_all(&claude_proj_dir).unwrap();
+    fs::write(claude_proj_dir.join("old-sess.jsonl"), "{}\n").unwrap();
+
+    let snap = snapshot_session_ids(
+        Some(&claude_root),
+        None,
+        None,
+        SourceChoice::Claude,
+        &project,
+    );
+    assert_eq!(snap, vec!["old-sess"]);
+
+    let req_proj = Request {
+        project: Some(project.clone()),
+        current_dir: project.clone(),
+        ..Request::default()
+    };
+    let filter_new = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: snap.into_iter().collect::<HashSet<_>>(),
+    };
+    assert_eq!(
+        try_resolve_waiting_all(
+            Some(&claude_root),
+            None,
+            None,
+            SourceChoice::Claude,
+            &req_proj,
+            &filter_new,
+        )
+        .unwrap(),
+        None
+    );
+
+    fs::write(claude_proj_dir.join("new-sess.jsonl"), "{}\n").unwrap();
+    let found = try_resolve_waiting_all(
+        Some(&claude_root),
+        None,
+        None,
+        SourceChoice::Claude,
+        &req_proj,
+        &filter_new,
+    )
+    .unwrap()
+    .expect("should detect new Claude session");
+    assert_eq!(found.session.as_str(), "new-sess");
+
+    // 3. Antigravity `--wait-new` excludes pre-existing conversation and matches new 1-turn conv.
+    let agy_root = tmp.path().join("agy");
+    let old_conv = "aaaaaaaa-0000-4000-8000-000000000001";
+    let new_conv = "bbbbbbbb-0000-4000-8000-000000000002";
+    let old_log_dir = agy_root
+        .join("brain")
+        .join(old_conv)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&old_log_dir).unwrap();
+    fs::write(old_log_dir.join("transcript.jsonl"), "{}\n").unwrap();
+    let ws = project.to_string_lossy();
+    let old_hist = format!(
+        "{{\"display\":\"hi\",\"timestamp\":{now_ms},\"workspace\":\"{ws}\",\"conversationId\":\"{old_conv}\"}}\n"
+    );
+    fs::write(agy_root.join("history.jsonl"), &old_hist).unwrap();
+
+    let agy_snap = snapshot_session_ids(
+        None,
+        Some(&agy_root),
+        None,
+        SourceChoice::Antigravity,
+        &project,
+    );
+    assert_eq!(agy_snap, vec![old_conv]);
+
+    let agy_filter = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: agy_snap.into_iter().collect::<HashSet<_>>(),
+    };
+    assert_eq!(
+        try_resolve_waiting_all(
+            None,
+            Some(&agy_root),
+            None,
+            SourceChoice::Antigravity,
+            &req_proj,
+            &agy_filter,
+        )
+        .unwrap(),
+        None
+    );
+
+    // Brand-new 1-turn conversation (history line omits conversationId).
+    let new_log_dir = agy_root
+        .join("brain")
+        .join(new_conv)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&new_log_dir).unwrap();
+    let now_rfc3339 = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
+    let now_ms_2 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    fs::write(
+        new_log_dir.join("transcript.jsonl"),
+        format!(
+            "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{now_rfc3339}\",\"content\":\"hello brand new\"}}\n"
+        ),
+    )
+    .unwrap();
+    let mut combined_hist = old_hist;
+    combined_hist.push_str(&format!(
+        "{{\"display\":\"hello brand new\",\"timestamp\":{now_ms_2},\"workspace\":\"{ws}\"}}\n"
+    ));
+    fs::write(agy_root.join("history.jsonl"), combined_hist).unwrap();
+
+    let found = try_resolve_waiting_all(
+        None,
+        Some(&agy_root),
+        None,
+        SourceChoice::Antigravity,
+        &req_proj,
+        &agy_filter,
+    )
+    .unwrap()
+    .expect("should detect brand-new agy 1-turn conversation");
+    assert_eq!(found.session.as_str(), new_conv);
+
+    // 4. OpenCode snapshot + `--wait-new` against read-only SQLite DB.
+    let oc_root = tmp.path().join("opencode");
+    fs::create_dir_all(&oc_root).unwrap();
+    let db_path = oc_root.join("opencode.db");
+    let status = Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER); \
+             INSERT INTO session VALUES ('ses_old', 'p1', NULL, 's1', '{ws}', 'Old', '1.0', {old_ts}, {old_ts});",
+            old_ts = now_ms - 10_000,
+        ))
+        .status()
+        .expect("run sqlite3");
+    assert!(status.success());
+
+    let oc_snap =
+        snapshot_session_ids(None, None, Some(&oc_root), SourceChoice::OpenCode, &project);
+    assert_eq!(oc_snap, vec!["ses_old"]);
+
+    let oc_filter = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: oc_snap.into_iter().collect::<HashSet<_>>(),
+    };
+    assert_eq!(
+        try_resolve_waiting_all(
+            None,
+            None,
+            Some(&oc_root),
+            SourceChoice::OpenCode,
+            &req_proj,
+            &oc_filter,
+        )
+        .unwrap(),
+        None
+    );
+
+    let status = Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "INSERT INTO session VALUES ('ses_new', 'p1', NULL, 's2', '{ws}', 'New', '1.0', {ts}, {ts});",
+            ts = now_ms + 500,
+        ))
+        .status()
+        .expect("run sqlite3");
+    assert!(status.success());
+
+    let found = try_resolve_waiting_all(
+        None,
+        None,
+        Some(&oc_root),
+        SourceChoice::OpenCode,
+        &req_proj,
+        &oc_filter,
+    )
+    .unwrap()
+    .expect("should detect new opencode session");
+    assert_eq!(found.session.as_str(), "ses_new");
+}

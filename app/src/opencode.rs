@@ -342,17 +342,9 @@ pub fn resolve_opencode(root: &Path, request: &Request) -> Result<ChosenSession,
         .ok()
         .map(|p| normalize_workspace(&p.to_string_lossy()));
 
-    let matched = roots.into_iter().find(|s| {
-        let dir_norm = normalize_workspace(&s.directory);
-        dir_norm == target_norm
-            || target_canon
-                .as_ref()
-                .is_some_and(|c| dir_norm == *c || format!("/private{dir_norm}") == *c)
-            || fs::canonicalize(&s.directory)
-                .ok()
-                .map(|p| normalize_workspace(&p.to_string_lossy()))
-                .is_some_and(|c| Some(c) == target_canon)
-    });
+    let matched = roots
+        .into_iter()
+        .find(|s| directory_matches(&s.directory, &target_norm, target_canon.as_deref()));
 
     match matched {
         Some(found) => Ok(ChosenSession {
@@ -364,6 +356,88 @@ pub fn resolve_opencode(root: &Path, request: &Request) -> Result<ChosenSession,
         }),
         None => Err(DiscoveryError::NoSession { searched: db_path }),
     }
+}
+
+fn directory_matches(session_dir: &str, target_norm: &str, target_canon: Option<&str>) -> bool {
+    let dir_norm = normalize_workspace(session_dir);
+    dir_norm == target_norm
+        || target_canon.is_some_and(|c| dir_norm == c || format!("/private{dir_norm}") == c)
+        || fs::canonicalize(session_dir)
+            .ok()
+            .map(|p| normalize_workspace(&p.to_string_lossy()))
+            .is_some_and(|c| Some(c.as_str()) == target_canon)
+}
+
+/// Lists root OpenCode session IDs matching `project_dir`, ordered most-recently-updated first.
+/// Returns an empty list if `opencode.db` does not exist yet.
+pub fn list_opencode_session_ids(
+    root: &Path,
+    project_dir: &Path,
+) -> Result<Vec<String>, DiscoveryError> {
+    let db_path = opencode_db_path(root);
+    if !db_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let db = ReadOnlyDb::open(&db_path).map_err(|e| io_error(&db_path, e))?;
+    let roots = list_root_sessions(&db).map_err(|e| io_error(&db_path, e))?;
+    let target_norm = normalize_workspace(&project_dir.to_string_lossy());
+    let target_canon = fs::canonicalize(project_dir)
+        .ok()
+        .map(|p| normalize_workspace(&p.to_string_lossy()));
+    Ok(roots
+        .into_iter()
+        .filter(|s| directory_matches(&s.directory, &target_norm, target_canon.as_deref()))
+        .map(|s| s.id)
+        .collect())
+}
+
+/// Non-failing poll helper for `--wait-new`: finds the newest root OpenCode session
+/// for `project_dir` that is not in `exclude` and satisfies `after_ms`.
+pub fn find_new_opencode_session(
+    root: &Path,
+    project_dir: &Path,
+    after_ms: Option<i64>,
+    exclude: &HashSet<String>,
+) -> Result<Option<ChosenSession>, DiscoveryError> {
+    let db_path = opencode_db_path(root);
+    if !db_path.is_file() {
+        return Ok(None);
+    }
+    let db = ReadOnlyDb::open(&db_path).map_err(|e| io_error(&db_path, e))?;
+    let roots = list_root_sessions(&db).map_err(|e| io_error(&db_path, e))?;
+    let target_norm = normalize_workspace(&project_dir.to_string_lossy());
+    let target_canon = fs::canonicalize(project_dir)
+        .ok()
+        .map(|p| normalize_workspace(&p.to_string_lossy()));
+
+    // When `exclude` is non-empty, pre-existing sessions are already excluded by ID,
+    // so allow a 2s grace margin for timestamp granularity. When `exclude` is empty
+    // (interactive resume/picker), require activity strictly at or after `after_ms`.
+    let grace_ms = if exclude.is_empty() { 0 } else { 2_000 };
+
+    let matched = roots.into_iter().find(|s| {
+        if exclude.contains(&s.id) {
+            return false;
+        }
+        if !directory_matches(&s.directory, &target_norm, target_canon.as_deref()) {
+            return false;
+        }
+        if let Some(t0) = after_ms {
+            let threshold = t0.saturating_sub(grace_ms);
+            if s.time_created < threshold && s.time_updated < threshold {
+                return false;
+            }
+        }
+        true
+    });
+
+    Ok(matched.map(|found| ChosenSession {
+        path: db_path,
+        session: SessionId::new(found.id),
+        precedence: Precedence::ProjectDirectory,
+        source: SourceKind::OpenCode,
+        directory: (!found.directory.is_empty()).then_some(found.directory),
+    }))
 }
 
 /// Candidate produced by probing `opencode.db` for `--auto` discovery.

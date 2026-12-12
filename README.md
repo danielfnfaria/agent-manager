@@ -21,10 +21,30 @@ agent-monitor --auto                     # auto-detect active source/session and
 ```
 
 ```
-usage: agent-monitor [--auto] [--source auto|claude|antigravity] [--file PATH | --session ID | --project DIR] [--root DIR] [--stats] [TARGET]
-       agent-monitor --headless [--auto] [--source auto|claude|antigravity] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
+usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs] [--wait | --wait-new] [--stats] [TARGET]
+       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
+       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
        agent-monitor --help | --version
 ```
+
+### Launching an agent inside tmux (`agent-monitor launch`)
+
+Run Claude Code, Antigravity CLI (`agy`), or OpenCode inside tmux with a compact footer split
+running `agent-monitor` attached specifically to that launched session:
+
+```sh
+agent-monitor launch claude                      # opens tmux with claude on top + live footer below
+agent-monitor launch agy --model gemini-4-neon-high
+agent-monitor launch opencode                    # works with opencode too
+agent-monitor launch --height 12 claude -- --resume <session-id>
+agent-monitor launch --in-place claude           # inside tmux: split current pane instead of new window
+```
+
+- **Outside tmux**: creates a dedicated tmux session sized to your terminal and attaches to it.
+- **Inside tmux**: opens a clean new window by default (pass `--in-place` / `--here` to split the current pane).
+- **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
+- **Session binding**: assigns a fresh `--session-id` UUID for new `claude` sessions, extracts explicit resume/session IDs when provided, and uses pre-launch snapshot + `--wait-new` correlation for fresh `agy` / `opencode` sessions (100% read-only, no temp files).
+- **Clean lifecycle**: closing the agent auto-closes the footer split cleanly; closing the footer (`q`) leaves the running agent intact. Run `agent-monitor launch --help` for all options.
 
 `--auto` detects the active source (**Claude Code** or **Antigravity CLI**) and best matching
 session for the current directory (or `--project`) and attaches immediately. It resolves symlinks,
