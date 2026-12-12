@@ -326,6 +326,8 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     let mut parameters = Parameters::from_config(configuracao);
     if opts.logs {
         parameters.initial_view.boxes_only = false;
+    } else if opts.boxes_only {
+        parameters.initial_view.boxes_only = true;
     }
     let runtime_options = RuntimeOptions {
         tmux_auto_resize: opts.tmux_auto_resize,

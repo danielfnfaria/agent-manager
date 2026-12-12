@@ -11,7 +11,7 @@ use std::time::Duration;
 pub const NAME: &str = "agent-monitor";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs] [--wait | --wait-new] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
+pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
 
 pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--boxes-only] [--in-place|--here] [--session-name NAME] [--log-lines N] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
@@ -91,6 +91,7 @@ pub struct LaunchOptions {
 pub struct PanelOptions {
     pub stats: bool,
     pub logs: bool,
+    pub boxes_only: bool,
     pub wait: bool,
     pub wait_new: bool,
     pub after_ms: Option<i64>,
@@ -153,6 +154,7 @@ pub fn help_text() -> String {
          \n\
          Panel & waiting options:\n\
          \x20 --logs                 start with the event log visible (barless log view)\n\
+         \x20 --boxes-only           start in compact boxes-only view (overrides config.toml)\n\
          \x20 --log-lines N          target visible log lines when auto-resizing (default {launch_log_lines})\n\
          \x20 --wait                 wait for the target session to appear on disk instead of exiting\n\
          \x20 --wait-new             wait for a new/updated project session after --after\n\
@@ -303,6 +305,10 @@ pub fn parse(
                 panel_opts.logs = true;
                 panel_option.get_or_insert(flag.clone());
             }
+            "--boxes-only" => {
+                panel_opts.boxes_only = true;
+                panel_option.get_or_insert(flag.clone());
+            }
             "--wait" => {
                 panel_opts.wait = true;
                 panel_option.get_or_insert(flag.clone());
@@ -378,6 +384,11 @@ pub fn parse(
     if let (true, Some(conflict)) = (panel_opts.wait_new, explicit_target) {
         return Err(format!(
             "--wait-new cannot be combined with {conflict}\n{USAGE}"
+        ));
+    }
+    if panel_opts.logs && panel_opts.boxes_only {
+        return Err(format!(
+            "--logs cannot be combined with --boxes-only\n{USAGE}"
         ));
     }
     let target = Target {
@@ -911,5 +922,26 @@ mod tests {
             panic!("expected panel");
         };
         assert_eq!(t.request.session.as_deref(), Some("ses_abc123"));
+    }
+
+    #[test]
+    fn panel_boxes_only_parses_and_rejects_logs_conflict() {
+        let Ok(Command::Panel(_, opts)) = parse_args(&["--boxes-only"]) else {
+            panic!("expected panel");
+        };
+        assert!(opts.boxes_only);
+        assert!(!opts.logs);
+
+        let err = parse_args(&["--logs", "--boxes-only"]).unwrap_err();
+        assert!(
+            err.contains("--logs cannot be combined with --boxes-only"),
+            "{err}"
+        );
+
+        let err = parse_args(&["--headless", "--boxes-only"]).unwrap_err();
+        assert!(
+            err.contains("--boxes-only only applies to the panel"),
+            "{err}"
+        );
     }
 }

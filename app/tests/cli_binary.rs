@@ -187,6 +187,7 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("new-window"), "{text}");
     assert!(text.contains("auto_resize=false"), "{text}");
     assert!(text.contains("--wait-new"), "{text}");
+    assert!(text.contains("--boxes-only"), "{text}");
     assert!(!text.contains("--logs"), "{text}");
     assert!(!text.contains("--tmux-auto-resize"), "{text}");
 

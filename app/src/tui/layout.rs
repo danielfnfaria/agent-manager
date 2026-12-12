@@ -1551,6 +1551,12 @@ pub fn desired_height(
         chrome.saturating_add(graph_h)
     };
 
+    let total = if has_outline && max_height >= MIN_OUTLINE_HEIGHT {
+        total.max(MIN_OUTLINE_HEIGHT)
+    } else {
+        total
+    };
+
     total.min(max_height).max(1)
 }
 
@@ -1939,7 +1945,7 @@ mod desired_height_tests {
     }
 
     #[test]
-    fn boxes_only_toggle_shrinks_height_by_omitting_legend_and_log() {
+    fn boxes_only_toggle_shrinks_height_while_preserving_outer_border() {
         let with_logs =
             snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
         let boxes_only =
@@ -1950,12 +1956,21 @@ mod desired_height_tests {
             h_boxes < h_logs,
             "boxes={h_boxes} should be < logs={h_logs}"
         );
-        // Difference is exactly LEGEND_HEIGHT (1) + log_block_h (6) = 7 rows.
-        assert_eq!(h_logs - h_boxes, 7);
+        // Clamped to MIN_OUTLINE_HEIGHT so boxes-only solo retains its outer border + corner logo.
+        assert_eq!(h_boxes, MIN_OUTLINE_HEIGHT);
+        let frame = layout(&boxes_only, 120, h_boxes);
+        assert!(
+            frame.outline.is_some(),
+            "boxes_only at desired_height ({h_boxes}) must retain outer border"
+        );
+        assert!(
+            frame.corner_logo.is_some(),
+            "boxes_only at desired_height ({h_boxes}) must retain corner logo"
+        );
     }
 
     #[test]
-    fn open_console_adds_one_row_in_barless_and_boxes_only_but_not_full_bars() {
+    fn open_console_adds_one_row_in_barless_and_tall_boxes_only_but_not_full_bars() {
         let barless =
             snapshot_with_agents(barless_log_view(), Some(SessionPlatform::ClaudeCode), &[]);
         let barless_console = barless.clone().with_console(Console::open());
@@ -1964,11 +1979,27 @@ mod desired_height_tests {
             desired_height(&barless, 120, 5, 30) + 1
         );
 
-        let boxes = snapshot_with_agents(boxes_only_view(), Some(SessionPlatform::ClaudeCode), &[]);
-        let boxes_console = boxes.clone().with_console(Console::open());
+        // Solo boxes-only stays at MIN_OUTLINE_HEIGHT (inner height 8 already fits 4-row card + 1-row console).
+        let boxes_solo =
+            snapshot_with_agents(boxes_only_view(), Some(SessionPlatform::ClaudeCode), &[]);
+        let boxes_solo_console = boxes_solo.clone().with_console(Console::open());
         assert_eq!(
-            desired_height(&boxes_console, 120, 5, 30),
-            desired_height(&boxes, 120, 5, 30) + 1
+            desired_height(&boxes_solo_console, 120, 5, 30),
+            MIN_OUTLINE_HEIGHT
+        );
+
+        // Multi-subagent boxes-only above MIN_OUTLINE_HEIGHT grows by 1 row for the console.
+        let now = fixed_now();
+        let nodes = vec![
+            make_agent("a1", "task one", now),
+            make_agent("a2", "task two", now),
+        ];
+        let boxes_multi =
+            snapshot_with_agents(boxes_only_view(), Some(SessionPlatform::ClaudeCode), &nodes);
+        let boxes_multi_console = boxes_multi.clone().with_console(Console::open());
+        assert_eq!(
+            desired_height(&boxes_multi_console, 120, 5, 30),
+            desired_height(&boxes_multi, 120, 5, 30) + 1
         );
 
         // Full bars mode: console replaces the existing status bar line.

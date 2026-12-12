@@ -17,7 +17,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Default steady-state footer height when logs are enabled (`--logs`, default).
-pub const DEFAULT_LOGS_FOOTER_HEIGHT: u16 = 14;
+pub const DEFAULT_LOGS_FOOTER_HEIGHT: u16 = 13;
 /// Default steady-state footer height when `--boxes-only` is set.
 pub const DEFAULT_BOXES_FOOTER_HEIGHT: u16 = 10;
 /// Cap on `--exclude-session` arguments to stay comfortably under tmux's `IMSG_MAXSIZE`.
@@ -55,6 +55,9 @@ pub struct CorrelationPlan {
 pub struct ForwardedEnv {
     pub path: Option<String>,
     pub colorterm: Option<String>,
+    pub home: Option<String>,
+    pub xdg_data_home: Option<String>,
+    pub xdg_config_home: Option<String>,
 }
 
 impl ForwardedEnv {
@@ -62,17 +65,28 @@ impl ForwardedEnv {
         Self {
             path: std::env::var("PATH").ok().filter(|s| !s.is_empty()),
             colorterm: std::env::var("COLORTERM").ok().filter(|s| !s.is_empty()),
+            home: std::env::var("HOME").ok().filter(|s| !s.is_empty()),
+            xdg_data_home: std::env::var("XDG_DATA_HOME")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            xdg_config_home: std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|s| !s.is_empty()),
         }
     }
 
     fn push_tmux_flags(&self, args: &mut Vec<String>) {
-        if let Some(path) = &self.path {
-            args.push("-e".to_owned());
-            args.push(format!("PATH={path}"));
-        }
-        if let Some(ct) = &self.colorterm {
-            args.push("-e".to_owned());
-            args.push(format!("COLORTERM={ct}"));
+        for (key, val) in [
+            ("PATH", &self.path),
+            ("COLORTERM", &self.colorterm),
+            ("HOME", &self.home),
+            ("XDG_DATA_HOME", &self.xdg_data_home),
+            ("XDG_CONFIG_HOME", &self.xdg_config_home),
+        ] {
+            if let Some(v) = val {
+                args.push("-e".to_owned());
+                args.push(format!("{key}={v}"));
+            }
         }
     }
 }
@@ -135,9 +149,13 @@ pub fn compute_initial_height(opts: &LaunchOptions, term_rows: u16) -> u16 {
     } else if opts.boxes_only {
         DEFAULT_BOXES_FOOTER_HEIGHT
     } else {
-        // border(2) + legend(1) + root mascot box(5) + divider(1) + log_lines
-        9u16.saturating_add(opts.log_lines)
-            .min(MAX_INITIAL_FOOTER_ROWS)
+        // border(2) + legend(1) + solo mascot card(4) + optional ruler(1 when log_lines >= 4) + log_lines,
+        // floored at MIN_OUTLINE_HEIGHT (10) so the outer border is preserved without an initial bounce.
+        let log_block = opts
+            .log_lines
+            .saturating_add(u16::from(opts.log_lines >= 4));
+        7u16.saturating_add(log_block)
+            .clamp(DEFAULT_BOXES_FOOTER_HEIGHT, MAX_INITIAL_FOOTER_ROWS)
     };
     let max_by_agent = term_rows.saturating_sub(MIN_AGENT_ROWS + 1);
     let max_by_ratio = term_rows.saturating_mul(MAX_FOOTER_RATIO_PCT) / 100;
@@ -282,6 +300,7 @@ fn plan_agy_correlation(
     snapshot_ids: &[String],
 ) -> CorrelationPlan {
     let mut explicit_id: Option<String> = None;
+    let mut has_resume = false;
     let mut has_continue = false;
 
     let mut i = 0;
@@ -291,6 +310,9 @@ fn plan_agy_correlation(
             break;
         }
         if matches!(arg, "-r" | "--resume" | "--conversation") {
+            if matches!(arg, "-r" | "--resume") {
+                has_resume = true;
+            }
             if let Some(val) = user_args.get(i + 1) {
                 if !val.starts_with('-') {
                     explicit_id = Some(val.clone());
@@ -302,6 +324,9 @@ fn plan_agy_correlation(
             .strip_prefix("--resume=")
             .or_else(|| arg.strip_prefix("--conversation="))
         {
+            if arg.starts_with("--resume=") {
+                has_resume = true;
+            }
             if !val.is_empty() {
                 explicit_id = Some(val.to_owned());
             }
@@ -313,6 +338,11 @@ fn plan_agy_correlation(
 
     let binding = if let Some(id) = explicit_id {
         SessionBinding::ExplicitSession(id)
+    } else if has_resume {
+        SessionBinding::WaitNew {
+            after_ms: now_ms,
+            exclude_sessions: Vec::new(),
+        }
     } else if has_continue {
         SessionBinding::LatestInProject
     } else {
@@ -397,7 +427,9 @@ pub fn build_monitor_args(
         "--project".to_owned(),
         opts.current_dir.to_string_lossy().into_owned(),
     ];
-    if !opts.boxes_only {
+    if opts.boxes_only {
+        args.push("--boxes-only".to_owned());
+    } else {
         args.push("--logs".to_owned());
     }
     args.push("--log-lines".to_owned());
@@ -540,9 +572,34 @@ pub fn fixed_height_resize_hook(footer_pane: &str, height: u16) -> String {
     )
 }
 
-/// Builds the agent pane's `pane-exited` teardown hook command.
-pub fn agent_exit_hook(footer_pane: &str) -> String {
-    format!("run-shell -b 'tmux kill-pane -t {footer_pane} >/dev/null 2>&1 || true'")
+/// Escapes a token for `/bin/sh` using double quotes only when needed so it can
+/// be safely embedded inside a tmux single-quoted `run-shell -b '...'` string.
+fn sh_double_quote_token(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':' | b'=' | b'%')
+        })
+    {
+        s.to_owned()
+    } else {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            if matches!(ch, '\\' | '"' | '$' | '`') {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        out
+    }
+}
+
+/// Builds the agent pane's `pane-exited` teardown hook command using the resolved `tmux` binary.
+pub fn agent_exit_hook(tmux_bin: &Path, footer_pane: &str) -> String {
+    let tmux = sh_double_quote_token(&tmux_bin.to_string_lossy());
+    let pane = sh_double_quote_token(footer_pane);
+    format!("run-shell -b '{tmux} kill-pane -t {pane} >/dev/null 2>&1 || true'")
 }
 
 /// Sanitizes a tmux session or window name component (keeps ASCII alphanumeric, `-`, `_`).
@@ -877,7 +934,7 @@ fn wire_footer_and_hooks(
     );
 
     // Agent exit -> kill footer cleanly (no command-error flash if footer already closed).
-    let exit_hook = agent_exit_hook(&footer_pane);
+    let exit_hook = agent_exit_hook(tmux_bin, &footer_pane);
     run_tmux_quiet(
         tmux_bin,
         &[
@@ -1232,6 +1289,41 @@ mod tests {
             }
         );
 
+        // agy bare -r / --resume picker -> wait-new without excluding existing IDs.
+        let plan = plan_correlation(
+            LaunchAgent::Antigravity,
+            &["-r".to_owned()],
+            3000,
+            &["conv-1".to_owned()],
+            || unreachable!(),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::WaitNew {
+                after_ms: 3000,
+                exclude_sessions: Vec::new(),
+            }
+        );
+
+        let plan = plan_correlation(
+            LaunchAgent::Antigravity,
+            &[
+                "--resume".to_owned(),
+                "--model".to_owned(),
+                "gemini".to_owned(),
+            ],
+            3000,
+            &["conv-1".to_owned()],
+            || unreachable!(),
+        );
+        assert_eq!(
+            plan.binding,
+            SessionBinding::WaitNew {
+                after_ms: 3000,
+                exclude_sessions: Vec::new(),
+            }
+        );
+
         // agy --conversation <id> -> explicit session.
         let plan = plan_correlation(
             LaunchAgent::Antigravity,
@@ -1294,8 +1386,14 @@ mod tests {
     #[test]
     fn initial_height_clamping() {
         let mut opts = base_opts(LaunchAgent::Claude);
-        // Normal tall terminal (50 rows): default logs height = 9 + 5 = 14.
-        assert_eq!(compute_initial_height(&opts, 50), 14);
+        // Normal tall terminal (50 rows): default logs height = 7 + (5 + 1) = 13.
+        assert_eq!(compute_initial_height(&opts, 50), 13);
+        // Fewer log lines (3 -> no ruler): 7 + 3 = 10; 1 -> floored to 10 (MIN_OUTLINE_HEIGHT).
+        opts.log_lines = 3;
+        assert_eq!(compute_initial_height(&opts, 50), 10);
+        opts.log_lines = 1;
+        assert_eq!(compute_initial_height(&opts, 50), 10);
+        opts.log_lines = 5;
         // Medium terminal (30 rows): 45% of 30 = 13, max_by_agent = 17 -> 13.
         assert_eq!(compute_initial_height(&opts, 30), 13);
         // Compact 24-row terminal: 45% of 24 = 10, max_by_agent = 11 -> 10.
@@ -1317,6 +1415,9 @@ mod tests {
         let env = ForwardedEnv {
             path: Some("/opt/homebrew/bin:/usr/bin".to_owned()),
             colorterm: Some("truecolor".to_owned()),
+            home: Some("/tmp/custom-home".to_owned()),
+            xdg_data_home: Some("/tmp/xdg-data".to_owned()),
+            xdg_config_home: Some("/tmp/xdg-cfg".to_owned()),
         };
         let args = build_new_session_args(
             "am-claude-proj-1234",
@@ -1334,8 +1435,22 @@ mod tests {
                 .any(|w| w == ["-e", "PATH=/opt/homebrew/bin:/usr/bin"])
         );
         assert!(args.windows(2).any(|w| w == ["-e", "COLORTERM=truecolor"]));
-        // Never override TERM.
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-e", "HOME=/tmp/custom-home"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-e", "XDG_DATA_HOME=/tmp/xdg-data"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-e", "XDG_CONFIG_HOME=/tmp/xdg-cfg"])
+        );
+        // Never override TERM, TMUX, or TMUX_PANE.
         assert!(!args.iter().any(|a| a.starts_with("TERM=")));
+        assert!(!args.iter().any(|a| a.starts_with("TMUX=")));
+        assert!(!args.iter().any(|a| a.starts_with("TMUX_PANE=")));
         // Ends with `-- /usr/bin/env <bin> <args...>` (>= 2 args after `--`).
         let sep = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(
@@ -1358,20 +1473,31 @@ mod tests {
         );
 
         // Footer monitor args include --logs, --tmux-auto-resize, --watch-pid.
-        let opts = base_opts(LaunchAgent::Claude);
+        let mut opts = base_opts(LaunchAgent::Claude);
         let mon = build_monitor_args(
             &opts,
             &SessionBinding::ExplicitSession("uuid-1".to_owned()),
             Some(999),
         );
         assert!(mon.contains(&"--logs".to_owned()));
+        assert!(!mon.contains(&"--boxes-only".to_owned()));
         assert!(mon.contains(&"--wait".to_owned()));
         assert!(mon.contains(&"--tmux-auto-resize".to_owned()));
         assert!(mon.windows(2).any(|w| w == ["--watch-pid", "999"]));
 
+        // `--boxes-only` explicitly passes `--boxes-only` (never `--logs`) to override config.toml.
+        opts.boxes_only = true;
+        let mon_boxes = build_monitor_args(
+            &opts,
+            &SessionBinding::ExplicitSession("uuid-1".to_owned()),
+            None,
+        );
+        assert!(mon_boxes.contains(&"--boxes-only".to_owned()));
+        assert!(!mon_boxes.contains(&"--logs".to_owned()));
+
         let split = build_split_footer_args(
             "%1",
-            14,
+            13,
             Path::new("/tmp/proj"),
             &env,
             Path::new("/usr/local/bin/agent-monitor"),
@@ -1379,8 +1505,20 @@ mod tests {
         );
         assert!(split.contains(&"-d".to_owned()));
         assert!(split.contains(&"-v".to_owned()));
-        assert!(split.windows(2).any(|w| w == ["-l", "14"]));
+        assert!(split.windows(2).any(|w| w == ["-l", "13"]));
         assert!(split.windows(2).any(|w| w == ["-t", "%1"]));
+
+        // Teardown hook uses resolved tmux binary path (and quotes paths with spaces).
+        let hook = agent_exit_hook(Path::new("/opt/homebrew/bin/tmux"), "%12");
+        assert_eq!(
+            hook,
+            "run-shell -b '/opt/homebrew/bin/tmux kill-pane -t %12 >/dev/null 2>&1 || true'"
+        );
+        let spaced = agent_exit_hook(Path::new("/opt/my tools/tmux"), "%12");
+        assert_eq!(
+            spaced,
+            "run-shell -b '\"/opt/my tools/tmux\" kill-pane -t %12 >/dev/null 2>&1 || true'"
+        );
     }
 
     #[test]
