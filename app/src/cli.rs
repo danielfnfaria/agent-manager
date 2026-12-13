@@ -11,14 +11,24 @@ use std::time::Duration;
 pub const NAME: &str = "agent-monitor";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor tmux-toggle [PANE_ID]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
+pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor tmux-toggle [PANE_ID]\n       agent-monitor tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-monitor tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
 
-pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
 pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-monitor tmux-toggle [PANE_ID]";
 
+pub const TMUX_POPUP_USAGE: &str =
+    "usage: agent-monitor tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]";
+
+pub const TMUX_STATUS_USAGE: &str = "usage: agent-monitor tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]";
+
 /// Default number of visible log lines in the tmux footer.
 pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
+/// Default floating popup dimensions for `agent-monitor tmux-popup`.
+pub const DEFAULT_POPUP_WIDTH: &str = "85%";
+pub const DEFAULT_POPUP_HEIGHT: &str = "55%";
+/// Default maximum sub-agent dots rendered by `agent-monitor tmux-status`.
+pub const DEFAULT_STATUS_MAX_DOTS: usize = 8;
 
 /// Agent supported by `agent-monitor launch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,10 +97,45 @@ pub struct LaunchOptions {
     pub new_window: bool,
     pub toggle_key: Option<String>,
     pub no_toggle_key: bool,
+    pub popup_key: Option<String>,
+    pub no_popup_key: bool,
     pub session_name: Option<String>,
     pub log_lines: u16,
     pub tmux_status: bool,
     pub dry_run: bool,
+}
+
+/// Options parsed for `agent-monitor tmux-popup`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TmuxPopupOptions {
+    pub pane_id: Option<String>,
+    pub client: Option<String>,
+    pub width: String,
+    pub height: String,
+}
+
+/// Color mode for `agent-monitor tmux-status` (Fluxo B).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StatusColorMode {
+    /// Color dots by agent state (`Running`=green, `Completed`=dim, `Interrupted`=red, `Unknown`=yellow).
+    #[default]
+    State,
+    /// Color dots by model family (Opus/Sonnet/Haiku/Gemini Pro/Flash) while shapes carry state.
+    Model,
+    /// Plain text with no tmux `#[...]` style escapes.
+    None,
+}
+
+/// Options parsed for `agent-monitor tmux-status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TmuxStatusOptions {
+    pub pane_id: Option<String>,
+    pub project: Option<PathBuf>,
+    pub current_dir: PathBuf,
+    pub source: SourceChoice,
+    pub root: Option<PathBuf>,
+    pub color: StatusColorMode,
+    pub max_dots: usize,
 }
 
 /// Panel-specific runtime options.
@@ -116,6 +161,8 @@ pub struct PanelOptions {
 pub enum Command {
     Help,
     LaunchHelp,
+    TmuxPopupHelp,
+    TmuxStatusHelp,
     Version,
     /// Opens the panel (the main command).
     Panel(Target, PanelOptions),
@@ -125,6 +172,10 @@ pub enum Command {
     Launch(LaunchOptions),
     /// Toggles the agent-monitor tmux footer split for the given (or active) pane.
     TmuxToggle(Option<String>),
+    /// Opens a floating tmux popup showing only the agent flow (`--boxes-only`; press `b` for logs).
+    TmuxPopup(TmuxPopupOptions),
+    /// Prints a compact one-line Fluxo B agent flow widget for the tmux status bar.
+    TmuxStatus(TmuxStatusOptions),
 }
 
 /// Which session to observe.
@@ -152,6 +203,9 @@ pub fn help_text() -> String {
          \x20                        (run `agent-monitor launch --help` for launch options)\n\
          \x20 tmux-toggle [PANE_ID]  toggle the agent-monitor tmux footer split for PANE_ID\n\
          \x20                        (defaults to the active tmux pane; bound to prefix + a by launch)\n\
+         \x20 tmux-popup [OPTIONS]   open a floating tmux popup in boxes-only agent flow mode\n\
+         \x20                        (press `b` inside to toggle logs; bound to prefix + A by launch)\n\
+         \x20 tmux-status [OPTIONS]  print a compact Fluxo B agent flow widget for tmux status-right\n\
          \n\
          TARGET (optional): path of a .jsonl transcript / opencode.db, or a session identifier.\n\
          Without a target, observes the most recent session of the current directory.\n\
@@ -253,6 +307,8 @@ pub fn launch_help_text() -> String {
          \x20 --in-place, --here   inside tmux, split the current pane (default inside tmux)\n\
          \x20 --toggle-key KEY     tmux prefix key to toggle the footer split (default: a -> prefix + a)\n\
          \x20 --no-toggle-key      do not register a tmux prefix keybinding to toggle the footer\n\
+         \x20 --popup-key KEY      tmux prefix key to open the floating agent-flow popup (default: A -> prefix + A)\n\
+         \x20 --no-popup-key       do not register a tmux prefix keybinding for the floating popup\n\
          \x20 --session-name NAME  custom tmux session (outside tmux) or window (inside tmux) name\n\
          \x20 --log-lines N        target visible log lines in the footer (default {DEFAULT_LAUNCH_LOG_LINES})\n\
          \x20 --tmux-status        keep the tmux status bar visible on new standalone sessions (hidden by default)\n\
@@ -265,6 +321,54 @@ pub fn launch_help_text() -> String {
          \x20 agent-monitor launch --height 12 claude -- --resume <session-id>\n\
          \x20 agent-monitor launch -w opencode\n\
          \x20 agent-monitor launch --toggle-key M-m claude\n"
+    )
+}
+
+pub fn tmux_popup_help_text() -> String {
+    format!(
+        "agent-monitor tmux-popup: open a floating tmux popup showing the live agent flow\n\
+         (`--boxes-only` by default; press `b` inside the popup to toggle the event log,\n\
+         or `q`/`Esc` to close without disturbing the pane layout).\n\
+         \n\
+         {TMUX_POPUP_USAGE}\n\
+         \n\
+         Options:\n\
+         \x20 -W, --width W        popup width in columns or percent (default {DEFAULT_POPUP_WIDTH})\n\
+         \x20 -H, --height H       popup height in rows or percent (default {DEFAULT_POPUP_HEIGHT})\n\
+         \x20 -c, --client CLIENT  target tmux client (e.g. `#{{client_name}}` from a keybinding)\n\
+         \x20 -h, --help           show this help\n\
+         \n\
+         ~/.tmux.conf example:\n\
+         \x20 bind-key A run-shell -b 'agent-monitor tmux-popup -c \"#{{client_name}}\" \"#{{pane_id}}\"'\n"
+    )
+}
+
+pub fn tmux_status_help_text() -> String {
+    format!(
+        "agent-monitor tmux-status: print a compact, read-only Fluxo B agent flow widget\n\
+         for the tmux status bar (e.g. `agy ◉┈●●○`), printing nothing when no session\n\
+         exists for the target project.\n\
+         \n\
+         {TMUX_STATUS_USAGE}\n\
+         \n\
+         Glyphs (shape always carries state; color reinforces it):\n\
+         \x20 ◉  main session busy        ●  sub-agent running\n\
+         \x20 ○  main idle / sub-agent done\n\
+         \x20 ✕  sub-agent interrupted    ?  sub-agent unknown\n\
+         \x20 ┈  delegation connector between tree depths\n\
+         \n\
+         Options:\n\
+         \x20 --pane PANE_ID       tmux pane ID (reads launch binding or pane_current_path)\n\
+         \x20 --project DIR        project directory to inspect (defaults to pane path or cwd)\n\
+         \x20 --source KIND        session source: auto (default), claude, antigravity, or opencode\n\
+         \x20 --root DIR           override data root directory (read-only)\n\
+         \x20 --color MODE         dot coloring: state (default), model, or none\n\
+         \x20 --max-dots N         maximum sub-agent dots before `+N` overflow (default {DEFAULT_STATUS_MAX_DOTS})\n\
+         \x20 -h, --help           show this help\n\
+         \n\
+         ~/.tmux.conf example:\n\
+         \x20 set -g status-interval 2\n\
+         \x20 set -ag status-right ' #(agent-monitor tmux-status --pane \"#{{pane_id}}\" --project \"#{{pane_current_path}}\") '\n"
     )
 }
 
@@ -286,6 +390,14 @@ pub fn parse(
     if args.peek().map(String::as_str) == Some("tmux-toggle") {
         let _ = args.next();
         return parse_tmux_toggle(args);
+    }
+    if args.peek().map(String::as_str) == Some("tmux-popup") {
+        let _ = args.next();
+        return parse_tmux_popup(args);
+    }
+    if args.peek().map(String::as_str) == Some("tmux-status") {
+        let _ = args.next();
+        return parse_tmux_status(args, current_dir);
     }
 
     let mut request = Request {
@@ -467,6 +579,166 @@ fn parse_tmux_toggle(mut args: impl Iterator<Item = String>) -> Result<Command, 
     Ok(Command::TmuxToggle(Some(first)))
 }
 
+fn parse_tmux_popup(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut pane_id: Option<String> = None;
+    let mut client: Option<String> = None;
+    let mut width = DEFAULT_POPUP_WIDTH.to_owned();
+    let mut height = DEFAULT_POPUP_HEIGHT.to_owned();
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{TMUX_POPUP_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::TmuxPopupHelp),
+            "-W" | "--width" => {
+                let raw = value()?;
+                validate_popup_dimension("--width", &raw)?;
+                width = raw;
+            }
+            "-H" | "--height" => {
+                let raw = value()?;
+                validate_popup_dimension("--height", &raw)?;
+                height = raw;
+            }
+            "-c" | "--client" => {
+                let raw = value()?;
+                if !raw.trim().is_empty() {
+                    client = Some(raw);
+                }
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown tmux-popup option: {other}\n{TMUX_POPUP_USAGE}"
+                ));
+            }
+            positional => {
+                if positional.trim().is_empty() {
+                    return Err(format!("pane ID cannot be empty\n{TMUX_POPUP_USAGE}"));
+                }
+                if pane_id.is_some() {
+                    return Err(format!(
+                        "unexpected argument: {positional}\n{TMUX_POPUP_USAGE}"
+                    ));
+                }
+                pane_id = Some(positional.to_owned());
+            }
+        }
+    }
+
+    Ok(Command::TmuxPopup(TmuxPopupOptions {
+        pane_id,
+        client,
+        width,
+        height,
+    }))
+}
+
+fn validate_popup_dimension(flag: &str, text: &str) -> Result<(), String> {
+    let digits = text.strip_suffix('%').unwrap_or(text);
+    let parsed = digits.parse::<u16>().ok().filter(|n| *n > 0);
+    let valid = match (parsed, text.ends_with('%')) {
+        (Some(n), true) => n <= 100,
+        (Some(_), false) => true,
+        (None, _) => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid {flag}: {text} (expected positive integer or 1%..100%)\n{TMUX_POPUP_USAGE}"
+        ))
+    }
+}
+
+fn parse_tmux_status(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut pane_id: Option<String> = None;
+    let mut project: Option<PathBuf> = None;
+    let mut source = SourceChoice::Auto;
+    let mut root: Option<PathBuf> = None;
+    let mut color = StatusColorMode::State;
+    let mut max_dots = DEFAULT_STATUS_MAX_DOTS;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{TMUX_STATUS_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::TmuxStatusHelp),
+            "--pane" => {
+                let raw = value()?;
+                if !raw.trim().is_empty() {
+                    pane_id = Some(raw);
+                }
+            }
+            "--project" => {
+                let raw = value()?;
+                if !raw.trim().is_empty() {
+                    project = Some(PathBuf::from(raw));
+                }
+            }
+            "--source" => {
+                source = parse_source_with_usage(&value()?, TMUX_STATUS_USAGE)?;
+            }
+            "--root" => {
+                root = Some(PathBuf::from(value()?));
+            }
+            "--color" => {
+                color = parse_status_color(&value()?)?;
+            }
+            "--max-dots" => {
+                max_dots = parse_positive_u16("--max-dots", &value()?, TMUX_STATUS_USAGE)? as usize;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown tmux-status option: {other}\n{TMUX_STATUS_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{TMUX_STATUS_USAGE}"));
+            }
+        }
+    }
+
+    Ok(Command::TmuxStatus(TmuxStatusOptions {
+        pane_id,
+        project,
+        current_dir,
+        source,
+        root,
+        color,
+        max_dots,
+    }))
+}
+
+fn parse_status_color(text: &str) -> Result<StatusColorMode, String> {
+    match text {
+        "state" => Ok(StatusColorMode::State),
+        "model" => Ok(StatusColorMode::Model),
+        "none" => Ok(StatusColorMode::None),
+        _ => Err(format!(
+            "invalid --color: {text} (expected state, model, or none)\n{TMUX_STATUS_USAGE}"
+        )),
+    }
+}
+
+fn parse_source_with_usage(text: &str, usage: &str) -> Result<SourceChoice, String> {
+    match text {
+        "auto" => Ok(SourceChoice::Auto),
+        "claude" => Ok(SourceChoice::Claude),
+        "antigravity" | "agy" => Ok(SourceChoice::Antigravity),
+        "opencode" => Ok(SourceChoice::OpenCode),
+        _ => Err(format!(
+            "invalid --source: {text} (expected auto, claude, antigravity, or opencode)\n{usage}"
+        )),
+    }
+}
+
 fn parse_launch(
     mut args: impl Iterator<Item = String>,
     current_dir: PathBuf,
@@ -479,6 +751,8 @@ fn parse_launch(
     let mut new_window = false;
     let mut toggle_key: Option<String> = None;
     let mut no_toggle_key = false;
+    let mut popup_key: Option<String> = None;
+    let mut no_popup_key = false;
     let mut session_name: Option<String> = None;
     let mut log_lines: u16 = DEFAULT_LAUNCH_LOG_LINES;
     let mut tmux_status = false;
@@ -510,6 +784,14 @@ fn parse_launch(
                 toggle_key = Some(key);
             }
             "--no-toggle-key" => no_toggle_key = true,
+            "--popup-key" => {
+                let key = value()?;
+                if key.trim().is_empty() {
+                    return Err(format!("--popup-key cannot be empty\n{LAUNCH_USAGE}"));
+                }
+                popup_key = Some(key);
+            }
+            "--no-popup-key" => no_popup_key = true,
             "--session-name" => {
                 let name = value()?;
                 if name.trim().is_empty() {
@@ -546,6 +828,11 @@ fn parse_launch(
             "--toggle-key cannot be combined with --no-toggle-key\n{LAUNCH_USAGE}"
         ));
     }
+    if popup_key.is_some() && no_popup_key {
+        return Err(format!(
+            "--popup-key cannot be combined with --no-popup-key\n{LAUNCH_USAGE}"
+        ));
+    }
 
     let Some(agent) = agent else {
         return Err(format!(
@@ -574,6 +861,8 @@ fn parse_launch(
         new_window,
         toggle_key,
         no_toggle_key,
+        popup_key,
+        no_popup_key,
         session_name,
         log_lines,
         tmux_status,
@@ -1120,6 +1409,120 @@ mod tests {
 
         let err = parse_args(&["tmux-toggle", "%1", "%2"]).unwrap_err();
         assert!(err.contains("unexpected argument: %2"), "{err}");
+    }
+
+    #[test]
+    fn launch_popup_key_flags_parse_and_validate() {
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "--popup-key", "p", "claude"]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.popup_key.as_deref(), Some("p"));
+        assert!(!o.no_popup_key);
+
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "--no-popup-key", "agy"]) else {
+            panic!("expected launch");
+        };
+        assert!(o.no_popup_key);
+        assert_eq!(o.popup_key, None);
+
+        let err =
+            parse_args(&["launch", "--popup-key", "A", "--no-popup-key", "claude"]).unwrap_err();
+        assert!(
+            err.contains("--popup-key cannot be combined with --no-popup-key"),
+            "{err}"
+        );
+
+        let err = parse_args(&["launch", "--popup-key", "  ", "claude"]).unwrap_err();
+        assert!(err.contains("--popup-key cannot be empty"), "{err}");
+    }
+
+    #[test]
+    fn tmux_popup_subcommand_parses_options_and_validates() {
+        let Ok(Command::TmuxPopup(o)) = parse_args(&["tmux-popup"]) else {
+            panic!("expected tmux-popup");
+        };
+        assert_eq!(o.pane_id, None);
+        assert_eq!(o.client, None);
+        assert_eq!(o.width, DEFAULT_POPUP_WIDTH);
+        assert_eq!(o.height, DEFAULT_POPUP_HEIGHT);
+
+        let Ok(Command::TmuxPopup(o)) = parse_args(&[
+            "tmux-popup",
+            "-W",
+            "80%",
+            "-H",
+            "18",
+            "-c",
+            "/dev/ttys003",
+            "%12",
+        ]) else {
+            panic!("expected tmux-popup");
+        };
+        assert_eq!(o.width, "80%");
+        assert_eq!(o.height, "18");
+        assert_eq!(o.client.as_deref(), Some("/dev/ttys003"));
+        assert_eq!(o.pane_id.as_deref(), Some("%12"));
+
+        assert!(matches!(
+            parse_args(&["tmux-popup", "--help"]),
+            Ok(Command::TmuxPopupHelp)
+        ));
+
+        let err = parse_args(&["tmux-popup", "--width", "0%"]).unwrap_err();
+        assert!(err.contains("invalid --width"), "{err}");
+
+        let err = parse_args(&["tmux-popup", "--height", "120%"]).unwrap_err();
+        assert!(err.contains("invalid --height"), "{err}");
+
+        let err = parse_args(&["tmux-popup", "%1", "%2"]).unwrap_err();
+        assert!(err.contains("unexpected argument: %2"), "{err}");
+    }
+
+    #[test]
+    fn tmux_status_subcommand_parses_options_and_validates() {
+        let Ok(Command::TmuxStatus(o)) = parse_args(&["tmux-status"]) else {
+            panic!("expected tmux-status");
+        };
+        assert_eq!(o.pane_id, None);
+        assert_eq!(o.project, None);
+        assert_eq!(o.source, SourceChoice::Auto);
+        assert_eq!(o.color, StatusColorMode::State);
+        assert_eq!(o.max_dots, DEFAULT_STATUS_MAX_DOTS);
+
+        let Ok(Command::TmuxStatus(o)) = parse_args(&[
+            "tmux-status",
+            "--pane",
+            "%7",
+            "--project",
+            "/tmp/repo",
+            "--source",
+            "agy",
+            "--color",
+            "model",
+            "--max-dots",
+            "6",
+        ]) else {
+            panic!("expected tmux-status");
+        };
+        assert_eq!(o.pane_id.as_deref(), Some("%7"));
+        assert_eq!(o.project, Some(PathBuf::from("/tmp/repo")));
+        assert_eq!(o.source, SourceChoice::Antigravity);
+        assert_eq!(o.color, StatusColorMode::Model);
+        assert_eq!(o.max_dots, 6);
+
+        assert!(matches!(
+            parse_args(&["tmux-status", "-h"]),
+            Ok(Command::TmuxStatusHelp)
+        ));
+
+        let err = parse_args(&["tmux-status", "--color", "rainbow"]).unwrap_err();
+        assert!(err.contains("invalid --color"), "{err}");
+
+        let err = parse_args(&["tmux-status", "--max-dots", "0"]).unwrap_err();
+        assert!(err.contains("invalid --max-dots"), "{err}");
+
+        let err = parse_args(&["tmux-status", "--bogus"]).unwrap_err();
+        assert!(err.contains("unknown tmux-status option"), "{err}");
     }
 
     #[test]

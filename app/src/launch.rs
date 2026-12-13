@@ -4,7 +4,7 @@
 //! `agent-monitor` attached to that specific session. Strictly read-only on disk
 //! (never writes temp files; communicates with tmux only via `Command`).
 
-use crate::cli::{DEFAULT_LAUNCH_LOG_LINES, LaunchAgent, LaunchOptions};
+use crate::cli::{DEFAULT_LAUNCH_LOG_LINES, LaunchAgent, LaunchOptions, TmuxPopupOptions};
 use crate::discovery::snapshot_session_ids;
 use crate::opencode::default_opencode_root;
 use crate::tui::event_loop::is_pid_alive;
@@ -19,6 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Default tmux prefix key bound to toggle the monitor footer (`prefix + a`).
 pub const DEFAULT_TOGGLE_KEY: &str = "a";
+/// Default tmux prefix key bound to open the floating agent-flow popup (`prefix + A`).
+pub const DEFAULT_POPUP_KEY: &str = "A";
 /// Default steady-state footer height when logs are enabled (`--logs`, default).
 pub const DEFAULT_LOGS_FOOTER_HEIGHT: u16 = 13;
 /// Default steady-state footer height when `--boxes-only` is set.
@@ -522,6 +524,80 @@ pub fn build_adhoc_monitor_args(
     args
 }
 
+/// Adapts saved `@am_monitor_argv` (from `launch`) for a floating popup:
+/// strips split-only flags (`--logs`, `--log-lines`, `--tmux-auto-resize`,
+/// `--tmux-agent-pane`, `--tmux-pane`) and enforces `--boxes-only` so the
+/// popup always opens showing only the agent flow (press `b` inside for logs).
+pub fn adapt_monitor_args_for_popup(saved_args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(saved_args.len() + 1);
+    let mut iter = saved_args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--logs" | "--boxes-only" | "--tmux-auto-resize" => {}
+            "--log-lines" | "--tmux-agent-pane" | "--tmux-pane" => {
+                let _ = iter.next();
+            }
+            _ => out.push(arg.clone()),
+        }
+    }
+    out.push("--boxes-only".to_owned());
+    out
+}
+
+/// Builds CLI arguments for an ad-hoc floating popup opened on an ordinary
+/// (non-launched) tmux pane: starts in `--boxes-only` (agent flow only; `b` toggles logs).
+pub fn build_adhoc_popup_monitor_args(cwd: &Path, watch_pid: Option<u32>) -> Vec<String> {
+    let mut args = vec![
+        "--source".to_owned(),
+        "auto".to_owned(),
+        "--project".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+        "--boxes-only".to_owned(),
+        "--wait".to_owned(),
+        "--follow".to_owned(),
+    ];
+    if let Some(pid) = watch_pid {
+        args.push("--watch-pid".to_owned());
+        args.push(pid.to_string());
+    }
+    args
+}
+
+/// Builds the tmux `display-popup` arguments for `agent-monitor tmux-popup`.
+///
+/// When `borderless` is `true`, passes `-B` (tmux 3.3+) so `agent-monitor`'s own
+/// rounded outline (`╭─ <session> ─╮`) acts as the single crisp popup border.
+#[allow(clippy::too_many_arguments)]
+pub fn build_display_popup_args(
+    width: &str,
+    height: &str,
+    client: Option<&str>,
+    cwd: &Path,
+    borderless: bool,
+    env: &ForwardedEnv,
+    monitor_bin: &Path,
+    monitor_args: &[String],
+) -> Vec<String> {
+    let mut args = vec!["display-popup".to_owned(), "-E".to_owned()];
+    if borderless {
+        args.push("-B".to_owned());
+    }
+    if let Some(c) = client.filter(|s| !s.trim().is_empty()) {
+        args.push("-c".to_owned());
+        args.push(c.to_owned());
+    }
+    args.push("-w".to_owned());
+    args.push(width.to_owned());
+    args.push("-h".to_owned());
+    args.push(height.to_owned());
+    args.push("-d".to_owned());
+    args.push(cwd.to_string_lossy().into_owned());
+    env.push_tmux_flags(&mut args);
+    args.push("--".to_owned());
+    args.extend(build_env_exec_argv(monitor_bin, monitor_args));
+    args
+}
+
 /// Builds a direct-exec command vector prefixed with `/usr/bin/env` so tmux 3.5
 /// always receives >= 2 arguments and invokes `execvp` directly (never `/bin/sh -c`).
 pub fn build_env_exec_argv(bin: &Path, extra_args: &[String]) -> Vec<String> {
@@ -689,6 +765,34 @@ pub fn build_toggle_bind_args(key: &str, monitor_bin: &Path) -> Vec<String> {
 /// already points to `tmux-toggle`.
 pub fn should_bind_default_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
     !list_keys_ok || list_keys_stdout.contains("tmux-toggle")
+}
+
+/// Returns the effective tmux prefix key used to open the floating agent-flow popup.
+pub fn effective_popup_key(opts: &LaunchOptions) -> &str {
+    opts.popup_key.as_deref().unwrap_or(DEFAULT_POPUP_KEY)
+}
+
+/// Builds the tmux `bind-key` arguments to register the floating popup shortcut.
+pub fn build_popup_bind_args(key: &str, monitor_bin: &Path) -> Vec<String> {
+    let bin = sh_double_quote_token(&monitor_bin.to_string_lossy());
+    let shell_cmd = format!("{bin} tmux-popup -c \"#{{client_name}}\" \"#{{pane_id}}\"");
+    vec![
+        "bind-key".to_owned(),
+        "-T".to_owned(),
+        "prefix".to_owned(),
+        key.to_owned(),
+        "run-shell".to_owned(),
+        "-b".to_owned(),
+        shell_cmd,
+    ]
+}
+
+/// Decides whether the default popup key may be bound without clobbering a user's binding.
+///
+/// Binds only when `tmux list-keys -T prefix <key>` exited non-zero (unbound) or its output
+/// already points to `tmux-popup`.
+pub fn should_bind_default_popup_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
+    !list_keys_ok || list_keys_stdout.contains("tmux-popup")
 }
 
 /// Sanitizes a tmux session or window name component (keeps ASCII alphanumeric, `-`, `_`).
@@ -924,6 +1028,16 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
                 format_shell_preview(&tmux_bin, &bind)
             );
         }
+        if opts.no_popup_key {
+            println!("popup_key: disabled");
+        } else {
+            let key = effective_popup_key(opts);
+            let bind = build_popup_bind_args(key, &monitor_bin);
+            println!(
+                "popup_key: prefix + {key} ({})",
+                format_shell_preview(&tmux_bin, &bind)
+            );
+        }
         return Ok(0);
     }
 
@@ -1087,6 +1201,28 @@ fn install_toggle_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchO
     run_tmux_quiet(tmux_bin, &refs);
 }
 
+fn install_popup_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchOptions) {
+    if opts.no_popup_key {
+        return;
+    }
+    let key = effective_popup_key(opts);
+    if opts.popup_key.is_none() {
+        let Ok(output) = Command::new(tmux_bin)
+            .args(["list-keys", "-T", "prefix", key])
+            .output()
+        else {
+            return;
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !should_bind_default_popup_key(output.status.success(), &stdout) {
+            return;
+        }
+    }
+    let bind_args = build_popup_bind_args(key, monitor_bin);
+    let refs: Vec<&str> = bind_args.iter().map(String::as_str).collect();
+    run_tmux_quiet(tmux_bin, &refs);
+}
+
 fn wire_footer_and_hooks(
     ctx: &LaunchContext<'_>,
     window_id: &str,
@@ -1208,6 +1344,7 @@ fn wire_footer_and_hooks(
         },
     );
     install_toggle_keybinding(tmux_bin, ctx.monitor_bin, opts);
+    install_popup_keybinding(tmux_bin, ctx.monitor_bin, opts);
 
     // Defensively keep focus on the top agent pane.
     run_tmux_quiet(tmux_bin, &["select-pane", "-t", agent_pane]);
@@ -1389,6 +1526,7 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
         },
     );
     install_toggle_keybinding(ctx.tmux_bin, ctx.monitor_bin, ctx.opts);
+    install_popup_keybinding(ctx.tmux_bin, ctx.monitor_bin, ctx.opts);
     run_tmux_quiet(ctx.tmux_bin, &["select-pane", "-t", &current_pane]);
 
     let err = Command::new(ctx.agent_bin)
@@ -1685,6 +1823,135 @@ pub fn run_tmux_toggle(pane_id: Option<&str>) -> Result<u8, String> {
     Ok(0)
 }
 
+/// Opens a floating tmux popup running `agent-monitor` in `--boxes-only` mode
+/// (agent flow only; pressing `b` inside toggles logs, `q`/`Esc` closes cleanly).
+pub fn run_tmux_popup(opts: &TmuxPopupOptions) -> Result<u8, String> {
+    let path_env: Option<OsString> = std::env::var_os("PATH");
+    let tmux_bin = resolve_in_path("tmux", path_env.as_deref()).ok_or_else(|| {
+        "tmux not found in PATH; `agent-monitor tmux-popup` requires tmux".to_owned()
+    })?;
+    let monitor_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-monitor"));
+    let env = ForwardedEnv::from_current_env();
+
+    let state = query_toggle_pane_state(&tmux_bin, opts.pane_id.as_deref())?;
+
+    // If invoked from a footer pane, target its paired agent pane instead.
+    let target_state = if let Some(ref agent_pane) = state.agent_pane {
+        if agent_pane != &state.pane_id {
+            query_toggle_pane_state(&tmux_bin, Some(agent_pane)).unwrap_or(state)
+        } else {
+            state
+        }
+    } else {
+        state
+    };
+
+    let (cwd, monitor_args) = resolve_popup_launch_args(&tmux_bin, &target_state);
+    let client = opts.client.as_deref();
+
+    let args_borderless = build_display_popup_args(
+        &opts.width,
+        &opts.height,
+        client,
+        &cwd,
+        true,
+        &env,
+        &monitor_bin,
+        &monitor_args,
+    );
+    match run_tmux_output(&tmux_bin, &args_borderless) {
+        Ok(_) => Ok(0),
+        Err(first_err) => {
+            // Older tmux (< 3.3) does not accept `-B`; retry with default popup border.
+            if first_err.contains("unknown flag") || first_err.contains("usage:") {
+                let args_bordered = build_display_popup_args(
+                    &opts.width,
+                    &opts.height,
+                    client,
+                    &cwd,
+                    false,
+                    &env,
+                    &monitor_bin,
+                    &monitor_args,
+                );
+                run_tmux_output(&tmux_bin, &args_bordered)?;
+                Ok(0)
+            } else {
+                Err(first_err)
+            }
+        }
+    }
+}
+
+fn resolve_popup_launch_args(tmux_bin: &Path, state: &TogglePaneState) -> (PathBuf, Vec<String>) {
+    let watched_alive = state.watch_pid.is_none_or(is_pid_alive);
+    if state.agent_pane.as_deref() == Some(state.pane_id.as_str()) && watched_alive {
+        if let Some(argv_json) = query_pane_format(tmux_bin, &state.pane_id, "#{@am_monitor_argv}")
+        {
+            if let Ok(saved_args) = serde_json::from_str::<Vec<String>>(&argv_json) {
+                if !saved_args.is_empty() {
+                    let cwd = query_pane_format(tmux_bin, &state.pane_id, "#{@am_cwd}")
+                        .or_else(|| {
+                            query_pane_format(tmux_bin, &state.pane_id, "#{pane_current_path}")
+                        })
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| {
+                            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+                        });
+                    return (cwd, adapt_monitor_args_for_popup(&saved_args));
+                }
+            }
+        }
+    }
+
+    let cwd = query_pane_format(tmux_bin, &state.pane_id, "#{pane_current_path}")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+    let args = build_adhoc_popup_monitor_args(&cwd, state.pane_pid);
+    (cwd, args)
+}
+
+/// Pane metadata resolved for `agent-monitor tmux-status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaneStatusContext {
+    pub cwd: Option<PathBuf>,
+    pub monitor_argv: Option<Vec<String>>,
+}
+
+/// Queries a tmux pane's working directory and (if launched & still alive) its saved
+/// `@am_monitor_argv` so `tmux-status` can attach to the exact session bound to that pane.
+pub(crate) fn query_pane_status_context(pane_id: &str) -> Option<PaneStatusContext> {
+    let path_env: Option<OsString> = std::env::var_os("PATH");
+    let tmux_bin = resolve_in_path("tmux", path_env.as_deref())?;
+    let state = query_toggle_pane_state(&tmux_bin, Some(pane_id)).ok()?;
+    let target_state = if let Some(ref agent_pane) = state.agent_pane {
+        if agent_pane != &state.pane_id {
+            query_toggle_pane_state(&tmux_bin, Some(agent_pane)).unwrap_or(state)
+        } else {
+            state
+        }
+    } else {
+        state
+    };
+
+    let watched_alive = target_state.watch_pid.is_none_or(is_pid_alive);
+    let monitor_argv = if target_state.agent_pane.as_deref() == Some(target_state.pane_id.as_str())
+        && watched_alive
+    {
+        query_pane_format(&tmux_bin, &target_state.pane_id, "#{@am_monitor_argv}")
+            .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+            .filter(|v| !v.is_empty())
+    } else {
+        None
+    };
+
+    let cwd = query_pane_format(&tmux_bin, &target_state.pane_id, "#{@am_cwd}")
+        .or_else(|| query_pane_format(&tmux_bin, &target_state.pane_id, "#{pane_current_path}"))
+        .map(PathBuf::from);
+
+    Some(PaneStatusContext { cwd, monitor_argv })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1702,6 +1969,8 @@ mod tests {
             new_window: false,
             toggle_key: None,
             no_toggle_key: false,
+            popup_key: None,
+            no_popup_key: false,
             session_name: None,
             log_lines: 5,
             tmux_status: false,
@@ -2120,6 +2389,120 @@ mod tests {
             true,
             "bind-key -T prefix a send-prefix"
         ));
+    }
+
+    #[test]
+    fn popup_keybinding_and_guard_never_clobber_user_bindings() {
+        let bind = build_popup_bind_args("A", Path::new("/usr/local/bin/agent-monitor"));
+        assert_eq!(
+            bind,
+            vec![
+                "bind-key",
+                "-T",
+                "prefix",
+                "A",
+                "run-shell",
+                "-b",
+                "/usr/local/bin/agent-monitor tmux-popup -c \"#{client_name}\" \"#{pane_id}\"",
+            ]
+        );
+        let bind_spaced = build_popup_bind_args("p", Path::new("/opt/my tools/agent-monitor"));
+        assert_eq!(
+            bind_spaced[6],
+            "\"/opt/my tools/agent-monitor\" tmux-popup -c \"#{client_name}\" \"#{pane_id}\""
+        );
+
+        assert!(should_bind_default_popup_key(false, ""));
+        assert!(should_bind_default_popup_key(
+            true,
+            "bind-key -T prefix A run-shell -b '/usr/local/bin/agent-monitor tmux-popup -c \"#{client_name}\" \"#{pane_id}\"'"
+        ));
+        assert!(!should_bind_default_popup_key(
+            true,
+            "bind-key -T prefix A command-prompt"
+        ));
+    }
+
+    #[test]
+    fn adapt_monitor_args_for_popup_strips_split_flags_and_enforces_boxes_only() {
+        let saved: Vec<String> = [
+            "--source",
+            "claude",
+            "--project",
+            "/tmp/proj",
+            "--logs",
+            "--log-lines",
+            "5",
+            "--session",
+            "11111111-2222-4333-8444-555555555555",
+            "--wait",
+            "--follow",
+            "--tmux-auto-resize",
+            "--tmux-agent-pane",
+            "%3",
+            "--watch-pid",
+            "999",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+
+        let adapted = adapt_monitor_args_for_popup(&saved);
+        assert!(adapted.contains(&"--boxes-only".to_owned()));
+        assert!(!adapted.contains(&"--logs".to_owned()));
+        assert!(!adapted.contains(&"--log-lines".to_owned()));
+        assert!(!adapted.contains(&"--tmux-auto-resize".to_owned()));
+        assert!(!adapted.contains(&"--tmux-agent-pane".to_owned()));
+        assert!(adapted.windows(2).any(|w| w == ["--source", "claude"]));
+        assert!(
+            adapted
+                .windows(2)
+                .any(|w| w == ["--session", "11111111-2222-4333-8444-555555555555"])
+        );
+        assert!(adapted.contains(&"--follow".to_owned()));
+
+        let parsed =
+            crate::cli::parse(adapted, PathBuf::from("/tmp")).expect("valid popup panel args");
+        assert!(
+            matches!(parsed, crate::cli::Command::Panel(_, o) if o.boxes_only && !o.logs && !o.tmux_auto_resize)
+        );
+    }
+
+    #[test]
+    fn adhoc_popup_and_display_popup_args_are_valid() {
+        let monitor_args = build_adhoc_popup_monitor_args(Path::new("/tmp/my repo"), Some(4242));
+        let parsed = crate::cli::parse(monitor_args.clone(), PathBuf::from("/tmp"))
+            .expect("valid adhoc popup args");
+        assert!(matches!(
+            parsed,
+            crate::cli::Command::Panel(_, o) if o.boxes_only && !o.logs && o.wait && o.follow
+        ));
+
+        let env = ForwardedEnv {
+            path: None,
+            colorterm: Some("truecolor".to_owned()),
+            home: None,
+            xdg_data_home: None,
+            xdg_config_home: None,
+        };
+        let popup = build_display_popup_args(
+            "85%",
+            "55%",
+            Some("/dev/ttys001"),
+            Path::new("/tmp/my repo"),
+            true,
+            &env,
+            Path::new("/usr/local/bin/agent-monitor"),
+            &monitor_args,
+        );
+        assert_eq!(popup[0], "display-popup");
+        assert!(popup.contains(&"-E".to_owned()));
+        assert!(popup.contains(&"-B".to_owned()));
+        assert!(popup.windows(2).any(|w| w == ["-c", "/dev/ttys001"]));
+        assert!(popup.windows(2).any(|w| w == ["-w", "85%"]));
+        assert!(popup.windows(2).any(|w| w == ["-h", "55%"]));
+        assert!(popup.windows(2).any(|w| w == ["-d", "/tmp/my repo"]));
+        assert!(popup.windows(2).any(|w| w == ["-e", "COLORTERM=truecolor"]));
     }
 
     #[test]

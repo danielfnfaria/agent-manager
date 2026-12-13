@@ -10,6 +10,7 @@ use app::launch;
 use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL};
 use app::opencode::default_opencode_root;
 use app::polling::{POLL_INTERVAL, Poller};
+use app::tmux_status;
 use app::tui::config::config_from_environment;
 use app::tui::cpu_meter::Meter;
 use app::tui::event_loop::{self, Parameters, RuntimeOptions, WaitingInfo};
@@ -103,6 +104,14 @@ fn run() -> Result<u8, Failure> {
             print!("{}", cli::launch_help_text());
             Ok(0)
         }
+        Command::TmuxPopupHelp => {
+            print!("{}", cli::tmux_popup_help_text());
+            Ok(0)
+        }
+        Command::TmuxStatusHelp => {
+            print!("{}", cli::tmux_status_help_text());
+            Ok(0)
+        }
         Command::Version => {
             println!("{}", cli::version_text());
             Ok(0)
@@ -110,6 +119,11 @@ fn run() -> Result<u8, Failure> {
         Command::Launch(opts) => launch::run(&opts).map_err(Failure::Execution),
         Command::TmuxToggle(pane_id) => {
             launch::run_tmux_toggle(pane_id.as_deref()).map_err(Failure::Execution)
+        }
+        Command::TmuxPopup(opts) => launch::run_tmux_popup(&opts).map_err(Failure::Execution),
+        Command::TmuxStatus(opts) => {
+            let out = &mut io::stdout().lock();
+            tmux_status::run(&opts, out).map_err(|e| Failure::Execution(e.to_string()))
         }
         Command::Headless(target, config) => {
             let chosen = choose(&target)?;

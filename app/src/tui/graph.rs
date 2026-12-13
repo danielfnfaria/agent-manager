@@ -10,19 +10,19 @@
 //! the parent is centered in the gap of its children.
 
 use super::frame::{
-    abbreviate, fixed_width, graphemes_with_width, Highlight, LineBuilder, Rectangle,
+    Highlight, LineBuilder, Rectangle, abbreviate, fixed_width, graphemes_with_width,
 };
-use super::layout::{abbreviate_model, indicator, MainSession, Snapshot};
+use super::layout::{MainSession, Snapshot, abbreviate_model, indicator};
 use super::swarm_art::{
-    active_mascot, effective_monster_palette, effective_octopus_palette, effective_robot_palette,
+    BeeKind, BeePalette, CLAUDE_LEAD_PALETTE, CROWN_BRIGHT, GOOGLE_CREATURE_PALETTE,
+    MINI_BEE_WIDTH, MascotKind, MonsterKind, OPENCODE_LEAD_PALETTE, OctopusKind, PaletteKey,
+    PixelCell, QUEEN_PALETTE, RobotKind, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, SoloRootIcon,
+    SpriteGlyph, SpriteKey, SpritePlacement, SpriteVariant, WORKING_GREEN, active_mascot,
+    effective_monster_palette, effective_octopus_palette, effective_robot_palette,
     effective_worker_palette, is_swarm_worker, monster_palette_key, octopus_label,
     octopus_palette_key, render_bee, render_mini_bee, render_mini_monster, render_mini_octopus,
     render_mini_robot, render_monster, render_octopus, render_robot, robot_palette_key,
-    solo_root_icon, worker_label, worker_status_badge, BeeKind, BeePalette, MascotKind,
-    MonsterKind, OctopusKind, PaletteKey, PixelCell, RobotKind, SoloRootIcon, SpriteGlyph,
-    SpriteKey, SpritePlacement, SpriteVariant, CLAUDE_LEAD_PALETTE, CROWN_BRIGHT,
-    GOOGLE_CREATURE_PALETTE, MINI_BEE_WIDTH, OPENCODE_LEAD_PALETTE, QUEEN_PALETTE, SLEEP_MUTED,
-    SPRITE_HEIGHT, SPRITE_WIDTH, WORKING_GREEN,
+    solo_root_icon, worker_label, worker_status_badge,
 };
 use super::theme::{Family, Role};
 use domain::{AgentId, AgentState, AgentView, Parent, Tree};

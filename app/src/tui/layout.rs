@@ -8,17 +8,17 @@ use super::console::Console;
 use super::cpu_meter::indicator_text;
 use super::divider::{self, LIMITS};
 use super::frame::{
-    abbreviate, fixed_width, graphemes_with_width, width, Band, Block, CornerLogo, Frame,
-    Highlight, LineBuilder, OutlineText, Rectangle, Region, Segment,
+    Band, Block, CornerLogo, Frame, Highlight, LineBuilder, OutlineText, Rectangle, Region,
+    Segment, abbreviate, fixed_width, graphemes_with_width, width,
 };
-use super::graph::{sanitize, Graph, Stage};
+use super::graph::{Graph, Stage, sanitize};
 use super::keys::SHORTCUTS;
 use super::swarm_art::{
-    active_mascot, is_swarm_worker, monster_palette, octopus_palette, render_claude_corner_logo,
-    render_google_corner_logo, render_opencode_corner_logo, robot_palette, worker_label,
-    worker_palette, MascotKind, PaletteKey, PixelCell, SpriteKey, SpritePlacement, SpriteVariant,
-    CLAUDE_LEAD_PALETTE, GOOGLE_CREATURE_PALETTE, OPENCODE_LEAD_PALETTE, QUEEN_PALETTE,
-    SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, STOPPED_COLOR, WORKING_GREEN,
+    CLAUDE_LEAD_PALETTE, GOOGLE_CREATURE_PALETTE, MascotKind, OPENCODE_LEAD_PALETTE, PaletteKey,
+    PixelCell, QUEEN_PALETTE, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, STOPPED_COLOR, SpriteKey,
+    SpritePlacement, SpriteVariant, WORKING_GREEN, active_mascot, is_swarm_worker, monster_palette,
+    octopus_palette, render_claude_corner_logo, render_google_corner_logo,
+    render_opencode_corner_logo, robot_palette, worker_label, worker_palette,
 };
 use super::theme::{self, Family, Role, Theme};
 use crate::observer::Observer;
@@ -670,7 +670,7 @@ fn cut_from_left(text: &str, max: usize) -> String {
     }
     let mut end: Vec<&str> = Vec::new();
     let mut used = 1; // the ellipsis
-                      // Per grapheme: cutting per char splits the cluster (ZWJ emoji, skin tone).
+    // Per grapheme: cutting per char splits the cluster (ZWJ emoji, skin tone).
     for c in text.graphemes(true).rev() {
         let l = fixed_width(c);
         if used + l > max {

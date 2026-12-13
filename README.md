@@ -24,6 +24,8 @@ agent-monitor --auto                     # auto-detect active source/session and
 usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
        agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
        agent-monitor tmux-toggle [PANE_ID]
+       agent-monitor tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
+       agent-monitor tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]
        agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
        agent-monitor --help | --version
 ```
@@ -46,6 +48,16 @@ agent-monitor launch --toggle-key M-m claude     # customize the tmux prefix key
 - **Inside tmux**: splits the current pane in place by default (staying in the current window without modifying your session's tmux status bar); pass `-w` / `--new-window` to open a new tmux window instead (`--in-place` / `--here` remains accepted as an explicit alias).
 - **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
 - **Runtime footer toggle (`prefix + a`)**: `launch` binds `prefix + a` (customizable via `--toggle-key KEY`, or disabled via `--no-toggle-key`; the default key is only bound when unbound or already pointing to `agent-monitor tmux-toggle`, never clobbering an existing user binding) to `agent-monitor tmux-toggle "#{pane_id}"`. Press `prefix + a` from either the agent pane or the footer pane to hide/restore the footer split cleanly — and on any ordinary tmux pane it toggles an ad-hoc footer watching that pane's working directory.
+- **Floating agent-flow popup (`prefix + A`)**: `launch` also binds `prefix + A` (customizable via `--popup-key KEY`, or disabled via `--no-popup-key`; same non-clobbering guard) to `agent-monitor tmux-popup -c "#{client_name}" "#{pane_id}"`. Opens a floating borderless tmux popup (`85%` × `55%` by default, configurable via `-W`/`-H`) in **`--boxes-only`** mode showing only the live agent flow — press `b` inside the popup at any time to reveal the event log, or `q`/`Esc` to dismiss without reflowing the agent pane.
+- **Tmux status bar widget (`agent-monitor tmux-status`, Fluxo B)**: prints a compact, read-only one-line agent flow for `status-right` (e.g. `agy ◉┈●●○`, `claude ◉┈●✕○`, `agy ○┈○○○`) — `◉` root busy, `●` sub-agent running, `○` idle/done, `✕` interrupted, `?` unknown, `┈` depth connector, printing nothing when no session exists for the pane's project. Supports `--color state|model|none` and `--max-dots N` (default 8, prioritizing running/interrupted agents before `+N` overflow).
+
+To enable the floating popup and status bar widget on every tmux pane (even without `agent-monitor launch`), add to `~/.tmux.conf`:
+
+```tmux
+bind-key A run-shell -b 'agent-monitor tmux-popup -c "#{client_name}" "#{pane_id}"'
+set -g status-interval 2
+set -ag status-right ' #(agent-monitor tmux-status --pane "#{pane_id}" --project "#{pane_current_path}") '
+```
 - **Session binding & auto-follow**: assigns a fresh `--session-id` UUID for new `claude` sessions, extracts explicit resume/session IDs when provided, and uses pre-launch snapshot + `--wait-new` correlation for fresh `agy` / `opencode` sessions (100% read-only, no temp files). Enables `--follow` by default so running `/clear` or starting a new conversation in the launched agent seamlessly reattaches the footer; pass `--no-follow` to stay pinned to the initial session.
 - **Clean lifecycle**: closing the agent auto-closes the footer split cleanly via `--watch-pid` without reacting to unrelated panes or windows closing; closing the footer (`q` or `prefix + a`) leaves the running agent intact. Run `agent-monitor launch --help` for all options.
 

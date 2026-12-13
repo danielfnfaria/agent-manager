@@ -14,5 +14,6 @@ pub mod polling;
 pub mod reader;
 pub mod sqlite_ro;
 pub mod summary;
+pub mod tmux_status;
 pub mod translation;
 pub mod tui;
