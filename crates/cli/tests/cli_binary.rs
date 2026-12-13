@@ -1,0 +1,1217 @@
+//! Tasks 14.1 and 14.2: the `agent-manager` command line, as a process.
+
+mod common;
+
+use common::*;
+use std::process::Command;
+
+fn binary() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_agent-manager"))
+}
+
+#[test]
+fn help_exits_with_zero_and_documents_the_configuration() {
+    for flag in ["--help", "-h"] {
+        let output = binary().arg(flag).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{flag}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        for expected in [
+            "frame_rate",
+            "default 4",
+            "config.toml",
+            "XDG_CONFIG_HOME",
+            "--headless",
+            "--file",
+            "--follow",
+            "q, Esc, Ctrl+C",
+            // 18.7: the unit of the CPU indicator in the title bar.
+            "cpu N.N%",
+            "percentage of one",
+            "core",
+        ] {
+            assert!(text.contains(expected), "{flag}: missing {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn version_prints_name_and_version() {
+    let output = binary().arg("--version").output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("agent-manager "), "{text}");
+}
+
+#[test]
+fn unknown_argument_exits_with_two_and_shows_the_usage() {
+    let output = binary().arg("--does-not-exist").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("unknown argument: --does-not-exist"),
+        "{error}"
+    );
+    assert!(error.contains("usage: agent-manager"), "{error}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn panel_without_a_terminal_refuses_with_one_line_and_no_escape() {
+    let tmp = TempDir::new();
+    let transcript = copy_session(&tmp, "session_basic");
+    // Input and output redirected (pipes): there is no interactive terminal.
+    let output = binary()
+        .arg("--file")
+        .arg(&transcript)
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_ne!(output.status.code(), Some(0));
+    assert!(!output.stdout.contains(&0x1b), "escape no stdout");
+    assert!(!output.stderr.contains(&0x1b), "escape no stderr");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(error.trim_end().lines().count(), 1, "{error}");
+    assert!(error.contains("interactive terminal"), "{error}");
+}
+
+#[test]
+fn headless_redirected_keeps_working() {
+    let tmp = TempDir::new();
+    let transcript = copy_session(&tmp, "session_basic");
+    let output = binary()
+        .args(["--headless", "--duration", "0.3", "--interval", "100"])
+        .arg(&transcript)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("round 0:") && text.contains("measurement:"),
+        "{text}"
+    );
+}
+
+#[test]
+fn launch_help_and_usage_errors() {
+    let output = binary().args(["launch", "--help"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "agent-manager launch",
+        "claude",
+        "agy, antigravity",
+        "opencode",
+        "--height",
+        "--no-follow",
+        "--boxes-only",
+        "--new-window",
+        "--in-place",
+        "--toggle-key",
+        "--no-toggle-key",
+        "--popup-key",
+        "--no-popup-key",
+        "--status-key",
+        "--no-status-key",
+        "--tmux-status",
+        "--no-tmux-status",
+        "--dry-run",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+
+    let output = binary().args(["launch"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("missing agent"), "{err}");
+
+    let output = binary().args(["launch", "unknown-cli"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("unknown agent: unknown-cli"), "{err}");
+
+    let output = binary()
+        .args(["launch", "--in-place", "--new-window", "claude"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("--in-place cannot be combined with --new-window"),
+        "{err}"
+    );
+
+    let output = binary()
+        .args(["launch", "--toggle-key", "a", "--no-toggle-key", "claude"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("--toggle-key cannot be combined with --no-toggle-key"),
+        "{err}"
+    );
+}
+
+#[test]
+fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    for name in ["tmux", "claude", "agy", "opencode"] {
+        let p = bin_dir.join(name);
+        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let proj_dir = tmp.path().join("repo");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // Outside tmux: Claude fresh launch injects --session-id and uses new-session + --logs + --tmux-auto-resize.
+    let output = binary()
+        .args(["launch", "--dry-run", "claude", "--", "--model", "opus"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("outside-tmux (new-session + attach)"),
+        "{text}"
+    );
+    assert!(text.contains("new-session"), "{text}");
+    assert!(text.contains("--session-id"), "{text}");
+    assert!(text.contains("--model opus"), "{text}");
+    assert!(text.contains("--logs"), "{text}");
+    assert!(text.contains("--follow"), "{text}");
+    assert!(text.contains("--tmux-auto-resize"), "{text}");
+    assert!(text.contains("--tmux-agent-pane '<agent_pane>'"), "{text}");
+    assert!(text.contains("--wait"), "{text}");
+    assert!(text.contains("toggle_key: prefix + a"), "{text}");
+    assert!(text.contains("bind-key -T prefix a run-shell -b"), "{text}");
+    assert!(text.contains("popup_key: prefix + A"), "{text}");
+    assert!(text.contains("status_key: prefix + b"), "{text}");
+    assert!(
+        text.contains("bind-key -T prefix b if-shell -F '#{==:#{status},off}' 'set-option status on' 'set-option status off'"),
+        "{text}"
+    );
+    // Outside tmux enables the tmux status bar and live widget by default before splitting the footer.
+    let status_line = text
+        .lines()
+        .find(|line| line.starts_with("tmux status:"))
+        .unwrap_or_else(|| panic!("expected tmux status line in:\n{text}"));
+    assert!(
+        status_line.contains("set-option -t '<session_id>' status on"),
+        "{status_line}"
+    );
+    assert!(!status_line.contains(" -g "), "{status_line}");
+    assert!(!status_line.contains(" -s "), "{status_line}");
+    let widget_line = text
+        .lines()
+        .find(|line| line.starts_with("tmux status widget:"))
+        .unwrap_or_else(|| panic!("expected tmux status widget line in:\n{text}"));
+    assert!(
+        widget_line.contains("set-option -t '<session_id>' status-interval 2"),
+        "{widget_line}"
+    );
+    assert!(
+        widget_line.contains("set-option -t '<session_id>' status-left"),
+        "{widget_line}"
+    );
+    assert!(widget_line.contains("◆ repo"), "{widget_line}");
+    assert!(widget_line.contains("tmux-status --pane"), "{widget_line}");
+    assert!(widget_line.contains("^b A"), "{widget_line}");
+    let create_pos = text.find("tmux create:").unwrap();
+    let status_pos = text.find("tmux status:").unwrap();
+    let footer_pos = text.find("tmux footer:").unwrap();
+    assert!(
+        create_pos < status_pos && status_pos < footer_pos,
+        "expected tmux status between create and footer:\n{text}"
+    );
+
+    // Outside tmux with `--no-tmux-status`: hides status bar on standalone session.
+    let output = binary()
+        .args(["launch", "--dry-run", "--no-tmux-status", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("outside-tmux (new-session + attach)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
+    assert!(!text.contains("tmux status widget:"), "{text}");
+
+    // `--no-follow`, `--no-toggle-key`, `--no-status-key`, and custom keys reflect cleanly in dry-run output.
+    let output = binary()
+        .args([
+            "launch",
+            "--dry-run",
+            "--no-follow",
+            "--no-toggle-key",
+            "--no-status-key",
+            "claude",
+        ])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    let footer_line = text
+        .lines()
+        .find(|line| line.starts_with("tmux footer:"))
+        .unwrap_or_else(|| panic!("expected tmux footer line in:\n{text}"));
+    assert!(
+        !footer_line.contains("--follow"),
+        "expected --no-follow to omit --follow from footer:\n{footer_line}"
+    );
+    assert!(text.contains("toggle_key: disabled"), "{text}");
+    assert!(text.contains("status_key: disabled"), "{text}");
+
+    let output = binary()
+        .args([
+            "launch",
+            "--dry-run",
+            "--toggle-key",
+            "M-m",
+            "--status-key",
+            "S",
+            "claude",
+        ])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("toggle_key: prefix + M-m"), "{text}");
+    assert!(
+        text.contains("bind-key -T prefix M-m run-shell -b"),
+        "{text}"
+    );
+    assert!(text.contains("status_key: prefix + S"), "{text}");
+    assert!(text.contains("bind-key -T prefix S if-shell -F"), "{text}");
+
+    // Inside tmux: agy defaults to in-place split (same window) and --wait-new.
+    let output = binary()
+        .args([
+            "launch",
+            "--dry-run",
+            "--height",
+            "12",
+            "--boxes-only",
+            "agy",
+        ])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("inside-tmux (in-place split + exec)"),
+        "{text}"
+    );
+    assert!(!text.contains("tmux create:"), "{text}");
+    assert!(text.contains("auto_resize=false"), "{text}");
+    assert!(text.contains("--wait-new"), "{text}");
+    assert!(text.contains("--follow"), "{text}");
+    assert!(text.contains("--boxes-only"), "{text}");
+    assert!(!text.contains("--logs"), "{text}");
+    assert!(!text.contains("--tmux-auto-resize"), "{text}");
+    assert!(
+        text.contains("set-option -t '<session_id>' status on"),
+        "{text}"
+    );
+    assert!(text.contains("tmux status widget:"), "{text}");
+    assert!(
+        !text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
+
+    // Inside tmux with `-w` / `--new-window`: opens a new tmux window and enables status widget.
+    let output = binary()
+        .args(["launch", "--dry-run", "-w", "agy"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("inside-tmux (new-window)"), "{text}");
+    assert!(text.contains("tmux create:"), "{text}");
+    assert!(text.contains("new-window"), "{text}");
+    assert!(
+        text.contains("set-option -t '<session_id>' status on"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
+
+    // Inside tmux with `--no-tmux-status` and explicit `--in-place`: leaves session status untouched.
+    let output = binary()
+        .args([
+            "launch",
+            "--dry-run",
+            "--no-tmux-status",
+            "--in-place",
+            "opencode",
+            "-s",
+            "ses_42",
+        ])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("inside-tmux (in-place split + exec)"),
+        "{text}"
+    );
+    assert!(text.contains("ExplicitSession(\"ses_42\")"), "{text}");
+    assert!(!text.contains("tmux status:"), "{text}");
+    assert!(!text.contains("tmux status widget:"), "{text}");
+    assert!(
+        !text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
+
+    // Missing agent binary fails with clear error (exit 1).
+    let empty_bin = tmp.path().join("empty_bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+    fs::write(empty_bin.join("tmux"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(empty_bin.join("tmux"), fs::Permissions::from_mode(0o755)).unwrap();
+    let output = binary()
+        .args(["launch", "--dry-run", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &empty_bin)
+        .env("HOME", tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("'claude' not found in PATH"), "{err}");
+}
+
+#[test]
+fn waiting_discovery_claude_antigravity_and_opencode() {
+    use chrono::{DateTime, Utc};
+    use monitor::discovery::{
+        Request, SourceChoice, WaitFilter, project_dir_name, snapshot_session_ids,
+        try_resolve_waiting_all,
+    };
+    use std::collections::HashSet;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let tmp = TempDir::new();
+    let project = tmp.path().join("my-repo");
+    fs::create_dir_all(&project).unwrap();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    // 1. Claude `--session <uuid> --wait`: returns None before transcript exists, then finds it
+    //    even inside a separate worktree project directory.
+    let claude_root = tmp.path().join("claude");
+    let target_uuid = "11111111-2222-4333-8444-555555555555";
+    let req_wait_uuid = Request {
+        session: Some(target_uuid.to_owned()),
+        project: Some(project.clone()),
+        current_dir: project.clone(),
+        ..Request::default()
+    };
+    let wait_existing = WaitFilter::default();
+    assert_eq!(
+        try_resolve_waiting_all(
+            Some(&claude_root),
+            None,
+            None,
+            SourceChoice::Claude,
+            &req_wait_uuid,
+            &wait_existing,
+        )
+        .unwrap(),
+        None
+    );
+
+    let wt_proj_dir = claude_root
+        .join("projects")
+        .join(project_dir_name("/some/other/worktree"));
+    fs::create_dir_all(&wt_proj_dir).unwrap();
+    let transcript_path = wt_proj_dir.join(format!("{target_uuid}.jsonl"));
+    fs::write(&transcript_path, "{\"type\":\"user\"}\n").unwrap();
+    let found = try_resolve_waiting_all(
+        Some(&claude_root),
+        None,
+        None,
+        SourceChoice::Claude,
+        &req_wait_uuid,
+        &wait_existing,
+    )
+    .unwrap()
+    .expect("should find pre-assigned Claude session once created");
+    assert_eq!(found.session.as_str(), target_uuid);
+
+    // 2. Claude `--wait-new` with exclude list ignores old session and binds to new session.
+    let claude_proj_dir = claude_root
+        .join("projects")
+        .join(project_dir_name(&project.to_string_lossy()));
+    fs::create_dir_all(&claude_proj_dir).unwrap();
+    fs::write(claude_proj_dir.join("old-sess.jsonl"), "{}\n").unwrap();
+
+    let snap = snapshot_session_ids(
+        Some(&claude_root),
+        None,
+        None,
+        SourceChoice::Claude,
+        &project,
+    );
+    assert_eq!(snap, vec!["old-sess"]);
+
+    let req_proj = Request {
+        project: Some(project.clone()),
+        current_dir: project.clone(),
+        ..Request::default()
+    };
+    let filter_new = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: snap.into_iter().collect::<HashSet<_>>(),
+    };
+    assert_eq!(
+        try_resolve_waiting_all(
+            Some(&claude_root),
+            None,
+            None,
+            SourceChoice::Claude,
+            &req_proj,
+            &filter_new,
+        )
+        .unwrap(),
+        None
+    );
+
+    fs::write(claude_proj_dir.join("new-sess.jsonl"), "{}\n").unwrap();
+    let found = try_resolve_waiting_all(
+        Some(&claude_root),
+        None,
+        None,
+        SourceChoice::Claude,
+        &req_proj,
+        &filter_new,
+    )
+    .unwrap()
+    .expect("should detect new Claude session");
+    assert_eq!(found.session.as_str(), "new-sess");
+
+    // 3. Antigravity `--wait-new` excludes pre-existing conversation and matches new 1-turn conv.
+    let agy_root = tmp.path().join("agy");
+    let old_conv = "aaaaaaaa-0000-4000-8000-000000000001";
+    let new_conv = "bbbbbbbb-0000-4000-8000-000000000002";
+    let old_log_dir = agy_root
+        .join("brain")
+        .join(old_conv)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&old_log_dir).unwrap();
+    fs::write(old_log_dir.join("transcript.jsonl"), "{}\n").unwrap();
+    let ws = project.to_string_lossy();
+    let old_hist = format!(
+        "{{\"display\":\"hi\",\"timestamp\":{now_ms},\"workspace\":\"{ws}\",\"conversationId\":\"{old_conv}\"}}\n"
+    );
+    fs::write(agy_root.join("history.jsonl"), &old_hist).unwrap();
+
+    let agy_snap = snapshot_session_ids(
+        None,
+        Some(&agy_root),
+        None,
+        SourceChoice::Antigravity,
+        &project,
+    );
+    assert_eq!(agy_snap, vec![old_conv]);
+
+    let agy_filter = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: agy_snap.into_iter().collect::<HashSet<_>>(),
+    };
+    assert_eq!(
+        try_resolve_waiting_all(
+            None,
+            Some(&agy_root),
+            None,
+            SourceChoice::Antigravity,
+            &req_proj,
+            &agy_filter,
+        )
+        .unwrap(),
+        None
+    );
+
+    // Brand-new 1-turn conversation (history line omits conversationId).
+    let new_log_dir = agy_root
+        .join("brain")
+        .join(new_conv)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&new_log_dir).unwrap();
+    let now_rfc3339 = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
+    let now_ms_2 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    fs::write(
+        new_log_dir.join("transcript.jsonl"),
+        format!(
+            "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{now_rfc3339}\",\"content\":\"hello brand new\"}}\n"
+        ),
+    )
+    .unwrap();
+    let mut combined_hist = old_hist;
+    combined_hist.push_str(&format!(
+        "{{\"display\":\"hello brand new\",\"timestamp\":{now_ms_2},\"workspace\":\"{ws}\"}}\n"
+    ));
+    fs::write(agy_root.join("history.jsonl"), combined_hist).unwrap();
+
+    let found = try_resolve_waiting_all(
+        None,
+        Some(&agy_root),
+        None,
+        SourceChoice::Antigravity,
+        &req_proj,
+        &agy_filter,
+    )
+    .unwrap()
+    .expect("should detect brand-new agy 1-turn conversation");
+    assert_eq!(found.session.as_str(), new_conv);
+
+    // 4. OpenCode snapshot + `--wait-new` against read-only SQLite DB.
+    let oc_root = tmp.path().join("opencode");
+    fs::create_dir_all(&oc_root).unwrap();
+    let db_path = oc_root.join("opencode.db");
+    let status = Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER); \
+             INSERT INTO session VALUES ('ses_old', 'p1', NULL, 's1', '{ws}', 'Old', '1.0', {old_ts}, {old_ts});",
+            old_ts = now_ms - 10_000,
+        ))
+        .status()
+        .expect("run sqlite3");
+    assert!(status.success());
+
+    let oc_snap =
+        snapshot_session_ids(None, None, Some(&oc_root), SourceChoice::OpenCode, &project);
+    assert_eq!(oc_snap, vec!["ses_old"]);
+
+    let oc_filter = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: oc_snap.into_iter().collect::<HashSet<_>>(),
+    };
+    assert_eq!(
+        try_resolve_waiting_all(
+            None,
+            None,
+            Some(&oc_root),
+            SourceChoice::OpenCode,
+            &req_proj,
+            &oc_filter,
+        )
+        .unwrap(),
+        None
+    );
+
+    let status = Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "INSERT INTO session VALUES ('ses_new', 'p1', NULL, 's2', '{ws}', 'New', '1.0', {ts}, {ts});",
+            ts = now_ms + 500,
+        ))
+        .status()
+        .expect("run sqlite3");
+    assert!(status.success());
+
+    let found = try_resolve_waiting_all(
+        None,
+        None,
+        Some(&oc_root),
+        SourceChoice::OpenCode,
+        &req_proj,
+        &oc_filter,
+    )
+    .unwrap()
+    .expect("should detect new opencode session");
+    assert_eq!(found.session.as_str(), "ses_new");
+}
+
+#[test]
+fn panel_wait_mode_without_session_reaches_terminal_check_not_discovery_error() {
+    let tmp = TempDir::new();
+    let claude_root = tmp.path().join("claude");
+    std::fs::create_dir_all(&claude_root).unwrap();
+
+    let output = binary()
+        .args([
+            "--wait",
+            "--logs",
+            "--source",
+            "claude",
+            "--session",
+            "11111111-2222-4333-8444-555555555555",
+            "--root",
+        ])
+        .arg(&claude_root)
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_ne!(output.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("interactive terminal"),
+        "expected terminal check rather than discovery error, got: {err}"
+    );
+}
+
+#[test]
+fn waiting_tui_transitions_to_live_session_when_transcript_appears() {
+    use chrono::{DateTime, Utc};
+    use monitor::discovery::{
+        Request, SourceChoice, WaitFilter, project_dir_name, try_resolve_waiting_all,
+    };
+    use monitor::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL};
+    use monitor::polling::POLL_INTERVAL;
+    use monitor::tui::cpu_meter::Meter;
+    use monitor::tui::event_loop::{
+        Environment, Parameters, RuntimeOptions, WaitingInfo, run_waiting,
+    };
+    use monitor::tui::keys::Input as KeyInput;
+    use monitor::tui::layout::View;
+    use monitor::tui::theme::Theme;
+    use monitor_domain::SessionPlatform;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::io;
+    use std::time::Duration;
+
+    struct ScriptedEnv {
+        now: Duration,
+        base: DateTime<Utc>,
+        events: VecDeque<(Duration, KeyInput)>,
+    }
+
+    impl Environment for ScriptedEnv {
+        fn now(&self) -> Duration {
+            self.now
+        }
+        fn now_utc(&self) -> DateTime<Utc> {
+            self.base + self.now
+        }
+        fn wait(&mut self, limit: Duration) -> io::Result<Option<KeyInput>> {
+            assert!(
+                self.now < Duration::from_secs(60),
+                "scripted loop did not terminate"
+            );
+            let deadline = self.now + limit;
+            match self.events.front() {
+                Some((when, _)) if *when <= deadline => {
+                    let (when, input) = self.events.pop_front().unwrap();
+                    self.now = self.now.max(when);
+                    Ok(Some(input))
+                }
+                _ => {
+                    self.now = deadline;
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    let tmp = TempDir::new();
+    let claude_root = tmp.path().join("claude");
+    let project = tmp.path().join("repo");
+    let proj_dir = claude_root
+        .join("projects")
+        .join(project_dir_name(&project.to_string_lossy()));
+    fs::create_dir_all(&proj_dir).unwrap();
+    fs::create_dir_all(&project).unwrap();
+
+    let session_uuid = "99999999-8888-4777-8666-555555555555";
+    let transcript = proj_dir.join(format!("{session_uuid}.jsonl"));
+    let request = Request {
+        session: Some(session_uuid.to_owned()),
+        project: Some(project.clone()),
+        current_dir: project,
+        ..Request::default()
+    };
+    let filter = WaitFilter::default();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 14)).unwrap();
+    let mut env = ScriptedEnv {
+        now: Duration::ZERO,
+        base: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+        events: VecDeque::from([(Duration::from_millis(800), KeyInput::character('q'))]),
+    };
+    let mut meter = Meter::new(|| None, Duration::from_secs(1));
+    let params = Parameters {
+        frame_rate: 4,
+        theme: Theme::default(),
+        config_warnings: Vec::new(),
+        initial_view: View {
+            boxes_only: false,
+            hide_bars: true,
+            border_info: true,
+            ..View::default()
+        },
+    };
+    let options = RuntimeOptions::default();
+
+    let mut attempts = 0u32;
+    let outcome = run_waiting::<_, _, _, io::Sink, _>(
+        &mut terminal,
+        &mut env,
+        WaitingInfo::new(
+            "claude",
+            Some(SessionPlatform::ClaudeCode),
+            "waiting for claude session...",
+        ),
+        || {
+            attempts += 1;
+            if attempts == 2 {
+                // Simulate Claude creating its transcript on disk mid-wait.
+                fs::write(
+                    &transcript,
+                    concat!(
+                        "{\"type\":\"user\",\"timestamp\":\"2026-12-12T20:00:00Z\",\"sessionId\":\"99999999-8888-4777-8666-555555555555\",\"cwd\":\"/tmp/repo\",\"message\":{\"role\":\"user\",\"content\":\"hello from launch\"}}\n",
+                        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-12T20:00:01Z\",\"sessionId\":\"99999999-8888-4777-8666-555555555555\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"attached live!\"}]}}\n"
+                    ),
+                )?;
+            }
+            let Some(chosen) = try_resolve_waiting_all(
+                Some(&claude_root),
+                None,
+                None,
+                SourceChoice::Claude,
+                &request,
+                &filter,
+            )
+            .map_err(|e| io::Error::other(e.to_string()))?
+            else {
+                return Ok(None);
+            };
+            Observer::start_for_session(
+                &chosen,
+                POLL_INTERVAL,
+                STALENESS_INTERVAL,
+                DEFAULT_LOG_CAP,
+            )
+            .map(Some)
+        },
+        &mut meter,
+        &params,
+        &options,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(attempts, 2, "probe should stop once attached");
+    assert!(outcome.draws >= 2, "expected waiting draw + live draw");
+
+    let buf = terminal.backend().buffer();
+    let w = buf.area.width as usize;
+    let screen: String = buf
+        .content()
+        .chunks(w.max(1))
+        .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !screen.contains("waiting for claude session..."),
+        "waiting placeholder should be replaced after attach:\n{screen}"
+    );
+    assert!(
+        screen.contains("attached live!") || screen.contains("opus-4.6"),
+        "expected live transcript content after attach:\n{screen}"
+    );
+}
+
+#[test]
+fn tmux_toggle_handles_footer_agent_respawn_stale_pid_and_ordinary_panes() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let log_file = tmp.path().join("tmux.log");
+
+    // Fake `tmux` script driven by env vars so we verify exact command sequences without a socket.
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        r##"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
+case "$1" in
+  display-message)
+    fmt=""
+    for arg in "$@"; do fmt="$arg"; done
+    case "$fmt" in
+      *"|#{@am_agent_pane}|"*)
+        printf '%s\n' "$FAKE_STATE"
+        ;;
+      "#{@am_monitor_argv}")
+        printf '%s\n' "$FAKE_ARGV"
+        ;;
+      "#{@am_cwd}")
+        printf '%s\n' "$FAKE_CWD"
+        ;;
+      "#{pane_current_path}")
+        printf '%s\n' "$FAKE_PANE_PATH"
+        ;;
+    esac
+    ;;
+  list-panes)
+    printf '%b' "$FAKE_PANES"
+    ;;
+  split-window)
+    printf '%s\n' "${FAKE_NEW_FOOTER:-%99}"
+    ;;
+esac
+exit 0
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run_case = |state: &str, panes: &str, argv: &str, cwd: &str, pane_path: &str| -> String {
+        let _ = fs::remove_file(&log_file);
+        let output = binary()
+            .args(["tmux-toggle", "%10"])
+            .env("PATH", &bin_dir)
+            .env("FAKE_TMUX_LOG", &log_file)
+            .env("FAKE_STATE", state)
+            .env("FAKE_PANES", panes)
+            .env("FAKE_ARGV", argv)
+            .env("FAKE_CWD", cwd)
+            .env("FAKE_PANE_PATH", pane_path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(&log_file).unwrap_or_default()
+    };
+
+    // Case 1: Focused on footer pane (`@am_agent_pane=%5 != %10`).
+    let log = run_case("%10|@1|13|2000|%5|||", "", "", "", "");
+    assert!(
+        log.contains("set-option -pu -t %5 @am_footer_pane"),
+        "{log}"
+    );
+    assert!(log.contains("select-pane -t %5"), "{log}");
+    assert!(log.contains("kill-pane -t %10"), "{log}");
+
+    // Case 2a: Focused on launched agent pane (`@am_agent_pane=%10`) with alive footer `%11`.
+    let log = run_case("%10|@1|28|2000|%10|%11|13|2000", "%10\n%11\n", "", "", "");
+    assert!(log.contains("kill-pane -t %11"), "{log}");
+    assert!(
+        log.contains("set-option -pu -t %10 @am_footer_pane"),
+        "{log}"
+    );
+    assert!(!log.contains("split-window"), "{log}");
+
+    // Case 2b: Focused on launched agent pane (`%10`), footer `%11` closed, `@am_watch_pid` alive (our own PID).
+    let my_pid = std::process::id();
+    let saved_argv = r#"["--source","claude","--project","/tmp/my proj","--logs","--wait"]"#;
+    let log = run_case(
+        &format!("%10|@1|40|{my_pid}|%10|%11|15|{my_pid}"),
+        "%10\n",
+        saved_argv,
+        "/tmp/my proj",
+        "/tmp/other",
+    );
+    assert!(log.contains("split-window -d -v -l 15 -t %10"), "{log}");
+    assert!(
+        log.contains("--source claude --project /tmp/my proj"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %99 remain-on-exit off"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %10 @am_footer_pane %99"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %99 @am_agent_pane %10"),
+        "{log}"
+    );
+    assert!(log.contains("select-pane -t %10"), "{log}");
+
+    // Case 2b -> stale dead PID (`999999` unlikely/dead -> use a reaped child PID for 100% determinism).
+    let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+    let dead_pid = child.id();
+    let _ = child.wait();
+    let log = run_case(
+        &format!("%10|@1|40|{my_pid}|%10|%11|15|{dead_pid}"),
+        "%10\n",
+        saved_argv,
+        "/tmp/old",
+        "/tmp/current-dir",
+    );
+    assert!(
+        log.contains("set-option -pu -t %10 @am_agent_pane"),
+        "{log}"
+    );
+    assert!(
+        log.contains("--source auto --project /tmp/current-dir --logs --log-lines 5 --wait --follow --tmux-auto-resize --tmux-agent-pane %10"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %10 @am_footer_pane %99"),
+        "{log}"
+    );
+
+    // Case 3: Ordinary pane (no `@am_agent_pane`) spawns ad-hoc footer & stores metadata.
+    let log = run_case(
+        &format!("%10|@1|40|{my_pid}||||"),
+        "%10\n",
+        "",
+        "",
+        "/tmp/ordinary",
+    );
+    assert!(log.contains("split-window -d -v -l 13 -t %10"), "{log}");
+    assert!(
+        log.contains("--source auto --project /tmp/ordinary --logs --log-lines 5 --wait --follow --tmux-auto-resize --tmux-agent-pane %10"),
+        "{log}"
+    );
+    assert!(log.contains(&format!("--watch-pid {my_pid}")), "{log}");
+    assert!(
+        log.contains("set-option -p -t %10 @am_agent_pane %10"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %99 @am_agent_pane %10"),
+        "{log}"
+    );
+}
+
+#[test]
+fn launch_never_registers_pane_exited_hook_and_respects_existing_toggle_key() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let log_file = tmp.path().join("tmux.log");
+
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        r##"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
+case "$1" in
+  display-message)
+    fmt=""
+    target=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "-t" ]; then target="$arg"; fi
+      prev="$arg"
+      fmt="$arg"
+    done
+    if [ "$target" = "%stale" ]; then
+      exit 1
+    fi
+    case "$fmt" in
+      "#{pane_id} #{window_id} #{pane_height}")
+        printf '%%7 @2 40\n'
+        ;;
+      "#{window_height}")
+        printf '40\n'
+        ;;
+      "#{pane_dead}")
+        printf '0\n'
+        ;;
+      "#{session_id}")
+        printf '$4\n'
+        ;;
+    esac
+    ;;
+  show-options)
+    case "$*" in
+      *"status-right-length"*)
+        printf '40\n'
+        ;;
+      *"status-right"*)
+        printf '%%H:%%M\n'
+        ;;
+    esac
+    ;;
+  new-window)
+    printf '@9 %%20 5555\n'
+    ;;
+  split-window)
+    printf '%%21\n'
+    ;;
+  list-keys)
+    if [ "$FAKE_KEY_BOUND" = "user" ]; then
+      printf 'bind-key -T prefix a send-prefix\n'
+      exit 0
+    fi
+    exit 1
+    ;;
+esac
+exit 0
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_claude = bin_dir.join("claude");
+    fs::write(&fake_claude, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let proj_dir = tmp.path().join("repo");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // 1. Inside tmux default (`in-place`) with stale `$TMUX_PANE=%stale`:
+    //    falls back to active pane `%7`, registers zero `pane-exited` hooks, stores `@am_*`,
+    //    and binds `prefix + a` when unbound.
+    let output = binary()
+        .args(["launch", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .env("TMUX_PANE", "%stale")
+        .env("FAKE_TMUX_LOG", &log_file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        !log.contains("pane-exited"),
+        "must never register pane-exited hook:\n{log}"
+    );
+    assert!(
+        !log.contains("window-resized"),
+        "in-place must not install window-resized hook:\n{log}"
+    );
+    assert!(log.contains("split-window -d -v -l 13 -t %7"), "{log}");
+    assert!(log.contains("--tmux-agent-pane %7"), "{log}");
+    assert!(
+        log.contains("set-option -p -t %7 @am_agent_pane %7"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %7 @am_footer_pane %21"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %21 @am_agent_pane %7"),
+        "{log}"
+    );
+    assert!(log.contains("bind-key -T prefix a run-shell -b"), "{log}");
+    assert!(log.contains("bind-key -T prefix A run-shell -b"), "{log}");
+    assert!(log.contains("bind-key -T prefix S-a run-shell -b"), "{log}");
+    assert!(log.contains("bind-key -T prefix S-A run-shell -b"), "{log}");
+    assert!(
+        log.contains("bind-key -T prefix b if-shell -F #{==:#{status},off} set-option status on set-option status off"),
+        "{log}"
+    );
+    assert!(log.contains("set-option -t $4 status on"), "{log}");
+    assert!(log.contains("set-option -t $4 status-interval 2"), "{log}");
+    assert!(
+        log.contains("set-option -t $4 status-right #[fg=colour252,bg=colour235] #("),
+        "{log}"
+    );
+    assert!(log.contains("tmux-status --pane"), "{log}");
+    assert!(log.contains("#[default] %H:%M"), "{log}");
+    assert!(
+        log.contains("set-option -t $4 status-right-length 120"),
+        "{log}"
+    );
+
+    // 2. Inside tmux `-w` (`new-window`) when user already bound `prefix + a`:
+    //    never clobbers user's binding, and never installs `pane-exited` hooks (even with `-H 12`).
+    let _ = fs::remove_file(&log_file);
+    let output = binary()
+        .args(["launch", "-w", "-H", "12", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_KEY_BOUND", "user")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        !log.contains("pane-exited"),
+        "must never register pane-exited hook:\n{log}"
+    );
+    assert!(log.contains("set-hook -w -t @9 window-resized"), "{log}");
+    assert!(log.contains("--tmux-agent-pane %20"), "{log}");
+    assert!(
+        !log.contains("bind-key -T prefix a"),
+        "must not clobber existing user binding on default key:\n{log}"
+    );
+}

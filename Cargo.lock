@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "agent-manager"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crossterm",
+ "libc",
+ "monitor",
+ "monitor-domain",
+ "ratatui",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22,23 +36,6 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
-name = "app"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "crossterm",
- "domain",
- "libc",
- "proptest",
- "ratatui",
- "serde",
- "serde_json",
- "toml",
- "unicode-segmentation",
- "unicode-width",
-]
 
 [[package]]
 name = "ar_archive_writer"
@@ -341,13 +338,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
-]
-
-[[package]]
-name = "domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
 ]
 
 [[package]]
@@ -714,6 +704,30 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys",
+]
+
+[[package]]
+name = "monitor"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crossterm",
+ "libc",
+ "monitor-domain",
+ "proptest",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "toml",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "monitor-domain"
+version = "0.1.0"
+dependencies = [
+ "chrono",
 ]
 
 [[package]]

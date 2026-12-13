@@ -1,15 +1,15 @@
 #!/bin/sh
-# One-line installer for agent-monitor prebuilt binaries from GitHub Releases.
+# One-line installer for agent-manager prebuilt binaries from GitHub Releases.
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/danielfnfaria/agent-monitor_rust/main/install.sh | sh
 # Optional env vars:
-#   AGENT_MONITOR_VERSION=v0.1.0   Pin a specific release tag (default: latest)
+#   AGENT_MANAGER_VERSION=v0.1.0   Pin a specific release tag (default: latest)
 #   INSTALL_DIR=$HOME/.local/bin   Target installation directory
 
 set -eu
 
 REPO="danielfnfaria/agent-monitor_rust"
-BIN_NAME="agent-monitor"
+BIN_NAME="agent-manager"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
 
 detect_target() {
@@ -53,8 +53,8 @@ main() {
   target="$(detect_target)"
   archive="${BIN_NAME}-${target}.tar.gz"
 
-  if [ -n "${AGENT_MONITOR_VERSION:-}" ]; then
-    base_url="https://github.com/${REPO}/releases/download/${AGENT_MONITOR_VERSION}"
+  if [ -n "${AGENT_MANAGER_VERSION:-}" ]; then
+    base_url="https://github.com/${REPO}/releases/download/${AGENT_MANAGER_VERSION}"
   else
     base_url="https://github.com/${REPO}/releases/latest/download"
   fi

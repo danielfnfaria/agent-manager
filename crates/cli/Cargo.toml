@@ -1,0 +1,32 @@
+[package]
+name = "agent-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+name = "agent_manager"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agent-manager"
+path = "src/main.rs"
+
+[features]
+panic-test = ["monitor/panic-test"]
+
+[dependencies]
+monitor-domain = { path = "../monitor-domain" }
+monitor = { path = "../monitor" }
+ratatui = "0.30"
+crossterm = "0.29"
+toml = "0.8"
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+libc = "0.2"

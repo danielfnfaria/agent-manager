@@ -46,15 +46,15 @@ jobs:
           key: release-${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} --bin agent-monitor
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin agent-manager
 
       - name: Package archive
         shell: bash
         run: |
           set -euo pipefail
-          STAGE="agent-monitor-${{ matrix.target }}"
+          STAGE="agent-manager-${{ matrix.target }}"
           mkdir -p "$STAGE"
-          cp "target/${{ matrix.target }}/release/agent-monitor" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/agent-manager" "$STAGE/"
           cp LICENSE README.md "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           if command -v sha256sum >/dev/null 2>&1; then
@@ -67,8 +67,8 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: |
-            agent-monitor-${{ matrix.target }}.tar.gz
-            agent-monitor-${{ matrix.target }}.tar.gz.sha256
+            agent-manager-${{ matrix.target }}.tar.gz
+            agent-manager-${{ matrix.target }}.tar.gz.sha256
 
   publish:
     name: Publish GitHub Release
@@ -100,6 +100,6 @@ jobs:
             gh release upload "$TAG" dist/* --clobber
           else
             gh release create "$TAG" dist/* \
-              --title "agent-monitor $TAG" \
+              --title "agent-manager $TAG" \
               --generate-notes
           fi
