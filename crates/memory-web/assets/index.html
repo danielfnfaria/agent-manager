@@ -6,58 +6,60 @@
 <title>agent-manager · Memory</title>
 <style>
 :root {
-  --bg: #141414;
-  --sidebar-bg: #181818;
-  --surface: #1d1d1d;
-  --surface-2: #242424;
-  --surface-hover: #2c2c2c;
-  --border: #2b2b2b;
-  --border-strong: #3d3d3d;
-  --text: #eaeaea;
-  --text-muted: #9a9a9a;
-  --text-dim: #666666;
-  --accent: #f0f0f0;
-  --accent-soft: rgba(255, 255, 255, 0.08);
-  --accent-border: rgba(255, 255, 255, 0.16);
-  --green: #6bc48c;
-  --green-soft: rgba(107, 196, 140, 0.12);
-  --amber: #d4a64a;
-  --amber-soft: rgba(212, 166, 74, 0.13);
-  --red: #d96b6b;
-  --red-soft: rgba(217, 107, 107, 0.13);
-  --bar-1: #d4d4d4;
-  --bar-2: #a0a0a0;
-  --bar-3: #707070;
+  --bg: #34353a;
+  --sidebar-bg: #2c2d32;
+  --surface: #3e4046;
+  --surface-2: #474950;
+  --surface-hover: #50535b;
+  --border: #4e5058;
+  --border-strong: #646771;
+  --text: #f1f2f4;
+  --text-muted: #b8bac2;
+  --text-dim: #8c8f99;
+  --accent: #ffffff;
+  --accent-soft: rgba(255, 255, 255, 0.11);
+  --accent-border: rgba(255, 255, 255, 0.24);
+  --green: #7dd89d;
+  --green-soft: rgba(125, 216, 157, 0.16);
+  --amber: #efc15e;
+  --amber-soft: rgba(239, 193, 94, 0.17);
+  --red: #ee7d7d;
+  --red-soft: rgba(238, 125, 125, 0.17);
+  --bar-1: #e4e5e9;
+  --bar-2: #b4b7c0;
+  --bar-3: #878b96;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
   --radius: 8px;
   --radius-sm: 6px;
-  --sidebar-w: 216px;
+  --sidebar-w: 236px;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
 }
 
 html[data-theme="light"] {
-  --bg: #f4f4f4;
-  --sidebar-bg: #ececec;
-  --surface: #ffffff;
-  --surface-2: #f1f1f1;
-  --surface-hover: #e6e6e6;
-  --border: #e0e0e0;
-  --border-strong: #c6c6c6;
-  --text: #181818;
-  --text-muted: #616161;
-  --text-dim: #8c8c8c;
-  --accent: #181818;
-  --accent-soft: rgba(0, 0, 0, 0.06);
-  --accent-border: rgba(0, 0, 0, 0.16);
+  --bg: #e6e7ea;
+  --sidebar-bg: #dcdde1;
+  --surface: #f5f5f7;
+  --surface-2: #eaeaee;
+  --surface-hover: #dfdfe5;
+  --border: #d0d2d8;
+  --border-strong: #b6b9c2;
+  --text: #1c1d21;
+  --text-muted: #555861;
+  --text-dim: #777a85;
+  --accent: #1c1d21;
+  --accent-soft: rgba(0, 0, 0, 0.07);
+  --accent-border: rgba(0, 0, 0, 0.18);
   --green: #267a48;
-  --green-soft: rgba(38, 122, 72, 0.1);
+  --green-soft: rgba(38, 122, 72, 0.12);
   --amber: #9b6b08;
-  --amber-soft: rgba(155, 107, 8, 0.11);
+  --amber-soft: rgba(155, 107, 8, 0.13);
   --red: #b8383b;
-  --red-soft: rgba(184, 56, 59, 0.1);
-  --bar-1: #262626;
-  --bar-2: #5c5c5c;
-  --bar-3: #8c8c8c;
+  --red-soft: rgba(184, 56, 59, 0.12);
+  --bar-1: #2b2d33;
+  --bar-2: #626570;
+  --bar-3: #969aa6;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 
 * { box-sizing: border-box; }
@@ -205,6 +207,7 @@ code, pre, .mono { font-family: var(--mono); }
 }
 .stat-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--card-shadow);
   padding: 14px 16px; text-align: left; cursor: pointer; width: 100%;
   display: flex; flex-direction: column; gap: 4px;
   transition: border-color 0.12s;
@@ -217,6 +220,7 @@ code, pre, .mono { font-family: var(--mono); }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 .card {
   background: var(--surface); border: 1px solid var(--border);
+  box-shadow: var(--card-shadow);
   border-radius: var(--radius); padding: 16px; margin-bottom: 14px; min-width: 0;
 }
 .grid-2 .card { margin-bottom: 0; }
@@ -348,7 +352,7 @@ tr.clickable:hover td { background: var(--surface-2); }
 .md-body li { margin: 3px 0; }
 .md-body code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 .md-body pre {
-  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
   padding: 12px; overflow-x: auto; font-size: 12px; line-height: 1.5;
 }
 .md-body pre code { background: transparent; padding: 0; }
@@ -356,7 +360,7 @@ tr.clickable:hover td { background: var(--surface-2); }
   margin: 10px 0; padding: 4px 12px; border-left: 2px solid var(--border-strong); color: var(--text-muted);
 }
 .md-raw {
-  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
   padding: 14px; overflow-x: auto; font-size: 12px; line-height: 1.55; white-space: pre-wrap; margin: 0;
 }
 
