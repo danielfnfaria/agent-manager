@@ -1,0 +1,459 @@
+//! CLI execution handlers for `agent-manager mcp` and `agent-manager memory ...`.
+
+use memory::{
+    CreateHandoffInput, Kind, McpServerConfig, MemoryStore, Scope, SearchScope, WritePageInput,
+    render_markdown, resolve_project_id,
+};
+use monitor::tui::config::config_from_environment;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+/// Options parsed for `agent-manager mcp` and `agent-manager memory mcp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpOptions {
+    pub project_dir: PathBuf,
+    pub vault_dir: Option<PathBuf>,
+    pub require_env: Option<String>,
+}
+
+/// Subcommands under `agent-manager memory handoff`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandoffCommand {
+    Create {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        title: String,
+        summary: String,
+        next_steps: Vec<String>,
+        files: Vec<String>,
+        from_agent: Option<String>,
+    },
+    Accept {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        id: Option<String>,
+    },
+    Cancel {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        id: Option<String>,
+    },
+    List {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        all: bool,
+    },
+}
+
+/// Subcommands under `agent-manager memory`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryCommand {
+    Mcp(McpOptions),
+    Brief {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        max_chars: usize,
+    },
+    Search {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        scope: SearchScope,
+        limit: usize,
+        query: String,
+    },
+    Read {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        page_ref: String,
+    },
+    Write {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        scope: Scope,
+        kind: Kind,
+        slug: String,
+        title: String,
+        summary: String,
+        body: Option<String>,
+        body_stdin: bool,
+        tags: Vec<String>,
+        links: Vec<String>,
+        expires_at: Option<String>,
+    },
+    Delete {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        page_ref: String,
+    },
+    List {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        scope: SearchScope,
+    },
+    Reindex {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        all: bool,
+    },
+    Path {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+    },
+    Handoff(HandoffCommand),
+}
+
+/// Resolves the memory vault directory using precedence:
+/// 1. Explicit `--vault DIR`
+/// 2. `[memory].vault_dir` in `config.toml`
+/// 3. `$XDG_DATA_HOME/agent-manager/memory` or `$HOME/.local/share/agent-manager/memory`
+pub fn resolve_vault_dir(explicit_vault: Option<&Path>) -> Result<PathBuf, String> {
+    let xdg_config = std::env::var("XDG_CONFIG_HOME").ok();
+    let xdg_data = std::env::var("XDG_DATA_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    resolve_vault_dir_with_env(
+        explicit_vault,
+        xdg_config.as_deref(),
+        xdg_data.as_deref(),
+        home.as_deref(),
+    )
+}
+
+fn resolve_vault_dir_with_env(
+    explicit_vault: Option<&Path>,
+    xdg_config: Option<&str>,
+    xdg_data: Option<&str>,
+    home: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = explicit_vault {
+        return Ok(dir.to_path_buf());
+    }
+    let home_path = home
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let cfg = config_from_environment(xdg_config, home_path.as_deref());
+    if let Some(dir) = cfg.memory.vault_dir {
+        return Ok(dir);
+    }
+    let has_xdg_data = xdg_data.map(str::trim).is_some_and(|s| !s.is_empty());
+    if !has_xdg_data && home_path.is_none() {
+        return Err(
+            "cannot resolve memory vault directory: set HOME, XDG_DATA_HOME, [memory].vault_dir, or pass --vault"
+                .to_owned(),
+        );
+    }
+    Ok(memory::vault_dir_from_env(xdg_data, home))
+}
+
+/// Runs the newline-delimited JSON-RPC 2.0 MCP stdio server.
+pub fn run_mcp(opts: &McpOptions) -> Result<u8, String> {
+    let vault_dir = resolve_vault_dir(opts.vault_dir.as_deref())?;
+    let cfg = McpServerConfig {
+        project_dir: opts.project_dir.clone(),
+        vault_dir,
+        require_env: opts.require_env.clone(),
+    };
+    memory::run_stdio(cfg, io::stdin().lock(), io::stdout().lock())
+        .map_err(|e| format!("mcp server I/O error: {e}"))?;
+    Ok(0)
+}
+
+/// Executes an `agent-manager memory <subcommand>` invocation.
+pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
+    match cmd {
+        MemoryCommand::Mcp(opts) => run_mcp(opts),
+        MemoryCommand::Brief {
+            project_dir,
+            vault_dir,
+            max_chars,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let briefing = store.brief(&project_id, *max_chars)?;
+            print!("{}", briefing.rendered);
+            if !briefing.rendered.ends_with('\n') {
+                println!();
+            }
+            Ok(0)
+        }
+        MemoryCommand::Search {
+            project_dir,
+            vault_dir,
+            scope,
+            limit,
+            query,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let hits = store.search(&project_id, query, *scope, *limit)?;
+            if hits.is_empty() {
+                println!("No memory matches found.");
+                return Ok(0);
+            }
+            for hit in hits {
+                println!(
+                    "[{}] {}  (score: {:.4})",
+                    hit.scope.as_str(),
+                    hit.page_ref,
+                    hit.score
+                );
+                println!("  Title: {}", hit.title);
+                if !hit.tags.is_empty() {
+                    println!("  Tags: {}", hit.tags.join(", "));
+                }
+                if !hit.snippet.trim().is_empty() {
+                    println!("  Snippet: {}", hit.snippet.trim());
+                }
+            }
+            Ok(0)
+        }
+        MemoryCommand::Read {
+            project_dir,
+            vault_dir,
+            page_ref,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let page = store.read_page(&project_id, page_ref)?;
+            let rendered = render_markdown(&page);
+            print!("{rendered}");
+            if !rendered.ends_with('\n') {
+                println!();
+            }
+            Ok(0)
+        }
+        MemoryCommand::Write {
+            project_dir,
+            vault_dir,
+            scope,
+            kind,
+            slug,
+            title,
+            summary,
+            body,
+            body_stdin,
+            tags,
+            links,
+            expires_at,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let body_text = if *body_stdin {
+                let mut buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| format!("failed to read body from stdin: {e}"))?;
+                buf
+            } else {
+                body.clone().unwrap_or_default()
+            };
+            let page = store.write_page(
+                &project_id,
+                WritePageInput {
+                    scope: *scope,
+                    kind: *kind,
+                    slug: slug.clone(),
+                    title: title.clone(),
+                    summary: summary.clone(),
+                    body: body_text,
+                    tags: tags.clone(),
+                    links: links.clone(),
+                    expires_at: expires_at.clone(),
+                },
+            )?;
+            println!("{}", page.meta.page_ref);
+            Ok(0)
+        }
+        MemoryCommand::Delete {
+            project_dir,
+            vault_dir,
+            page_ref,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let deleted = store.delete_page(&project_id, page_ref)?;
+            if !deleted {
+                return Err(format!("memory page not found: {page_ref}"));
+            }
+            println!("deleted {page_ref}");
+            Ok(0)
+        }
+        MemoryCommand::List {
+            project_dir,
+            vault_dir,
+            scope,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let pages = store.list_pages(&project_id, *scope)?;
+            if pages.is_empty() {
+                println!("No memory pages found.");
+                return Ok(0);
+            }
+            for page in pages {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    page.meta.page_ref,
+                    page.meta.kind.as_str(),
+                    page.meta.updated_at,
+                    page.meta.title
+                );
+            }
+            Ok(0)
+        }
+        MemoryCommand::Reindex {
+            project_dir,
+            vault_dir,
+            all,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let stats = if *all {
+                store.reindex(None)?
+            } else {
+                let project_id = resolve_project_id(project_dir);
+                store.reindex(Some(&project_id))?
+            };
+            println!(
+                "reindexed: indexed={} removed={} unchanged={}",
+                stats.indexed, stats.removed, stats.unchanged
+            );
+            Ok(0)
+        }
+        MemoryCommand::Path {
+            project_dir,
+            vault_dir,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let project_id = resolve_project_id(project_dir);
+            println!("vault: {}", vault.display());
+            println!("project_id: {project_id}");
+            println!(
+                "project_dir: {}",
+                vault.join("projects").join(&project_id).display()
+            );
+            println!("global_dir: {}", vault.join("_global").display());
+            Ok(0)
+        }
+        MemoryCommand::Handoff(hcmd) => run_handoff(hcmd),
+    }
+}
+
+fn run_handoff(cmd: &HandoffCommand) -> Result<u8, String> {
+    match cmd {
+        HandoffCommand::Create {
+            project_dir,
+            vault_dir,
+            title,
+            summary,
+            next_steps,
+            files,
+            from_agent,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let handoff = store.create_handoff(
+                &project_id,
+                CreateHandoffInput {
+                    title: title.clone(),
+                    summary: summary.clone(),
+                    next_steps: next_steps.clone(),
+                    files: files.clone(),
+                    from_agent: from_agent.clone(),
+                },
+            )?;
+            println!(
+                "created handoff {} ({}): {}",
+                handoff.id,
+                handoff.status.as_str(),
+                handoff.title
+            );
+            Ok(0)
+        }
+        HandoffCommand::Accept {
+            project_dir,
+            vault_dir,
+            id,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let handoff = store.accept_handoff(&project_id, id.as_deref())?;
+            println!("accepted handoff {}: {}", handoff.id, handoff.title);
+            Ok(0)
+        }
+        HandoffCommand::Cancel {
+            project_dir,
+            vault_dir,
+            id,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let handoff = store.cancel_handoff(&project_id, id.as_deref())?;
+            println!("cancelled handoff {}: {}", handoff.id, handoff.title);
+            Ok(0)
+        }
+        HandoffCommand::List {
+            project_dir,
+            vault_dir,
+            all,
+        } => {
+            let vault = resolve_vault_dir(vault_dir.as_deref())?;
+            let store = MemoryStore::open(&vault)?;
+            let project_id = resolve_project_id(project_dir);
+            let handoffs = store.list_handoffs(&project_id, *all)?;
+            if handoffs.is_empty() {
+                println!("No handoffs found.");
+                return Ok(0);
+            }
+            for h in handoffs {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    h.id,
+                    h.status.as_str(),
+                    h.updated_at,
+                    h.title
+                );
+            }
+            Ok(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_resolution_precedence_and_error_without_env() {
+        let explicit = PathBuf::from("/custom/vault");
+        assert_eq!(
+            resolve_vault_dir_with_env(Some(&explicit), None, None, None).unwrap(),
+            explicit
+        );
+
+        assert_eq!(
+            resolve_vault_dir_with_env(None, None, Some("/xdg/data"), Some("/home/u")).unwrap(),
+            PathBuf::from("/xdg/data/agent-manager/memory")
+        );
+
+        assert_eq!(
+            resolve_vault_dir_with_env(None, None, None, Some("/home/u")).unwrap(),
+            PathBuf::from("/home/u/.local/share/agent-manager/memory")
+        );
+
+        let err = resolve_vault_dir_with_env(None, None, None, None).unwrap_err();
+        assert!(
+            err.contains("cannot resolve memory vault directory"),
+            "{err}"
+        );
+    }
+}

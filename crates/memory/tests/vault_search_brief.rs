@@ -1,0 +1,468 @@
+//! Integration tests for `Vault`, `IndexDb` hybrid search, incremental sync,
+//! `build_brief`, and handoff lifecycle.
+
+use memory::{
+    CreateHandoffInput, HandoffStatus, Kind, MAX_BRIEF_MAX_CHARS, MIN_BRIEF_MAX_CHARS, MemoryStore,
+    Scope, SearchScope, WritePageInput,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(100);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-memory-it-{prefix}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry() {
+    let tmp = TempDir::new("search");
+    let store = MemoryStore::open(tmp.path()).expect("open store");
+
+    let proj_a = "acme--alpha";
+    let proj_b = "acme--beta";
+
+    // Project A decision with tags + outgoing wiki link to a neighbor note that
+    // intentionally does NOT contain the query keyword "jsonrpc".
+    store
+        .write_page(
+            proj_a,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Decision,
+                slug: "mcp-stdio".to_owned(),
+                title: "MCP Stdio Transport".to_owned(),
+                summary: "Use newline-delimited jsonrpc over stdio.".to_owned(),
+                body: "See companion note [[notes/framing-guide]] for buffering details."
+                    .to_owned(),
+                tags: vec!["protocol".to_owned(), "stdio-transport".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    store
+        .write_page(
+            proj_a,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Note,
+                slug: "framing-guide".to_owned(),
+                title: "Line Buffering Guide".to_owned(),
+                summary: "Flush stdout after every response line.".to_owned(),
+                body: "Always call flush immediately to avoid deadlocks.".to_owned(),
+                tags: vec!["io".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    // Incoming backlink page linking TO `decisions/mcp-stdio.md`.
+    store
+        .write_page(
+            proj_a,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Gotcha,
+                slug: "stdout-logging".to_owned(),
+                title: "Never Log to Stdout".to_owned(),
+                summary: "Diagnostics must go to stderr only.".to_owned(),
+                body: "Breaks [transport](decisions/mcp-stdio.md) if logs pollute stdout."
+                    .to_owned(),
+                tags: vec!["logging".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    // Global pattern with identical keyword to verify 1.5x project boost over global.
+    store
+        .write_page(
+            proj_a,
+            WritePageInput {
+                scope: Scope::Global,
+                kind: Kind::Pattern,
+                slug: "sqlite-wal".to_owned(),
+                title: "SQLite WAL Mode".to_owned(),
+                summary: "Enable WAL and busy_timeout for concurrent local readers.".to_owned(),
+                body: "Standard pattern for sqlite concurrency across processes.".to_owned(),
+                tags: vec!["sqlite".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    store
+        .write_page(
+            proj_a,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Note,
+                slug: "sqlite-wal".to_owned(),
+                title: "SQLite WAL Mode".to_owned(),
+                summary: "Enable WAL and busy_timeout for concurrent local readers.".to_owned(),
+                body: "Standard pattern for sqlite concurrency across processes.".to_owned(),
+                tags: vec!["sqlite".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    // Expired page in Project A: must NEVER appear in search results.
+    store
+        .write_page(
+            proj_a,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Note,
+                slug: "stale-jsonrpc".to_owned(),
+                title: "Old Jsonrpc Draft".to_owned(),
+                summary: "Obsolete jsonrpc experiment.".to_owned(),
+                body: "jsonrpc jsonrpc jsonrpc expired content.".to_owned(),
+                tags: vec!["jsonrpc".to_owned()],
+                links: vec![],
+                expires_at: Some("2000-01-01".to_owned()),
+            },
+        )
+        .unwrap();
+
+    // Secret page in Project B: must NEVER leak into Project A searches.
+    store
+        .write_page(
+            proj_b,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Decision,
+                slug: "beta-secret".to_owned(),
+                title: "Beta Secret Jsonrpc".to_owned(),
+                summary: "Confidential beta jsonrpc architecture.".to_owned(),
+                body: "jsonrpc unique_beta_token only for project beta.".to_owned(),
+                tags: vec!["jsonrpc".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    // 1. Slash-path FTS5 search (`decisions/mcp`).
+    let path_hits = store
+        .search(proj_a, "decisions/mcp", SearchScope::All, 10)
+        .unwrap();
+    assert!(!path_hits.is_empty());
+    assert_eq!(path_hits[0].page_ref, "project:decisions/mcp-stdio.md");
+
+    // 2. Special punctuation and FTS5 operator words never crash.
+    let weird_hits = store
+        .search(
+            proj_a,
+            "NOT \"jsonrpc\" (stdio-transport): /decisions/mcp* ---",
+            SearchScope::All,
+            10,
+        )
+        .unwrap();
+    assert!(!weird_hits.is_empty());
+    assert_eq!(weird_hits[0].page_ref, "project:decisions/mcp-stdio.md");
+
+    // 3. 1-hop link-neighbor expansion (both outgoing `framing-guide` and incoming `stdout-logging`)
+    //    plus zero expired hits and zero cross-project leakage!
+    let jsonrpc_hits = store
+        .search(proj_a, "jsonrpc", SearchScope::All, 10)
+        .unwrap();
+    let refs: Vec<&str> = jsonrpc_hits.iter().map(|h| h.page_ref.as_str()).collect();
+    assert_eq!(refs[0], "project:decisions/mcp-stdio.md");
+    assert!(
+        refs.contains(&"project:notes/framing-guide.md"),
+        "expected outgoing 1-hop neighbor in {refs:?}"
+    );
+    assert!(
+        refs.contains(&"project:gotchas/stdout-logging.md"),
+        "expected incoming 1-hop backlink in {refs:?}"
+    );
+    assert!(
+        !refs.contains(&"project:notes/stale-jsonrpc.md"),
+        "expired page must be filtered out: {refs:?}"
+    );
+    assert!(
+        !refs.contains(&"project:decisions/beta-secret.md"),
+        "project B page must never leak into project A: {refs:?}"
+    );
+
+    // Explicitly search for Project B's unique token from Project A -> empty.
+    let leak_check = store
+        .search(proj_a, "unique_beta_token", SearchScope::All, 10)
+        .unwrap();
+    assert!(leak_check.is_empty(), "cross-project leak: {leak_check:?}");
+
+    // 4. Tag-only lexical match.
+    let tag_hits = store
+        .search(proj_a, "stdio-transport", SearchScope::Project, 10)
+        .unwrap();
+    assert_eq!(tag_hits[0].page_ref, "project:decisions/mcp-stdio.md");
+
+    // 5. Project 1.5x boost over identical global page.
+    let wal_hits = store
+        .search(proj_a, "sqlite wal concurrency", SearchScope::All, 10)
+        .unwrap();
+    assert!(wal_hits.len() >= 2);
+    assert_eq!(wal_hits[0].page_ref, "project:notes/sqlite-wal.md");
+    assert_eq!(wal_hits[1].page_ref, "global:patterns/sqlite-wal.md");
+    assert!(wal_hits[0].score > wal_hits[1].score);
+
+    // 6. Global-only scope filter excludes project pages.
+    let global_only = store
+        .search(proj_a, "sqlite", SearchScope::Global, 10)
+        .unwrap();
+    assert_eq!(global_only.len(), 1);
+    assert_eq!(global_only[0].page_ref, "global:patterns/sqlite-wal.md");
+}
+
+#[test]
+fn incremental_sync_on_manual_edit_and_delete_plus_full_reindex() {
+    let tmp = TempDir::new("sync");
+    let store = MemoryStore::open(tmp.path()).expect("open store");
+    let proj = "acme--sync";
+
+    store
+        .write_page(
+            proj,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Note,
+                slug: "alpha".to_owned(),
+                title: "Alpha Note".to_owned(),
+                summary: "Original summary".to_owned(),
+                body: "obsoletetokenxyz".to_owned(),
+                tags: vec!["v1".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    // No changes -> incremental sync reports 0 indexed, 1 unchanged.
+    let stats0 = store.sync(proj).unwrap();
+    assert_eq!(stats0.indexed, 0);
+    assert_eq!(stats0.removed, 0);
+    assert_eq!(stats0.unchanged, 1);
+
+    // Manual edit on disk (different size ensures fingerprint changes even on coarse FS mtime).
+    let file_path = tmp
+        .path()
+        .join("projects")
+        .join(proj)
+        .join("notes/alpha.md");
+    fs::write(
+        &file_path,
+        "# Manually Edited Alpha\n\nUpdated body with manualedittoken999 and extra text.\n",
+    )
+    .unwrap();
+
+    // Searching triggers incremental sync automatically.
+    let hits = store
+        .search(proj, "manualedittoken999", SearchScope::All, 5)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Manually Edited Alpha");
+
+    let old_hits = store
+        .search(proj, "obsoletetokenxyz", SearchScope::All, 5)
+        .unwrap();
+    assert!(old_hits.is_empty());
+
+    // Manual file deletion on disk is picked up on next sync/search.
+    fs::remove_file(&file_path).unwrap();
+    let stats_del = store.sync(proj).unwrap();
+    assert_eq!(stats_del.removed, 1);
+    let after_del = store
+        .search(proj, "manualedittoken999", SearchScope::All, 5)
+        .unwrap();
+    assert!(after_del.is_empty());
+
+    // Full reindex rebuilds cleanly across all projects.
+    store
+        .write_page(
+            proj,
+            WritePageInput {
+                scope: Scope::Global,
+                kind: Kind::Tool,
+                slug: "cargo-clippy".to_owned(),
+                title: "Cargo Clippy".to_owned(),
+                summary: "Run clippy with -D warnings.".to_owned(),
+                body: "Always deny warnings in CI.".to_owned(),
+                tags: vec!["rust".to_owned()],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    let reindex_stats = store.reindex(None).unwrap();
+    assert_eq!(reindex_stats.indexed, 1);
+    let hits2 = store
+        .search(proj, "clippy", SearchScope::Global, 5)
+        .unwrap();
+    assert_eq!(hits2.len(), 1);
+    assert_eq!(hits2[0].page_ref, "global:tools/cargo-clippy.md");
+}
+
+#[test]
+fn briefing_budget_clamping_precedence_and_handoff_lifecycle() {
+    let tmp = TempDir::new("brief");
+    let store = MemoryStore::open(tmp.path()).expect("open store");
+    let proj = "acme--brief";
+
+    // Write global rule, project rule, and several project pages.
+    store
+        .write_page(
+            proj,
+            WritePageInput {
+                scope: Scope::Global,
+                kind: Kind::Rule,
+                slug: "english-only".to_owned(),
+                title: "English Code".to_owned(),
+                summary: "Write all code and comments in English.".to_owned(),
+                body: "All code, docs, and commit messages must be in English.".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    store
+        .write_page(
+            proj,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Rule,
+                slug: "pure-domain".to_owned(),
+                title: "Pure Domain".to_owned(),
+                summary: "No I/O or clocks inside domain modules.".to_owned(),
+                body: "Keep model.rs strictly pure with zero filesystem or clock calls.".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    for i in 0..8 {
+        store
+            .write_page(
+                proj,
+                WritePageInput {
+                    scope: Scope::Project,
+                    kind: Kind::Decision,
+                    slug: format!("decision-{i}"),
+                    title: format!("Architecture Decision {i}"),
+                    summary: format!("Concise summary for architectural decision number {i}."),
+                    body: format!("Extended rationale for decision {i}. ").repeat(12),
+                    tags: vec!["arch".to_owned()],
+                    links: vec![],
+                    expires_at: None,
+                },
+            )
+            .unwrap();
+    }
+
+    // Create two pending handoffs.
+    let h1 = store
+        .create_handoff(
+            proj,
+            CreateHandoffInput {
+                title: "First Handoff".to_owned(),
+                summary: "Initial scaffolding done.".to_owned(),
+                next_steps: vec!["Add tests".to_owned()],
+                files: vec!["src/lib.rs".to_owned()],
+                from_agent: Some("claude".to_owned()),
+            },
+        )
+        .unwrap();
+    let h2 = store
+        .create_handoff(
+            proj,
+            CreateHandoffInput {
+                title: "Latest Handoff".to_owned(),
+                summary: "Ready for CLI wiring.".to_owned(),
+                next_steps: vec!["Wire CLI flags".to_owned(), "Update README".to_owned()],
+                files: vec!["crates/cli/src/main.rs".to_owned()],
+                from_agent: Some("agy".to_owned()),
+            },
+        )
+        .unwrap();
+
+    // 1. Clamping below minimum (100 -> 1_500) and above maximum (999_999 -> 20_000).
+    let tiny = store.brief(proj, 100).unwrap();
+    assert_eq!(tiny.stats.max_chars, MIN_BRIEF_MAX_CHARS);
+    assert!(tiny.rendered.chars().count() <= MIN_BRIEF_MAX_CHARS);
+
+    let huge = store.brief(proj, 999_999).unwrap();
+    assert_eq!(huge.stats.max_chars, MAX_BRIEF_MAX_CHARS);
+    assert!(huge.rendered.chars().count() <= MAX_BRIEF_MAX_CHARS);
+    assert_eq!(huge.stats.pending_handoffs, 2);
+    assert_eq!(huge.stats.global_rules, 1);
+    assert_eq!(huge.stats.project_pages, 9);
+
+    // 2. Verify strict precedence order in rendered briefing.
+    let pos_handoff = huge.rendered.find("## Pending Handoffs").unwrap();
+    let pos_proj_rules = huge.rendered.find("## Project Rules").unwrap();
+    let pos_glob_rules = huge.rendered.find("## Global Rules").unwrap();
+    let pos_index = huge.rendered.find("## Project Index").unwrap();
+    assert!(pos_handoff < pos_proj_rules);
+    assert!(pos_proj_rules < pos_glob_rules);
+    assert!(pos_glob_rules < pos_index);
+    assert!(huge.rendered.contains("Latest Handoff"));
+    assert!(
+        huge.rendered
+            .contains("project rules override global rules")
+    );
+
+    // 3. Accept latest pending handoff (h2) with `id = None`.
+    let accepted = store.accept_handoff(proj, None).unwrap();
+    assert_eq!(accepted.id, h2.id);
+    assert_eq!(accepted.status, HandoffStatus::Accepted);
+
+    let pending_after_accept = store.list_handoffs(proj, false).unwrap();
+    assert_eq!(pending_after_accept.len(), 1);
+    assert_eq!(pending_after_accept[0].id, h1.id);
+
+    // 4. Cancel remaining handoff (h1) explicitly by ID.
+    let cancelled = store.cancel_handoff(proj, Some(&h1.id)).unwrap();
+    assert_eq!(cancelled.id, h1.id);
+    assert_eq!(cancelled.status, HandoffStatus::Cancelled);
+
+    assert!(store.list_handoffs(proj, false).unwrap().is_empty());
+    assert_eq!(store.list_handoffs(proj, true).unwrap().len(), 2);
+
+    // Briefing no longer shows pending handoffs section.
+    let brief_clean = store.brief(proj, 6_000).unwrap();
+    assert_eq!(brief_clean.stats.pending_handoffs, 0);
+    assert!(!brief_clean.rendered.contains("## Pending Handoffs"));
+}

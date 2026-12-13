@@ -109,6 +109,15 @@ impl ViewConfig {
     }
 }
 
+/// Memory integration settings (`[memory]` in `config.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryConfig {
+    /// Enable `--memory` by default in `agent-manager launch`. Defaults to `false`.
+    pub enabled_by_default: bool,
+    /// Optional override path for the memory vault directory.
+    pub vault_dir: Option<PathBuf>,
+}
+
 /// Everything the configuration file decides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -117,6 +126,8 @@ pub struct Config {
     pub frame_rate: u32,
     /// Initial view settings (`[view]`).
     pub view: ViewConfig,
+    /// Memory integration settings (`[memory]`).
+    pub memory: MemoryConfig,
     pub warnings: Vec<Warning>,
 }
 
@@ -134,16 +145,20 @@ impl Default for Config {
             theme: Theme::default(),
             frame_rate: DEFAULT_FRAME_RATE,
             view: ViewConfig::default(),
+            memory: MemoryConfig::default(),
             warnings: Vec::new(),
         }
     }
 }
 
 /// Top-level keys.
-const ROOT_KEYS: [&str; 4] = ["theme", "themes", "frame_rate", "view"];
+const ROOT_KEYS: [&str; 5] = ["theme", "themes", "frame_rate", "view", "memory"];
 
 /// Keys accepted inside `[view]`.
 const VIEW_KEYS: [&str; 4] = ["boxes_only", "align", "border_info", "bars"];
+
+/// Keys accepted inside `[memory]`.
+const MEMORY_KEYS: [&str; 2] = ["enabled_by_default", "vault_dir"];
 
 /// Each theme color key, in English, and where it lands in the [`Theme`].
 type Field = fn(&mut Theme) -> &mut Color;
@@ -201,7 +216,7 @@ fn read_rate(value: Option<&toml::Value>, warnings: &mut Vec<Warning>) -> u32 {
     })
 }
 
-/// Resolves theme and frame rate from the file **text**.
+/// Resolves theme, frame rate, view, and memory settings from the file **text**.
 pub fn resolve(content: &str) -> Config {
     let mut warnings = Vec::new();
     let root = match content.parse::<toml::Table>() {
@@ -227,11 +242,13 @@ pub fn resolve(content: &str) -> Config {
     }
     let frame_rate = read_rate(root.get("frame_rate"), &mut warnings);
     let view = read_view(root.get("view"), &mut warnings);
+    let memory = read_memory(root.get("memory"), &mut warnings);
     let theme = theme_from_table(&root, &mut warnings);
     Config {
         theme,
         frame_rate,
         view,
+        memory,
         warnings,
     }
 }
@@ -282,6 +299,47 @@ fn read_view(value: Option<&toml::Value>, warnings: &mut Vec<Warning>) -> ViewCo
                 Some(align) => cfg.align = align,
                 None => warnings.push(Warning::new(format!(
                     "field view.align: value {} ignored (expected left, center, or right); using left",
+                    one_line(&val.to_string(), 40)
+                ))),
+            },
+            _ => {}
+        }
+    }
+    cfg
+}
+
+/// Reads `[memory]`: `enabled_by_default` (bool, default `false`) and `vault_dir`
+/// (non-empty string, default `None`).
+/// Invalid types, empty paths, or unknown keys produce a one-line warning and keep defaults.
+fn read_memory(value: Option<&toml::Value>, warnings: &mut Vec<Warning>) -> MemoryConfig {
+    let mut cfg = MemoryConfig::default();
+    let Some(value) = value else {
+        return cfg;
+    };
+    let toml::Value::Table(fields) = value else {
+        warnings.push(Warning::new("field memory: expected a table"));
+        return cfg;
+    };
+    for (key, val) in fields {
+        if !MEMORY_KEYS.contains(&key.as_str()) {
+            warnings.push(Warning::new(format!(
+                "unknown field: memory.{}",
+                one_line(key, 40)
+            )));
+            continue;
+        }
+        match key.as_str() {
+            "enabled_by_default" => match val.as_bool() {
+                Some(b) => cfg.enabled_by_default = b,
+                None => warnings.push(Warning::new(format!(
+                    "field memory.enabled_by_default: value {} ignored (expected boolean); using false",
+                    one_line(&val.to_string(), 40)
+                ))),
+            },
+            "vault_dir" => match val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(path) => cfg.vault_dir = Some(PathBuf::from(path)),
+                None => warnings.push(Warning::new(format!(
+                    "field memory.vault_dir: value {} ignored (expected non-empty string); using default",
                     one_line(&val.to_string(), 40)
                 ))),
             },

@@ -6,7 +6,9 @@ mod common;
 
 use common::synthetic::{self, Spec, Status};
 use common::*;
-use monitor::tui::config::{Warning, file_path, load, load_from_environment, resolve_theme};
+use monitor::tui::config::{
+    MemoryConfig, Warning, file_path, load, load_from_environment, resolve, resolve_theme,
+};
 use monitor::tui::draw::draw;
 use monitor::tui::frame::{Frame, Region};
 use monitor::tui::layout::{indicator, layout};
@@ -18,7 +20,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn messages(warnings: &[Warning]) -> Vec<String> {
     warnings.iter().map(ToString::to_string).collect()
@@ -720,4 +722,126 @@ fn bar_background_default_is_ansi_black_and_the_theme_can_declare_hexadecimal() 
     let buf = drawn(&q);
     let width = buf.area.width as usize;
     assert_eq!(buf.content()[width + 3].bg, Color::Rgb(0x23, 0x23, 0x30));
+}
+
+// ------------------------------------------------------------ [memory] config.toml
+
+#[test]
+fn config_memory_defaults_when_absent_or_empty() {
+    for text in ["", "frame_rate = 4\n", "[memory]\n"] {
+        let cfg = resolve(text);
+        assert!(cfg.warnings.is_empty(), "{text:?}: {:?}", cfg.warnings);
+        assert_eq!(
+            cfg.memory,
+            MemoryConfig {
+                enabled_by_default: false,
+                vault_dir: None,
+            },
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn config_memory_valid_values_apply_without_warning() {
+    let full = resolve(
+        r#"
+[memory]
+enabled_by_default = true
+vault_dir = "/custom/memory/vault"
+"#,
+    );
+    assert!(full.warnings.is_empty(), "{:?}", full.warnings);
+    assert_eq!(
+        full.memory,
+        MemoryConfig {
+            enabled_by_default: true,
+            vault_dir: Some(PathBuf::from("/custom/memory/vault")),
+        }
+    );
+
+    let only_enabled = resolve("[memory]\nenabled_by_default = true\n");
+    assert!(
+        only_enabled.warnings.is_empty(),
+        "{:?}",
+        only_enabled.warnings
+    );
+    assert!(only_enabled.memory.enabled_by_default);
+    assert_eq!(only_enabled.memory.vault_dir, None);
+
+    let only_vault = resolve("[memory]\nvault_dir = \"/tmp/vault\"\n");
+    assert!(only_vault.warnings.is_empty(), "{:?}", only_vault.warnings);
+    assert!(!only_vault.memory.enabled_by_default);
+    assert_eq!(
+        only_vault.memory.vault_dir,
+        Some(PathBuf::from("/tmp/vault"))
+    );
+}
+
+#[test]
+fn config_memory_invalid_types_and_empty_vault_dir_warn_and_keep_defaults() {
+    let non_table = resolve("memory = true\n");
+    assert_eq!(non_table.memory, MemoryConfig::default());
+    let m = messages(&non_table.warnings);
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(m[0].contains("field memory"), "{m:?}");
+    assert!(!m[0].contains('\n'));
+
+    let bad_types = resolve(
+        r#"
+[memory]
+enabled_by_default = "yes"
+vault_dir = 42
+"#,
+    );
+    assert_eq!(bad_types.memory, MemoryConfig::default());
+    let m = messages(&bad_types.warnings);
+    assert_eq!(m.len(), 2, "{m:?}");
+    for line in &m {
+        assert!(!line.contains('\n'), "one-line warning: {line}");
+    }
+    let joined = m.join("\n");
+    assert!(
+        joined.contains("field memory.enabled_by_default"),
+        "{joined}"
+    );
+    assert!(joined.contains("field memory.vault_dir"), "{joined}");
+
+    for empty_val in ["\"\"", "\"   \""] {
+        let cfg = resolve(&format!(
+            "[memory]\nenabled_by_default = true\nvault_dir = {empty_val}\n"
+        ));
+        assert!(cfg.memory.enabled_by_default, "valid sibling still applies");
+        assert_eq!(cfg.memory.vault_dir, None, "empty vault_dir keeps default");
+        let m = messages(&cfg.warnings);
+        assert_eq!(m.len(), 1, "{empty_val}: {m:?}");
+        assert!(m[0].contains("field memory.vault_dir"), "{m:?}");
+        assert!(!m[0].contains('\n'));
+    }
+}
+
+#[test]
+fn config_memory_unknown_keys_warn_and_preserve_valid_fields() {
+    let cfg = resolve(
+        r#"
+[memory]
+enabled_by_default = true
+vault_dir = "/var/vault"
+extra_setting = "ignored"
+"#,
+    );
+    assert_eq!(
+        cfg.memory,
+        MemoryConfig {
+            enabled_by_default: true,
+            vault_dir: Some(PathBuf::from("/var/vault")),
+        }
+    );
+    let m = messages(&cfg.warnings);
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(
+        m[0].contains("unknown field: memory.extra_setting"),
+        "{m:?}"
+    );
+    assert!(!m[0].contains('\n'));
 }

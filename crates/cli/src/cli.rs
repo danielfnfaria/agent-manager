@@ -2,6 +2,8 @@
 //! function: does not read the environment nor touch disk, so the unit tests
 //! cover everything without spawning a process.
 
+use crate::memory_cli::{HandoffCommand, McpOptions, MemoryCommand};
+use memory::{DEFAULT_BRIEF_MAX_CHARS, Kind, Scope, SearchScope};
 use monitor::discovery::{Request, SourceChoice};
 use monitor::headless;
 use monitor::tui::config::{DEFAULT_FRAME_RATE, MAX_FRAME_RATE, MIN_FRAME_RATE};
@@ -11,9 +13,14 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
 
-pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+
+pub const MCP_USAGE: &str =
+    "usage: agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR]";
+
+pub const MEMORY_USAGE: &str = "usage: agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|handoff> [OPTIONS]";
 
 pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-manager tmux-toggle [PANE_ID]";
 
@@ -29,6 +36,8 @@ pub const DEFAULT_POPUP_WIDTH: &str = "85%";
 pub const DEFAULT_POPUP_HEIGHT: &str = "55%";
 /// Default maximum sub-agent dots rendered by `agent-manager tmux-status`.
 pub const DEFAULT_STATUS_MAX_DOTS: usize = 8;
+/// Default maximum hits returned by `agent-manager memory search`.
+pub const DEFAULT_MEMORY_SEARCH_LIMIT: usize = 10;
 
 /// Agent supported by `agent-manager launch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +115,8 @@ pub struct LaunchOptions {
     pub session_name: Option<String>,
     pub log_lines: u16,
     pub tmux_status: bool,
+    pub memory: Option<bool>,
+    pub vault: Option<PathBuf>,
     pub dry_run: bool,
 }
 
@@ -165,6 +176,8 @@ pub struct PanelOptions {
 pub enum Command {
     Help,
     LaunchHelp,
+    McpHelp,
+    MemoryHelp,
     TmuxPopupHelp,
     TmuxStatusHelp,
     Version,
@@ -174,6 +187,10 @@ pub enum Command {
     Headless(Target, headless::Config),
     /// Launches an agent CLI inside tmux with an attached monitor footer split.
     Launch(LaunchOptions),
+    /// Runs the stdio MCP server exposing local curated memory tools.
+    Mcp(McpOptions),
+    /// Manages the curated local Markdown memory vault and inter-agent handoffs.
+    Memory(MemoryCommand),
     /// Toggles the agent-manager tmux footer split for the given (or active) pane.
     TmuxToggle(Option<String>),
     /// Opens a floating tmux popup showing only the agent flow (`--boxes-only`; press `b` for logs).
@@ -205,6 +222,10 @@ pub fn help_text() -> String {
          \x20 launch <agent>         launch claude, agy (antigravity), or opencode in tmux with a\n\
          \x20                        footer split running agent-manager attached to that session\n\
          \x20                        (run `agent-manager launch --help` for launch options)\n\
+         \x20 mcp [OPTIONS]          run the local stdio MCP memory server (JSON-RPC 2.0)\n\
+         \x20                        (run `agent-manager mcp --help` for MCP options)\n\
+         \x20 memory <subcommand>    inspect and manage the curated local Markdown memory vault\n\
+         \x20                        (run `agent-manager memory --help` for memory subcommands)\n\
          \x20 tmux-toggle [PANE_ID]  toggle the agent-manager tmux footer split for PANE_ID\n\
          \x20                        (defaults to the active tmux pane; bound to prefix + a by launch)\n\
          \x20 tmux-popup [OPTIONS]   open a floating tmux popup in boxes-only agent flow mode\n\
@@ -275,6 +296,8 @@ pub fn help_text() -> String {
          \x20                    Limits only the animation: new data appears without waiting for the frame.\n\
          \x20 [view]             initial view: boxes_only = true, align = \"left\"|\"center\"|\"right\",\n\
          \x20                    border_info = true, bars = false.\n\
+         \x20 [memory]           launch memory defaults: enabled_by_default = false,\n\
+         \x20                    vault_dir = \"/path/to/vault\".\n\
          \x20 theme = \"name\"     active theme, defined in [themes.name]\n\
          \x20 [themes.name]      colors: text, background, border, opus, sonnet, haiku, gemini_pro,\n\
          \x20                    gemini_flash, gemini, unknown, running, done, error, arrow, session,\n\
@@ -322,6 +345,9 @@ pub fn launch_help_text() -> String {
          \x20 --log-lines N        target visible log lines in the footer (default {DEFAULT_LAUNCH_LOG_LINES})\n\
          \x20 --tmux-status        enable the tmux status bar with the live agent widget (default)\n\
          \x20 --no-tmux-status     start with the tmux status bar hidden (standalone) / untouched (inside tmux)\n\
+         \x20 --memory             enable ephemeral per-execution MCP memory injection for this launch\n\
+         \x20 --no-memory          disable memory injection even if `[memory].enabled_by_default = true`\n\
+         \x20 --vault DIR          override the memory vault directory for this launch\n\
          \x20 --dry-run            print the planned tmux & agent commands without executing\n\
          \x20 -h, --help           show this help\n\
          \n\
@@ -337,6 +363,62 @@ pub fn launch_help_text() -> String {
          \x20 agent-manager launch --height 12 claude -- --resume <session-id>\n\
          \x20 agent-manager launch -w opencode\n\
          \x20 agent-manager launch --toggle-key M-m claude\n"
+    )
+}
+
+pub fn mcp_help_text() -> String {
+    format!(
+        "agent-manager mcp: run the local stdio MCP memory server (JSON-RPC 2.0 over stdin/stdout).\n\
+         \n\
+         {MCP_USAGE}\n\
+         \n\
+         Options:\n\
+         \x20 --project DIR        project directory used to resolve project scope (default: cwd)\n\
+         \x20 --vault DIR          override the memory vault directory\n\
+         \x20 --require-env VAR    expose tools only when environment variable VAR is set and non-empty\n\
+         \x20 -h, --help           show this help\n\
+         \n\
+         Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff.\n\
+         Alias: `agent-manager memory mcp [OPTIONS]`.\n"
+    )
+}
+
+pub fn memory_help_text() -> String {
+    format!(
+        "agent-manager memory: inspect and manage the curated local Markdown memory vault.\n\
+         \n\
+         {MEMORY_USAGE}\n\
+         \n\
+         Subcommands:\n\
+         \x20 mcp [--project DIR] [--vault DIR] [--require-env VAR]\n\
+         \x20     run the local stdio MCP server (alias for `agent-manager mcp`)\n\
+         \x20 brief [--project DIR] [--vault DIR] [--max-chars N]\n\
+         \x20     compile and print the deterministic session briefing (default {DEFAULT_BRIEF_MAX_CHARS} chars)\n\
+         \x20 search [--project DIR] [--vault DIR] [--scope all|project|global] [--limit N] <QUERY...>\n\
+         \x20     run hybrid FTS5 + tag/link search across memory pages (default limit {DEFAULT_MEMORY_SEARCH_LIMIT})\n\
+         \x20 read [--project DIR] [--vault DIR] <REF>\n\
+         \x20     print the full rendered Markdown of a page reference\n\
+         \x20 write [--project DIR] [--vault DIR] [--scope project|global]\n\
+         \x20       --kind KIND --slug SLUG --title TITLE --summary SUMMARY\n\
+         \x20       [--body TEXT | --body-stdin] [--tag TAG]... [--link LINK]... [--expires-at DATE]\n\
+         \x20     create or update a curated memory page and print its canonical reference\n\
+         \x20 delete [--project DIR] [--vault DIR] <REF>\n\
+         \x20     delete a memory page by reference\n\
+         \x20 list [--project DIR] [--vault DIR] [--scope all|project|global]\n\
+         \x20     list curated pages in the project and/or global scope\n\
+         \x20 reindex [--project DIR] [--vault DIR] [--all]\n\
+         \x20     rebuild the SQLite FTS5 index from Markdown files on disk\n\
+         \x20 path [--project DIR] [--vault DIR]\n\
+         \x20     print resolved vault, project_id, project_dir, and global_dir paths\n\
+         \x20 handoff create [--project DIR] [--vault DIR] --title TITLE --summary SUMMARY\n\
+         \x20                [--next STEP]... [--file PATH]... [--from-agent AGENT]\n\
+         \x20     create a pending inter-agent handoff\n\
+         \x20 handoff accept [--project DIR] [--vault DIR] [ID]\n\
+         \x20     mark the specified (or latest pending) handoff as accepted\n\
+         \x20 handoff cancel [--project DIR] [--vault DIR] [ID]\n\
+         \x20     mark the specified (or latest pending) handoff as cancelled\n\
+         \x20 handoff list [--project DIR] [--vault DIR] [--all]\n\
+         \x20     list pending (or all with --all) handoffs for the project\n"
     )
 }
 
@@ -402,6 +484,14 @@ pub fn parse(
     if args.peek().map(String::as_str) == Some("launch") {
         let _ = args.next();
         return parse_launch(args, current_dir);
+    }
+    if args.peek().map(String::as_str) == Some("mcp") {
+        let _ = args.next();
+        return parse_mcp(args, current_dir);
+    }
+    if args.peek().map(String::as_str) == Some("memory") {
+        let _ = args.next();
+        return parse_memory(args, current_dir);
     }
     if args.peek().map(String::as_str) == Some("tmux-toggle") {
         let _ = args.next();
@@ -780,6 +870,9 @@ fn parse_launch(
     let mut log_lines: u16 = DEFAULT_LAUNCH_LOG_LINES;
     let mut explicit_tmux_status = false;
     let mut no_tmux_status = false;
+    let mut enable_memory = false;
+    let mut disable_memory = false;
+    let mut vault: Option<PathBuf> = None;
     let mut dry_run = false;
     let mut agent: Option<LaunchAgent> = None;
 
@@ -844,6 +937,15 @@ fn parse_launch(
             }
             "--tmux-status" => explicit_tmux_status = true,
             "--no-tmux-status" => no_tmux_status = true,
+            "--memory" => enable_memory = true,
+            "--no-memory" => disable_memory = true,
+            "--vault" => {
+                let dir = value()?;
+                if dir.trim().is_empty() {
+                    return Err(format!("--vault cannot be empty\n{LAUNCH_USAGE}"));
+                }
+                vault = Some(PathBuf::from(dir));
+            }
             "--dry-run" => dry_run = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown launch option: {other}\n{LAUNCH_USAGE}"));
@@ -889,7 +991,19 @@ fn parse_launch(
             "--tmux-status cannot be combined with --no-tmux-status\n{LAUNCH_USAGE}"
         ));
     }
+    if enable_memory && disable_memory {
+        return Err(format!(
+            "--memory cannot be combined with --no-memory\n{LAUNCH_USAGE}"
+        ));
+    }
     let tmux_status = !no_tmux_status;
+    let memory = if enable_memory {
+        Some(true)
+    } else if disable_memory {
+        Some(false)
+    } else {
+        None
+    };
 
     let Some(agent) = agent else {
         return Err(format!(
@@ -927,8 +1041,734 @@ fn parse_launch(
         session_name,
         log_lines,
         tmux_status,
+        memory,
+        vault,
         dry_run,
     }))
+}
+
+fn parse_mcp(args: impl Iterator<Item = String>, current_dir: PathBuf) -> Result<Command, String> {
+    match parse_mcp_options(args, current_dir)? {
+        Some(opts) => Ok(Command::Mcp(opts)),
+        None => Ok(Command::McpHelp),
+    }
+}
+
+fn parse_mcp_options(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Option<McpOptions>, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut require_env: Option<String> = None;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MCP_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--project" => {
+                let dir = value()?;
+                if dir.trim().is_empty() {
+                    return Err(format!("--project cannot be empty\n{MCP_USAGE}"));
+                }
+                project_dir = PathBuf::from(dir);
+            }
+            "--vault" => {
+                let dir = value()?;
+                if dir.trim().is_empty() {
+                    return Err(format!("--vault cannot be empty\n{MCP_USAGE}"));
+                }
+                vault_dir = Some(PathBuf::from(dir));
+            }
+            "--require-env" => {
+                let var = value()?;
+                if var.trim().is_empty() {
+                    return Err(format!("--require-env cannot be empty\n{MCP_USAGE}"));
+                }
+                require_env = Some(var);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown mcp option: {other}\n{MCP_USAGE}"));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MCP_USAGE}"));
+            }
+        }
+    }
+
+    Ok(Some(McpOptions {
+        project_dir,
+        vault_dir,
+        require_env,
+    }))
+}
+
+fn parse_memory(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let Some(subcmd) = args.next() else {
+        return Err(format!("missing memory subcommand\n{MEMORY_USAGE}"));
+    };
+    match subcmd.as_str() {
+        "-h" | "--help" | "help" => Ok(Command::MemoryHelp),
+        "mcp" => match parse_mcp_options(args, current_dir)? {
+            Some(opts) => Ok(Command::Memory(MemoryCommand::Mcp(opts))),
+            None => Ok(Command::McpHelp),
+        },
+        "brief" => parse_memory_brief(args, current_dir),
+        "search" => parse_memory_search(args, current_dir),
+        "read" => parse_memory_read(args, current_dir),
+        "write" => parse_memory_write(args, current_dir),
+        "delete" => parse_memory_delete(args, current_dir),
+        "list" => parse_memory_list(args, current_dir),
+        "reindex" => parse_memory_reindex(args, current_dir),
+        "path" => parse_memory_path(args, current_dir),
+        "handoff" => parse_memory_handoff(args, current_dir),
+        other => Err(format!(
+            "unknown memory subcommand: {other}\n{MEMORY_USAGE}"
+        )),
+    }
+}
+
+fn parse_non_empty_path(flag: &str, raw: String, usage: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err(format!("{flag} cannot be empty\n{usage}"));
+    }
+    Ok(PathBuf::from(raw))
+}
+
+fn parse_positive_usize(flag: &str, text: &str, usage: &str) -> Result<usize, String> {
+    text.parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("invalid {flag}: {text} (expected positive integer)\n{usage}"))
+}
+
+fn parse_memory_brief(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut max_chars = DEFAULT_BRIEF_MAX_CHARS;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            "--max-chars" => {
+                max_chars = parse_positive_usize("--max-chars", &value()?, MEMORY_USAGE)?;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory brief option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+            }
+        }
+    }
+
+    Ok(Command::Memory(MemoryCommand::Brief {
+        project_dir,
+        vault_dir,
+        max_chars,
+    }))
+}
+
+fn parse_memory_search(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut scope = SearchScope::All;
+    let mut limit = DEFAULT_MEMORY_SEARCH_LIMIT;
+    let mut query_parts: Vec<String> = Vec::new();
+    let mut literal_only = false;
+
+    while let Some(token) = args.next() {
+        if literal_only {
+            query_parts.push(token);
+            continue;
+        }
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "--" => literal_only = true,
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            "--scope" => {
+                let raw = value()?;
+                scope = SearchScope::parse(&raw).map_err(|e| format!("{e}\n{MEMORY_USAGE}"))?;
+            }
+            "--limit" => {
+                limit = parse_positive_usize("--limit", &value()?, MEMORY_USAGE)?;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory search option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            word => query_parts.push(word.to_owned()),
+        }
+    }
+
+    let query = query_parts.join(" ");
+    if query.trim().is_empty() {
+        return Err(format!("missing search query\n{MEMORY_USAGE}"));
+    }
+
+    Ok(Command::Memory(MemoryCommand::Search {
+        project_dir,
+        vault_dir,
+        scope,
+        limit,
+        query,
+    }))
+}
+
+fn parse_memory_read(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut page_ref: Option<String> = None;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory read option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            positional => {
+                if positional.trim().is_empty() {
+                    return Err(format!("page reference cannot be empty\n{MEMORY_USAGE}"));
+                }
+                if page_ref.is_some() {
+                    return Err(format!("unexpected argument: {positional}\n{MEMORY_USAGE}"));
+                }
+                page_ref = Some(positional.to_owned());
+            }
+        }
+    }
+
+    let Some(page_ref) = page_ref else {
+        return Err(format!("missing page reference\n{MEMORY_USAGE}"));
+    };
+
+    Ok(Command::Memory(MemoryCommand::Read {
+        project_dir,
+        vault_dir,
+        page_ref,
+    }))
+}
+
+fn parse_memory_write(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut scope = Scope::Project;
+    let mut kind: Option<Kind> = None;
+    let mut slug: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut summary: Option<String> = None;
+    let mut body: Option<String> = None;
+    let mut body_stdin = false;
+    let mut tags: Vec<String> = Vec::new();
+    let mut links: Vec<String> = Vec::new();
+    let mut expires_at: Option<String> = None;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            "--scope" => {
+                let raw = value()?;
+                scope = Scope::parse(&raw).map_err(|e| format!("{e}\n{MEMORY_USAGE}"))?;
+            }
+            "--kind" => {
+                let raw = value()?;
+                kind = Some(Kind::parse(&raw).map_err(|e| format!("{e}\n{MEMORY_USAGE}"))?);
+            }
+            "--slug" => {
+                let raw = value()?;
+                if raw.trim().is_empty() {
+                    return Err(format!("--slug cannot be empty\n{MEMORY_USAGE}"));
+                }
+                slug = Some(raw);
+            }
+            "--title" => {
+                let raw = value()?;
+                if raw.trim().is_empty() {
+                    return Err(format!("--title cannot be empty\n{MEMORY_USAGE}"));
+                }
+                title = Some(raw);
+            }
+            "--summary" => {
+                let raw = value()?;
+                if raw.trim().is_empty() {
+                    return Err(format!("--summary cannot be empty\n{MEMORY_USAGE}"));
+                }
+                summary = Some(raw);
+            }
+            "--body" => {
+                body = Some(value()?);
+            }
+            "--body-stdin" => body_stdin = true,
+            "--tag" => {
+                let raw = value()?;
+                if !raw.trim().is_empty() {
+                    tags.push(raw);
+                }
+            }
+            "--link" => {
+                let raw = value()?;
+                if !raw.trim().is_empty() {
+                    links.push(raw);
+                }
+            }
+            "--expires-at" => {
+                let raw = value()?;
+                if raw.trim().is_empty() {
+                    return Err(format!("--expires-at cannot be empty\n{MEMORY_USAGE}"));
+                }
+                expires_at = Some(raw);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory write option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+            }
+        }
+    }
+
+    if body.is_some() && body_stdin {
+        return Err(format!(
+            "--body cannot be combined with --body-stdin\n{MEMORY_USAGE}"
+        ));
+    }
+    let Some(kind) = kind else {
+        return Err(format!("missing required option --kind\n{MEMORY_USAGE}"));
+    };
+    let Some(slug) = slug else {
+        return Err(format!("missing required option --slug\n{MEMORY_USAGE}"));
+    };
+    let Some(title) = title else {
+        return Err(format!("missing required option --title\n{MEMORY_USAGE}"));
+    };
+    let Some(summary) = summary else {
+        return Err(format!("missing required option --summary\n{MEMORY_USAGE}"));
+    };
+
+    Ok(Command::Memory(MemoryCommand::Write {
+        project_dir,
+        vault_dir,
+        scope,
+        kind,
+        slug,
+        title,
+        summary,
+        body,
+        body_stdin,
+        tags,
+        links,
+        expires_at,
+    }))
+}
+
+fn parse_memory_delete(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut page_ref: Option<String> = None;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory delete option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            positional => {
+                if positional.trim().is_empty() {
+                    return Err(format!("page reference cannot be empty\n{MEMORY_USAGE}"));
+                }
+                if page_ref.is_some() {
+                    return Err(format!("unexpected argument: {positional}\n{MEMORY_USAGE}"));
+                }
+                page_ref = Some(positional.to_owned());
+            }
+        }
+    }
+
+    let Some(page_ref) = page_ref else {
+        return Err(format!("missing page reference\n{MEMORY_USAGE}"));
+    };
+
+    Ok(Command::Memory(MemoryCommand::Delete {
+        project_dir,
+        vault_dir,
+        page_ref,
+    }))
+}
+
+fn parse_memory_list(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut scope = SearchScope::All;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            "--scope" => {
+                let raw = value()?;
+                scope = SearchScope::parse(&raw).map_err(|e| format!("{e}\n{MEMORY_USAGE}"))?;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory list option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+            }
+        }
+    }
+
+    Ok(Command::Memory(MemoryCommand::List {
+        project_dir,
+        vault_dir,
+        scope,
+    }))
+}
+
+fn parse_memory_reindex(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut all = false;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            "--all" => all = true,
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory reindex option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+            }
+        }
+    }
+
+    Ok(Command::Memory(MemoryCommand::Reindex {
+        project_dir,
+        vault_dir,
+        all,
+    }))
+}
+
+fn parse_memory_path(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory path option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+            }
+        }
+    }
+
+    Ok(Command::Memory(MemoryCommand::Path {
+        project_dir,
+        vault_dir,
+    }))
+}
+
+fn parse_memory_handoff(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let Some(action) = args.next() else {
+        return Err(format!(
+            "missing handoff action (expected create, accept, cancel, or list)\n{MEMORY_USAGE}"
+        ));
+    };
+    match action.as_str() {
+        "-h" | "--help" | "help" => Ok(Command::MemoryHelp),
+        "create" => {
+            let mut project_dir = current_dir;
+            let mut vault_dir: Option<PathBuf> = None;
+            let mut title: Option<String> = None;
+            let mut summary: Option<String> = None;
+            let mut next_steps: Vec<String> = Vec::new();
+            let mut files: Vec<String> = Vec::new();
+            let mut from_agent: Option<String> = None;
+
+            while let Some(token) = args.next() {
+                let mut value = || {
+                    args.next()
+                        .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+                };
+                match token.as_str() {
+                    "-h" | "--help" => return Ok(Command::MemoryHelp),
+                    "--project" => {
+                        project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?;
+                    }
+                    "--vault" => {
+                        vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+                    }
+                    "--title" => {
+                        let raw = value()?;
+                        if raw.trim().is_empty() {
+                            return Err(format!("--title cannot be empty\n{MEMORY_USAGE}"));
+                        }
+                        title = Some(raw);
+                    }
+                    "--summary" => {
+                        let raw = value()?;
+                        if raw.trim().is_empty() {
+                            return Err(format!("--summary cannot be empty\n{MEMORY_USAGE}"));
+                        }
+                        summary = Some(raw);
+                    }
+                    "--next" => {
+                        let raw = value()?;
+                        if !raw.trim().is_empty() {
+                            next_steps.push(raw);
+                        }
+                    }
+                    "--file" => {
+                        let raw = value()?;
+                        if !raw.trim().is_empty() {
+                            files.push(raw);
+                        }
+                    }
+                    "--from-agent" => {
+                        let raw = value()?;
+                        if raw.trim().is_empty() {
+                            return Err(format!("--from-agent cannot be empty\n{MEMORY_USAGE}"));
+                        }
+                        from_agent = Some(raw);
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(format!(
+                            "unknown memory handoff create option: {other}\n{MEMORY_USAGE}"
+                        ));
+                    }
+                    other => {
+                        return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+                    }
+                }
+            }
+
+            let Some(title) = title else {
+                return Err(format!("missing required option --title\n{MEMORY_USAGE}"));
+            };
+            let Some(summary) = summary else {
+                return Err(format!("missing required option --summary\n{MEMORY_USAGE}"));
+            };
+
+            Ok(Command::Memory(MemoryCommand::Handoff(
+                HandoffCommand::Create {
+                    project_dir,
+                    vault_dir,
+                    title,
+                    summary,
+                    next_steps,
+                    files,
+                    from_agent,
+                },
+            )))
+        }
+        "accept" | "cancel" => {
+            let is_accept = action == "accept";
+            let mut project_dir = current_dir;
+            let mut vault_dir: Option<PathBuf> = None;
+            let mut id: Option<String> = None;
+
+            while let Some(token) = args.next() {
+                let mut value = || {
+                    args.next()
+                        .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+                };
+                match token.as_str() {
+                    "-h" | "--help" => return Ok(Command::MemoryHelp),
+                    "--project" => {
+                        project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?;
+                    }
+                    "--vault" => {
+                        vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(format!(
+                            "unknown memory handoff {action} option: {other}\n{MEMORY_USAGE}"
+                        ));
+                    }
+                    positional => {
+                        if positional.trim().is_empty() {
+                            return Err(format!("handoff ID cannot be empty\n{MEMORY_USAGE}"));
+                        }
+                        if id.is_some() {
+                            return Err(format!(
+                                "unexpected argument: {positional}\n{MEMORY_USAGE}"
+                            ));
+                        }
+                        id = Some(positional.to_owned());
+                    }
+                }
+            }
+
+            let cmd = if is_accept {
+                HandoffCommand::Accept {
+                    project_dir,
+                    vault_dir,
+                    id,
+                }
+            } else {
+                HandoffCommand::Cancel {
+                    project_dir,
+                    vault_dir,
+                    id,
+                }
+            };
+            Ok(Command::Memory(MemoryCommand::Handoff(cmd)))
+        }
+        "list" => {
+            let mut project_dir = current_dir;
+            let mut vault_dir: Option<PathBuf> = None;
+            let mut all = false;
+
+            while let Some(token) = args.next() {
+                let mut value = || {
+                    args.next()
+                        .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+                };
+                match token.as_str() {
+                    "-h" | "--help" => return Ok(Command::MemoryHelp),
+                    "--project" => {
+                        project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?;
+                    }
+                    "--vault" => {
+                        vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+                    }
+                    "--all" => all = true,
+                    other if other.starts_with('-') => {
+                        return Err(format!(
+                            "unknown memory handoff list option: {other}\n{MEMORY_USAGE}"
+                        ));
+                    }
+                    other => {
+                        return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+                    }
+                }
+            }
+
+            Ok(Command::Memory(MemoryCommand::Handoff(
+                HandoffCommand::List {
+                    project_dir,
+                    vault_dir,
+                    all,
+                },
+            )))
+        }
+        other => Err(format!(
+            "unknown memory handoff action: {other} (expected create, accept, cancel, or list)\n{MEMORY_USAGE}"
+        )),
+    }
 }
 
 fn parse_positive_u16(flag: &str, text: &str, usage: &str) -> Result<u16, String> {
@@ -1719,5 +2559,254 @@ mod tests {
 
         let err = parse_args(&["--headless", "--follow"]).unwrap_err();
         assert!(err.contains("--follow only applies to the panel"), "{err}");
+    }
+
+    #[test]
+    fn launch_memory_and_vault_flags_parse_and_validate() {
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude"]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.memory, None);
+        assert_eq!(o.vault, None);
+
+        let Ok(Command::Launch(o)) =
+            parse_args(&["launch", "--memory", "--vault", "/tmp/my-vault", "claude"])
+        else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.memory, Some(true));
+        assert_eq!(o.vault, Some(PathBuf::from("/tmp/my-vault")));
+
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "--no-memory", "agy"]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.memory, Some(false));
+        assert_eq!(o.vault, None);
+
+        // Flags after `<agent>` are forwarded verbatim, not parsed by launch.
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude", "--memory"]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.memory, None);
+        assert_eq!(o.agent_args, vec!["--memory"]);
+
+        let err = parse_args(&["launch", "--memory", "--no-memory", "claude"]).unwrap_err();
+        assert!(
+            err.contains("--memory cannot be combined with --no-memory"),
+            "{err}"
+        );
+
+        let err = parse_args(&["launch", "--vault", "  ", "claude"]).unwrap_err();
+        assert!(err.contains("--vault cannot be empty"), "{err}");
+    }
+
+    #[test]
+    fn mcp_and_memory_subcommands_parse_and_validate() {
+        assert!(matches!(
+            parse_args(&["mcp", "--help"]),
+            Ok(Command::McpHelp)
+        ));
+        assert!(matches!(
+            parse_args(&["memory", "--help"]),
+            Ok(Command::MemoryHelp)
+        ));
+        assert!(matches!(
+            parse_args(&["memory", "mcp", "-h"]),
+            Ok(Command::McpHelp)
+        ));
+
+        let Ok(Command::Mcp(opts)) = parse_args(&[
+            "mcp",
+            "--project",
+            "/tmp/repo",
+            "--vault",
+            "/tmp/vault",
+            "--require-env",
+            "ENABLE_MEM",
+        ]) else {
+            panic!("expected mcp");
+        };
+        assert_eq!(opts.project_dir, PathBuf::from("/tmp/repo"));
+        assert_eq!(opts.vault_dir, Some(PathBuf::from("/tmp/vault")));
+        assert_eq!(opts.require_env.as_deref(), Some("ENABLE_MEM"));
+
+        let Ok(Command::Memory(MemoryCommand::Mcp(opts))) =
+            parse_args(&["memory", "mcp", "--project", "/tmp/repo"])
+        else {
+            panic!("expected memory mcp");
+        };
+        assert_eq!(opts.project_dir, PathBuf::from("/tmp/repo"));
+        assert_eq!(opts.vault_dir, None);
+        assert_eq!(opts.require_env, None);
+
+        let Ok(Command::Memory(MemoryCommand::Brief {
+            project_dir,
+            vault_dir,
+            max_chars,
+        })) = parse_args(&["memory", "brief", "--max-chars", "4000"])
+        else {
+            panic!("expected memory brief");
+        };
+        assert_eq!(project_dir, PathBuf::from("/does/not/exist"));
+        assert_eq!(vault_dir, None);
+        assert_eq!(max_chars, 4000);
+
+        let Ok(Command::Memory(MemoryCommand::Search {
+            scope,
+            limit,
+            query,
+            ..
+        })) = parse_args(&[
+            "memory", "search", "--scope", "global", "--limit", "5", "sqlite", "wal",
+        ])
+        else {
+            panic!("expected memory search");
+        };
+        assert_eq!(scope, SearchScope::Global);
+        assert_eq!(limit, 5);
+        assert_eq!(query, "sqlite wal");
+
+        let Ok(Command::Memory(MemoryCommand::Write {
+            scope,
+            kind,
+            slug,
+            title,
+            summary,
+            body,
+            body_stdin,
+            tags,
+            links,
+            expires_at,
+            ..
+        })) = parse_args(&[
+            "memory",
+            "write",
+            "--scope",
+            "project",
+            "--kind",
+            "decision",
+            "--slug",
+            "mcp-stdio",
+            "--title",
+            "MCP Stdio",
+            "--summary",
+            "Use stdio JSON-RPC.",
+            "--body",
+            "Full details.",
+            "--tag",
+            "mcp",
+            "--tag",
+            "stdio",
+            "--link",
+            "project:notes/ref.md",
+            "--expires-at",
+            "2030-01-01",
+        ])
+        else {
+            panic!("expected memory write");
+        };
+        assert_eq!(scope, Scope::Project);
+        assert_eq!(kind, Kind::Decision);
+        assert_eq!(slug, "mcp-stdio");
+        assert_eq!(title, "MCP Stdio");
+        assert_eq!(summary, "Use stdio JSON-RPC.");
+        assert_eq!(body.as_deref(), Some("Full details."));
+        assert!(!body_stdin);
+        assert_eq!(tags, vec!["mcp", "stdio"]);
+        assert_eq!(links, vec!["project:notes/ref.md"]);
+        assert_eq!(expires_at.as_deref(), Some("2030-01-01"));
+
+        let err = parse_args(&[
+            "memory",
+            "write",
+            "--kind",
+            "note",
+            "--slug",
+            "a",
+            "--title",
+            "A",
+            "--summary",
+            "S",
+            "--body",
+            "B",
+            "--body-stdin",
+        ])
+        .unwrap_err();
+        assert!(
+            err.contains("--body cannot be combined with --body-stdin"),
+            "{err}"
+        );
+
+        let Ok(Command::Memory(MemoryCommand::Handoff(HandoffCommand::Create {
+            title,
+            summary,
+            next_steps,
+            files,
+            from_agent,
+            ..
+        }))) = parse_args(&[
+            "memory",
+            "handoff",
+            "create",
+            "--title",
+            "Finish wiring",
+            "--summary",
+            "CLI done",
+            "--next",
+            "Run tests",
+            "--next",
+            "Check lint",
+            "--file",
+            "crates/cli/src/cli.rs",
+            "--from-agent",
+            "claude",
+        ])
+        else {
+            panic!("expected handoff create");
+        };
+        assert_eq!(title, "Finish wiring");
+        assert_eq!(summary, "CLI done");
+        assert_eq!(next_steps, vec!["Run tests", "Check lint"]);
+        assert_eq!(files, vec!["crates/cli/src/cli.rs"]);
+        assert_eq!(from_agent.as_deref(), Some("claude"));
+
+        assert!(matches!(
+            parse_args(&["memory", "handoff", "accept"]),
+            Ok(Command::Memory(MemoryCommand::Handoff(
+                HandoffCommand::Accept { id: None, .. }
+            )))
+        ));
+        assert!(matches!(
+            parse_args(&["memory", "handoff", "cancel", "h-123"]),
+            Ok(Command::Memory(MemoryCommand::Handoff(
+                HandoffCommand::Cancel { id: Some(ref id), .. }
+            ))) if id == "h-123"
+        ));
+        assert!(matches!(
+            parse_args(&["memory", "handoff", "list", "--all"]),
+            Ok(Command::Memory(MemoryCommand::Handoff(
+                HandoffCommand::List { all: true, .. }
+            )))
+        ));
+
+        let err = parse_args(&["memory"]).unwrap_err();
+        assert!(err.contains("missing memory subcommand"), "{err}");
+
+        let err = parse_args(&["memory", "search"]).unwrap_err();
+        assert!(err.contains("missing search query"), "{err}");
+
+        let err = parse_args(&["memory", "read"]).unwrap_err();
+        assert!(err.contains("missing page reference"), "{err}");
+
+        let err = parse_args(&["memory", "delete"]).unwrap_err();
+        assert!(err.contains("missing page reference"), "{err}");
+
+        assert!(help_text().contains("mcp [OPTIONS]"));
+        assert!(help_text().contains("memory <subcommand>"));
+        assert!(launch_help_text().contains("--memory"));
+        assert!(launch_help_text().contains("--no-memory"));
+        assert!(launch_help_text().contains("--vault"));
+        assert!(mcp_help_text().contains("memory_brief"));
+        assert!(memory_help_text().contains("handoff create"));
     }
 }

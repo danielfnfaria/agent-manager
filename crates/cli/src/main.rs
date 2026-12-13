@@ -1,5 +1,6 @@
 use agent_manager::cli::{self, Command, PanelOptions, Target};
 use agent_manager::launch;
+use agent_manager::memory_cli;
 use agent_manager::tmux_status;
 use monitor::auto_discovery;
 use monitor::cpu::process_cpu_time;
@@ -104,6 +105,14 @@ fn run() -> Result<u8, Failure> {
             print!("{}", cli::launch_help_text());
             Ok(0)
         }
+        Command::McpHelp => {
+            print!("{}", cli::mcp_help_text());
+            Ok(0)
+        }
+        Command::MemoryHelp => {
+            print!("{}", cli::memory_help_text());
+            Ok(0)
+        }
         Command::TmuxPopupHelp => {
             print!("{}", cli::tmux_popup_help_text());
             Ok(0)
@@ -117,6 +126,8 @@ fn run() -> Result<u8, Failure> {
             Ok(0)
         }
         Command::Launch(opts) => launch::run(&opts).map_err(Failure::Execution),
+        Command::Mcp(opts) => memory_cli::run_mcp(&opts).map_err(Failure::Execution),
+        Command::Memory(cmd) => memory_cli::run_memory(&cmd).map_err(Failure::Execution),
         Command::TmuxToggle(pane_id) => {
             launch::run_tmux_toggle(pane_id.as_deref()).map_err(Failure::Execution)
         }

@@ -109,7 +109,12 @@ const NETWORK_CRATES: [&str; 18] = [
 #[test]
 fn non_interference_no_network_in_own_code() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for crate_ in ["crates/monitor-domain", "crates/monitor", "crates/cli"] {
+    for crate_ in [
+        "crates/monitor-domain",
+        "crates/monitor",
+        "crates/memory",
+        "crates/cli",
+    ] {
         let text = fs::read_to_string(root.join(crate_).join("Cargo.toml")).unwrap();
         let manifest: toml::Table = text.parse().unwrap();
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {

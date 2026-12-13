@@ -1,8 +1,8 @@
 <div align="center">
 
-# agent-monitor
+# agent-manager
 
-**A lightweight, read-only terminal monitor for running AI coding agents — Claude Code, Antigravity CLI (`agy`), and OpenCode.**
+**A local memory manager, tmux launcher, and read-only terminal monitor for AI coding agents — Claude Code, Antigravity CLI (`agy`), and OpenCode.**
 
 [![CI](https://github.com/danielfnfaria/agent-monitor_rust/workflows/CI/badge.svg)](https://github.com/danielfnfaria/agent-monitor_rust/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/danielfnfaria/agent-monitor_rust)](https://github.com/danielfnfaria/agent-monitor_rust/releases)
@@ -11,7 +11,7 @@
 
 <br>
 
-![agent-monitor live demo](assets/demo.gif)
+![agent-manager live demo](assets/demo.gif)
 
 </div>
 
@@ -34,21 +34,25 @@ cargo install --git https://github.com/danielfnfaria/agent-monitor_rust --locked
 Then run from any project directory:
 
 ```sh
-agent-monitor --auto
+agent-manager launch --memory claude     # launch inside tmux with ephemeral memory MCP + live monitor footer
+agent-manager --auto                     # attach the read-only TUI monitor to the active session
 ```
 
 ---
 
 ## Why this exists
 
-When an AI coding agent spawns parallel sub-agents or coordinates a swarm, your main terminal either turns into an unreadable wall of tool output or goes completely silent while background workers burn tokens. You can't see which agents are still alive, what models they're running, or what just finished.
+Working across **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** creates two everyday friction points:
 
-`agent-monitor` sits in a side pane and watches the live agent tree as a **strictly read-only** observer:
+1. **Context amnesia across sessions and agents** — decisions, repository gotchas, personal rules, and in-progress work get lost when you clear context or switch CLIs.
+2. **Blind execution during parallel sub-agents/swarms** — terminals either flood with tool output or go silent while background workers burn tokens.
 
-- **Multi-platform out of the box** — watches **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** sessions with automatic active-session detection (`--auto`).
-- **Live agent hierarchy & animated mascots** — model-colored tree with pixel-art sprites (HD via Kitty/iTerm2 graphics, automatic half-block fallback everywhere else): Chibi Octopuses for Claude, Swarm Bees & Monsters for Antigravity, Robot for OpenCode.
-- **Two instant views** — opens in a clean **boxes-only HUD** (centered agent graph + session title in the border) and toggles to the **full view** (platform bar, live event log, token counter, status bar) with `b`.
-- **Zero interference** — strictly read-only on disk; never modifies `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode`, and never opens Antigravity's SQLite WAL databases.
+`agent-manager` solves both in one fast, zero-network Rust binary:
+
+- **Curated Markdown + SQLite FTS5 memory** — stores human-readable, Git-friendly `.md` pages (`_global/` + `projects/<repo>/`) and inter-agent handoffs in your own local vault, backed by a rebuildable SQLite WAL + FTS5 + tag + 1-hop link-graph index with Reciprocal Rank Fusion (RRF). **Zero-LLM, zero daemon, zero network.**
+- **Ephemeral per-execution MCP (`launch --memory`)** — opt-in per session via a compact 5-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`) with progressive disclosure (**L0/L1** summaries → **L2** full page) so unused sessions pay **0 tokens**.
+- **Multi-platform live monitor** — watches **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** sessions with automatic active-session detection (`--auto`), animated pixel-art mascots (HD Kitty/iTerm2 graphics with half-block fallback), floating tmux popup, and live tmux status widget.
+- **Zero interference with agent internals** — the monitor never writes under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never opens Antigravity SQLite WAL databases). Memory writes stay strictly inside your `$XDG_DATA_HOME/agent-manager` (or `~/.local/share/agent-manager`) directory.
 - **0.2% CPU overhead** — pure Rust TUI that skips redraws when idle (**0.08% CPU**).
 
 ---
@@ -56,72 +60,133 @@ When an AI coding agent spawns parallel sub-agents or coordinates a swarm, your 
 ## Usage
 
 ```sh
-agent-monitor                            # watch the most recent session of the current directory
-agent-monitor --auto                     # auto-detect active source/session and attach immediately
-agent-monitor --source claude            # restrict discovery: auto | claude | antigravity | opencode
-agent-monitor --headless --duration 10   # text-only summary without a TUI
-agent-monitor --stats                    # print observer CPU usage on exit
+agent-manager                            # open the TUI monitor for the current directory's latest session
+agent-manager monitor --auto             # explicit subcommand alias for the TUI monitor
+agent-manager launch --memory claude     # launch in tmux with ephemeral memory MCP attached
+agent-manager memory brief               # print the project's deterministic session briefing
+agent-manager memory search "sqlite wal" # hybrid FTS5 + tags + link-graph RRF search
+agent-manager mcp --project .            # run the 5-tool stdio MCP server directly
+agent-manager --headless --duration 10   # text-only monitor summary without a TUI
 ```
 
 ```text
-usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
-       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
-       agent-monitor tmux-toggle [PANE_ID]
-       agent-monitor tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
-       agent-monitor tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]
-       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
-       agent-monitor --help | --version
+usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
+       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
+       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR]
+       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|handoff> [OPTIONS]
+       agent-manager tmux-toggle [PANE_ID]
+       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
+       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]
+       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
+       agent-manager --help | --version
 ```
 
-- `--auto` resolves symlinks, walks up to the repository root (stopping at `.git` and strictly below `$HOME`), and prioritizes actively running sessions (open turn or running sub-agents) over more recently modified idle ones.
-- `--source auto` (default) compares the latest Claude Code, Antigravity CLI, and OpenCode sessions for the target project and attaches to the most recently active one. `--file PATH` auto-detects the transcript format.
-- `--follow` keeps the panel attached across session resets (`/clear` in Claude Code, `/new` in Antigravity CLI or OpenCode): when the current session is idle and a brand-new unseen session for the same project and platform appears on disk, the panel hot-swaps to it in place while preserving view settings. Enabled by default under `agent-monitor launch` (disable with `--no-follow`), and toggleable live from the `/` console.
-- `--stats` prints, on exit after restoring the terminal, the panel's own average CPU usage (`getrusage` over wall time).
-- `--headless` streams the observed state as plain text without requiring a TTY.
+---
 
-### Launching an agent inside tmux (`agent-monitor launch`)
+## Curated Memory & MCP (`memory` / `mcp`)
 
-Run Claude Code, Antigravity CLI (`agy`), or OpenCode inside tmux with a compact footer split running `agent-monitor` attached specifically to that launched session:
+### Vault layout (`_global` + `projects/<slug>`)
+
+All curated Markdown files live in a single local vault (default `$XDG_DATA_HOME/agent-manager/memory` or `~/.local/share/agent-manager/memory`, configurable via `--vault` or `config.toml`), keeping your working repositories untouched:
+
+```text
+~/.local/share/agent-manager/memory/
+├── index.sqlite                  # derived WAL + FTS5 + tags + link-graph index (rebuildable)
+├── _global/                      # cross-project knowledge
+│   ├── _rules/                   # durable personal preferences/rules (included in brief)
+│   ├── patterns/                 # reusable engineering patterns
+│   └── tools/                    # CLI/environment notes
+└── projects/
+    └── <project-id>/             # auto-derived from git origin URL (worktree-safe) or path hash
+        ├── _rules/               # repo invariants (override _global/_rules on conflict)
+        ├── decisions/            # architecture decisions (ADRs)
+        ├── gotchas/              # subtle bugs and workarounds
+        ├── notes/                # domain/architecture notes
+        └── _handoffs/            # inter-agent continuity batons (project-only)
+```
+
+- **Markdown is the source of truth.** Edit any `.md` file manually in your editor; `agent-manager` checks file `mtime`/size on read/search and incrementally syncs changes into `index.sqlite` in milliseconds.
+- **Hybrid RRF retrieval (Zero-LLM):** `memory_search` fuses SQLite **FTS5 BM25** (with `unicode61 tokenchars '/'` so paths stay intact), **lexical tag/entity matching**, and **1-hop link-neighbor expansion** (`[[links]]` and `.md` links) via Reciprocal Rank Fusion (`k = 60`), applying a `1.5x` boost to the current project and never leaking pages from unrelated repositories.
+
+### Compact 5-tool MCP server (`agent-manager mcp`)
+
+| Tool | Purpose | Token profile |
+| --- | --- | --- |
+| `memory_brief` | Deterministic session briefing: pending handoff, project `_rules/`, global `_rules/`, and L0/L1 page index. | Bounded (`max_chars`, default `6000`, clamped `1500..=20000`) |
+| `memory_search` | Hybrid RRF search across current project + `_global` (`scope: all\|project\|global`). | Returns compact L0/L1 snippets only |
+| `memory_read` | Loads the full Markdown body (**L2**) for a single `project:...` or `global:...` reference. | On demand |
+| `memory_write` | Atomically creates/updates a curated `.md` page (`scope` defaults to `"project"`) and updates SQLite. | Write payload only |
+| `memory_handoff` | `create`, `accept`, `cancel`, or `list` project handoffs when pausing or switching agents (`claude` ↔ `agy` ↔ `opencode`). | Compact, project-scoped |
+
+### CLI commands (`agent-manager memory`)
 
 ```sh
-agent-monitor launch claude                      # opens tmux with claude on top + live footer below
-agent-monitor launch agy --model gemini-4-neon-high
-agent-monitor launch opencode                    # works with opencode too
-agent-monitor launch --height 12 claude -- --resume <session-id>
-agent-monitor launch -w claude                   # inside tmux: open a new window instead of splitting in place
-agent-monitor launch --toggle-key M-m claude     # customize the tmux prefix keybinding to toggle the footer
+agent-manager memory path
+agent-manager memory brief [--max-chars 6000]
+agent-manager memory search [--scope all|project|global] [--limit 10] <query...>
+agent-manager memory read project:decisions/mcp-stdio.md
+agent-manager memory write --kind decision --slug mcp-stdio --title "Use stdio MCP" --summary "No daemon needed" --body "..."
+agent-manager memory list [--scope all|project|global]
+agent-manager memory delete project:notes/old-note.md
+agent-manager memory reindex [--all]
+agent-manager memory handoff create --title "Finish retry policy" --summary "Core wired, tests left" --next "Add backoff test"
+agent-manager memory handoff list
+agent-manager memory handoff accept [ID]
 ```
 
-- **Outside tmux**: creates a dedicated tmux session sized to your terminal, applies a dedicated clean dark status bar (project badge on the left, live Fluxo B agent flow + subtle shortcut hints on the right, strictly session-scoped so global themes like Dracula on other sessions remain untouched — pass `--no-tmux-status` to start with it hidden), and attaches to it.
-- **Inside tmux**: splits the current pane in place by default and prepends the live Fluxo B widget inside its own high-contrast segment before `status-right` (pass `-w` / `--new-window` to open a new tmux window instead; `--in-place` / `--here` remains accepted as an explicit alias; pass `--no-tmux-status` to leave your session status bar untouched).
-- **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
+---
 
-#### Tmux shortcuts registered automatically by `launch`
+## Launching agents inside tmux (`agent-manager launch`)
 
-All three shortcuts use your tmux **prefix** (`Ctrl+b` by default — press `Ctrl+b`, release both keys, then press the key below). Default keys are only bound when unbound or already pointing to `agent-monitor`, never clobbering an existing user binding:
+Run Claude Code, Antigravity CLI (`agy`), or OpenCode inside tmux with a compact footer split running `agent-manager` attached specifically to that launched session:
+
+```sh
+agent-manager launch claude                      # tmux split with live monitor footer (memory off by default)
+agent-manager launch --memory claude             # ephemeral memory MCP + routing prompt for this session only
+agent-manager launch --memory agy --model gemini-4-neon-high
+agent-manager launch --memory opencode           # injects OPENCODE_CONFIG_CONTENT for this session only
+agent-manager launch --no-memory claude          # explicitly disable even if enabled_by_default = true in config.toml
+agent-manager launch --dry-run --memory agy      # preview planned tmux commands and memory wiring without side effects
+agent-manager launch -w claude                   # inside tmux: open a new window instead of splitting in place
+```
+
+### Ephemeral per-execution `--memory` injection
+
+Memory is **opt-in by default** (toggle per launch with `--memory` / `--no-memory`, or set `enabled_by_default = true` under `[memory]` in `config.toml`). None of the three agents require manual global MCP setup:
+
+| Agent | With `--memory` | Without `--memory` | Global agent config modified? |
+| --- | --- | --- | --- |
+| **Claude Code** | `--mcp-config '<json>'` + `--append-system-prompt '<routing>'` | Nothing injected | No (`~/.claude` untouched) |
+| **OpenCode** | `-e OPENCODE_CONFIG_CONTENT='<merged-json>'` | Nothing injected | No (`~/.local/share/opencode` untouched) |
+| **Antigravity (`agy`)** | `--add-dir <data_dir>/agy-bundle/<project-id>` (isolated plugin with `mcp_config.json` + `rules/AGENTS.md`) | Nothing injected | No (`~/.gemini` untouched) |
+
+### Tmux shortcuts registered automatically by `launch`
+
+All shortcuts use your tmux **prefix** (`Ctrl+b` by default). Default keys are only bound when unbound or already pointing to `agent-manager`, never clobbering existing bindings:
 
 | Shortcut (default tmux prefix = `Ctrl+b`) | Action | Customize / Disable |
 | --- | --- | --- |
-| `prefix + a` (`Ctrl+b` then `a`) | Toggle the bottom footer monitor split on/off (also works on any ordinary tmux pane) | `--toggle-key KEY` / `--no-toggle-key` |
+| `prefix + a` (`Ctrl+b` then `a`) | Toggle the bottom footer monitor split on/off | `--toggle-key KEY` / `--no-toggle-key` |
 | `prefix + A` (`Ctrl+b` then `Shift+a`) | Open the **floating agent-flow popup** (`--boxes-only`; press `b` inside for logs, `q` or `Esc` to close) | `--popup-key KEY` / `--no-popup-key` |
 | `prefix + b` (`Ctrl+b` then `b`) | Toggle the **tmux status bar** on/off for the current session | `--status-key KEY` / `--no-status-key` |
 
-- **Floating agent-flow popup (`prefix + A` / `agent-monitor tmux-popup`)**: press `Ctrl+b` then `Shift+a` from any pane after `launch` (or run `agent-monitor tmux-popup` directly inside tmux). Opens a floating borderless tmux popup (`85%` × `55%` by default, configurable via `-W`/`-H`) in **`--boxes-only`** mode showing only the live agent flow — press `b` inside the popup at any time to reveal the event log, or `q`/`Esc` to dismiss without reflowing the agent pane.
-- **Tmux status bar widget (`agent-monitor tmux-status`, Fluxo B)**: enabled automatically on `launch` (with `status-interval 2`, session-scoped; hide/show any time with `prefix + b`, or start hidden with `--no-tmux-status`). Renders a compact, read-only one-line agent flow on `status-right` (e.g. `agy ◉┈●●○`, `claude ◉┈●✕○`, `agy ○┈○○○`) — `◉` root busy, `●` sub-agent running, `○` idle/done, `✕` interrupted, `?` unknown, `┈` depth connector, printing nothing when no session exists for the pane's project. Supports `--color state|model|none` and `--max-dots N` (default 8, prioritizing running/interrupted agents before `+N` overflow).
-
-To enable the floating popup, status bar widget, and status bar toggle on **every** tmux session (even without running `agent-monitor launch`), add to `~/.tmux.conf`:
+To enable the floating popup, status bar widget, and status bar toggle on **every** tmux session (even without `agent-manager launch`), add to `~/.tmux.conf`:
 
 ```tmux
-bind-key A run-shell -b 'agent-monitor tmux-popup -c "#{client_name}" "#{pane_id}"'
+bind-key A run-shell -b 'agent-manager tmux-popup -c "#{client_name}" "#{pane_id}"'
 bind-key b if-shell -F '#{==:#{status},off}' 'set-option status on' 'set-option status off'
 set -g status-interval 2
-set -ag status-right ' #(agent-monitor tmux-status --pane "#{pane_id}" --project "#{pane_current_path}") '
+set -ag status-right ' #(agent-manager tmux-status --pane "#{pane_id}" --project "#{pane_current_path}") '
 ```
 
-- **Session binding & auto-follow**: assigns a fresh `--session-id` UUID for new `claude` sessions, extracts explicit resume/session IDs when provided, and uses pre-launch snapshot + `--wait-new` correlation for fresh `agy` / `opencode` sessions (100% read-only, no temp files). Enables `--follow` by default so running `/clear` or starting a new conversation in the launched agent seamlessly reattaches the footer; pass `--no-follow` to stay pinned to the initial session.
-- **Clean lifecycle**: closing the agent auto-closes the footer split cleanly via `--watch-pid` without reacting to unrelated panes or windows closing; closing the footer (`q` or `prefix + a`) leaves the running agent intact. Run `agent-monitor launch --help` for all options.
+---
 
-### Keyboard shortcuts
+## Monitor behavior & keyboard shortcuts
+
+- `--auto` resolves symlinks, walks up to the repository root (stopping at `.git` and strictly below `$HOME`), and prioritizes actively running sessions over idle ones.
+- `--source auto` (default) compares the latest Claude Code, Antigravity CLI, and OpenCode sessions for the target project.
+- `--follow` hot-swaps the panel cleanly across session resets (`/clear` in Claude Code, `/new` in Antigravity CLI or OpenCode). Enabled by default under `launch` (disable with `--no-follow`).
+- `--stats` prints the panel's average CPU usage (`getrusage` over wall time) on exit.
 
 | Key | Action |
 | --- | --- |
@@ -134,29 +199,11 @@ set -ag status-right ' #(agent-monitor tmux-status --pane "#{pane_id}" --project
 | `/` | Open the panel command console (`color <name>\|default\|auto`, `follow [on\|off]`, `fit`) |
 | `?` | Toggle shortcuts help |
 
-The `/` command console controls only the panel — nothing is ever sent to the observed session or written under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode`. It supports `color` (`color <name>`, `color default`, `color auto`), `follow` (`follow`, `follow on`, `follow off` to toggle auto-reattach live), and `fit` (re-enables tmux auto-resize and fits the pane).
-
----
-
-## Performance
-
-Measured as process CPU over wall time, as a percentage of one core, via `getrusage(RUSAGE_SELF)`:
-
-| Situation | CPU | Draws / 12 s |
-| --- | --- | --- |
-| Idle session, no live agent | 0.08% | 2 |
-| Idle session, agents working | 0.20% | 48 |
-| Busy session | 0.20% | 48 |
-
-Idle costs almost nothing because the panel does not redraw when nothing changed and nothing is animating. When sub-agents are working, the screen animates even while the main session turn is idle.
-
 ---
 
 ## Configuration & Theme
 
-By default, `agent-monitor` inherits your terminal's foreground and background colors (using named ANSI colors so it stays legible on both light and dark themes).
-
-To customize the initial view, frame rate, or colors, create `$XDG_CONFIG_HOME/agent-monitor/config.toml` (defaults to `~/.config/agent-monitor/config.toml`):
+Create `$XDG_CONFIG_HOME/agent-manager/config.toml` (defaults to `~/.config/agent-manager/config.toml`):
 
 ```toml
 frame_rate = 6
@@ -166,56 +213,46 @@ boxes_only = true      # false to start with the event log visible
 bars = false           # true to show the platform title bar and status bar in log mode
 align = "left"         # "left" | "center" | "right"
 border_info = true     # false to hide the session name on the top border
+
+[memory]
+enabled_by_default = false                  # true to turn on --memory automatically in `launch`
+# vault_dir = "/path/to/custom/memory-vault" # optional override for the Markdown + SQLite vault
 ```
 
-Run `agent-monitor --help` to see all available `[themes.<name>]` color keys (named ANSI colors or `#rrggbb` hex).
+Run `agent-manager --help` to see all available `[themes.<name>]` color keys (named ANSI colors or `#rrggbb` hex).
 
 ---
 
-## Design principles & architecture
+## Architecture & design principles
 
 ### Rules that do not bend
 
-- **Strictly read-only.** Never creates, modifies, or deletes anything under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never opens Antigravity's SQLite WAL databases). Verified by a non-interference test suite comparing directory trees, file sizes, and mtimes.
-- **No invented progress.** Agents do not report completion percentages; any progress bar would be a lie.
-- **Missing fields stay unknown** — never silently replaced with fake defaults.
-- **Color is never the only carrier.** Every status communicated by color also has a text/symbol marker.
-- **Privacy by default.** Prompts and tool outputs enter the log as one-line summaries with omitted size; full payloads never reach the screen.
+- **Strictly read-only over agent data.** Never creates, modifies, or deletes anything under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never opens Antigravity's SQLite WAL databases). Enforced by static source audits and runtime non-interference tests.
+- **Zero network access.** No network crates and no `std::net` across all workspace crates; verified statically and at runtime under `sandbox-exec (deny network*)`.
+- **No invented progress / missing fields stay unknown.** Color is never the sole carrier of state.
 - **Accurate token accounting.** Deduplicates repeated `message.id` usage entries instead of double-counting streaming lines.
 
 ### Workspace layout
 
-Two crates, enforcing strict purity at compile/lint time:
+Four modular crates enforcing strict boundaries at compile and lint time:
 
-| Crate | Responsibility | Dependencies |
+| Crate | Responsibility | Invariants |
 | --- | --- | --- |
-| `domain/` | Events, fold, tree, session, log, state. **Pure**: no I/O, no clock, no terminal. | `chrono` |
-| `app/` | File watching, discovery, CPU meter, CLI, TUI rendering, HD sprite graphics. | `ratatui`, `crossterm`, `serde_json`, `toml`, `libc`, … |
-
-`domain/clippy.toml` forbids `std::fs`, `SystemTime::now`, and `Instant::now` inside `domain`, enforced by `./scripts/lint.sh`.
-
-<details>
-<summary><strong>Deep-dive documentation & specs</strong></summary>
-
-| Path | Contents |
-| --- | --- |
-| `openspec/specs/` | Behavioral specifications (in Portuguese); every scenario maps to a test. |
-| `docs/PLATAFORMA.md` | Measured Claude Code on-disk transcript format and pitfalls. |
-| `docs/PLATAFORMA_ANTIGRAVITY.md` | Measured Antigravity CLI (`agy`) on-disk format and swarm mechanics. |
-| `docs/ACHADOS.md` | The 19 defects caught from the earlier Python prototype, with regression tests. |
-| `docs/DESEMPENHO.md` | Performance analysis and CPU budget targets. |
-| `tests/fixtures/` | Anonymized real transcripts covering deep hierarchies, stopped agents, malformed JSON, and swarms. |
-
-</details>
+| `crates/monitor-domain/` | Monitor events, fold, tree, session, log, state. | **Pure**: no I/O, no clock, no terminal (`clippy.toml` + `dependency_direction` test). |
+| `crates/monitor/` | Strictly read-only transcript observer, discovery, headless summary, config, and TUI. | **Read-only** static audit over `crates/monitor/src`. |
+| `crates/memory/` | Curated Markdown vault (`_global` + `projects/<id>`), SQLite WAL/FTS5/graph index, deterministic briefing, handoffs, agent bundle helpers, and 5-tool stdio MCP server. | Zero network, zero external LLM calls; writes strictly inside vault / `agy-bundle`. |
+| `crates/cli/` | `agent-manager` binary, unified CLI parser, `launch [--memory]` tmux orchestration, `tmux-*` helpers, and `memory`/`mcp` commands. | Thin orchestration over `monitor` and `memory`. |
 
 ---
 
 ## Development
 
 ```sh
+cargo fmt --all --check    # formatting check
+./scripts/lint.sh          # clippy (-D warnings) for monitor-domain and full workspace
 cargo test --workspace     # full test suite
-./scripts/lint.sh          # clippy (warnings denied) for domain and workspace
-cargo fmt --all --check
+cargo build --release --locked
+cargo install --path crates/cli --locked --force
 ```
 
 ## License

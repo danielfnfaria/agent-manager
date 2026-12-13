@@ -24,6 +24,7 @@ panic-test = ["monitor/panic-test"]
 [dependencies]
 monitor-domain = { path = "../monitor-domain" }
 monitor = { path = "../monitor" }
+memory = { path = "../memory" }
 ratatui = "0.30"
 crossterm = "0.29"
 toml = "0.8"
