@@ -14,7 +14,10 @@
 
 use crate::auto_discovery;
 use crate::cli::{StatusColorMode, TmuxStatusOptions};
-use crate::discovery::{ChosenSession, Request, SourceChoice, resolve_all, resolve_with_root};
+use crate::discovery::{
+    ChosenSession, Request, SourceChoice, WaitFilter, resolve_all, resolve_with_root,
+    try_resolve_waiting_all, try_resolve_waiting_with_root,
+};
 use crate::launch;
 use crate::observer::{Observer, STALENESS_INTERVAL, now};
 use crate::opencode::default_opencode_root;
@@ -36,8 +39,8 @@ const INTERRUPTED_GLYPH: char = '✕';
 const UNKNOWN_GLYPH: char = '?';
 const CONNECTOR_GLYPH: char = '┈';
 
-const DIM_CONNECTOR_COLOR: &str = "colour240";
-const DIM_IDLE_COLOR: &str = "colour244";
+const DIM_CONNECTOR_COLOR: &str = "colour245";
+const DIM_IDLE_COLOR: &str = "colour250";
 
 /// One sub-agent dot in the Fluxo B status line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,9 +102,13 @@ pub struct SessionHint {
     pub source: Option<SourceChoice>,
     pub session: Option<String>,
     pub project: Option<PathBuf>,
+    pub wait_new: bool,
+    pub after_ms: Option<i64>,
+    pub exclude_sessions: Vec<String>,
 }
 
-/// Parses `--source`, `--session`, and `--project` from saved `@am_monitor_argv`.
+/// Parses `--source`, `--session`, `--project`, `--wait-new`, `--after`, and `--exclude-session`
+/// from saved `@am_monitor_argv`.
 pub fn extract_session_hint(argv: &[String]) -> SessionHint {
     let mut hint = SessionHint::default();
     let mut iter = argv.iter();
@@ -132,6 +139,23 @@ pub fn extract_session_hint(argv: &[String]) -> SessionHint {
                     }
                 }
             }
+            "--wait-new" => {
+                hint.wait_new = true;
+            }
+            "--after" => {
+                if let Some(val) = iter.next() {
+                    if let Ok(ms) = val.parse::<i64>() {
+                        hint.after_ms = Some(ms);
+                    }
+                }
+            }
+            "--exclude-session" => {
+                if let Some(val) = iter.next() {
+                    if !val.trim().is_empty() {
+                        hint.exclude_sessions.push(val.clone());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -149,8 +173,17 @@ const fn platform_label(platform: SessionPlatform) -> &'static str {
 const fn platform_color(platform: SessionPlatform) -> &'static str {
     match platform {
         SessionPlatform::ClaudeCode => "magenta",
-        SessionPlatform::Antigravity => "blue",
+        SessionPlatform::Antigravity => "cyan",
         SessionPlatform::OpenCode => "green",
+    }
+}
+
+const fn platform_from_source_choice(source: SourceChoice) -> Option<SessionPlatform> {
+    match source {
+        SourceChoice::Claude => Some(SessionPlatform::ClaudeCode),
+        SourceChoice::Antigravity => Some(SessionPlatform::Antigravity),
+        SourceChoice::OpenCode => Some(SessionPlatform::OpenCode),
+        SourceChoice::Auto => None,
     }
 }
 
@@ -194,7 +227,7 @@ fn model_color(model: Option<&str>) -> &'static str {
         Family::Opus => "magenta",
         Family::Sonnet => "cyan",
         Family::Haiku => "green",
-        Family::GeminiPro => "blue",
+        Family::GeminiPro => "colour75",
         Family::GeminiFlash => "yellow",
         Family::Gemini => "cyan",
         Family::Unknown => DIM_IDLE_COLOR,
@@ -340,7 +373,12 @@ fn effective_color_mode(requested: StatusColorMode) -> StatusColorMode {
     }
 }
 
-fn resolve_status_session(opts: &TmuxStatusOptions) -> Option<ChosenSession> {
+enum StatusTarget {
+    Session(ChosenSession),
+    Waiting(SessionPlatform),
+}
+
+fn resolve_status_target(opts: &TmuxStatusOptions) -> Option<StatusTarget> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
 
@@ -393,9 +431,51 @@ fn resolve_status_session(opts: &TmuxStatusOptions) -> Option<ChosenSession> {
         } else {
             None
         };
-        if resolved.is_some() {
-            return resolved;
+        if let Some(chosen) = resolved {
+            return Some(StatusTarget::Session(chosen));
         }
+        return platform_from_source_choice(effective_source).map(StatusTarget::Waiting);
+    }
+
+    // If the launched pane is waiting for a newly created session (`--wait-new`),
+    // filter out pre-launch sessions instead of grabbing an unrelated older session.
+    if hint.wait_new {
+        let req = Request {
+            session: None,
+            project: Some(target_dir.to_path_buf()),
+            current_dir: target_dir.to_path_buf(),
+            file: None,
+        };
+        let filter = WaitFilter {
+            wait_new: true,
+            after_ms: hint.after_ms,
+            exclude_sessions: hint.exclude_sessions.into_iter().collect(),
+        };
+        let resolved = if let Some(root) = &opts.root {
+            try_resolve_waiting_with_root(root, effective_source, &req, &filter)
+                .ok()
+                .flatten()
+        } else if let Some(ref home_dir) = home {
+            let claude_root = home_dir.join(".claude");
+            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
+            let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(home_dir));
+            try_resolve_waiting_all(
+                Some(&claude_root),
+                Some(&agy_root),
+                opencode_root.as_deref(),
+                effective_source,
+                &req,
+                &filter,
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        if let Some(chosen) = resolved {
+            return Some(StatusTarget::Session(chosen));
+        }
+        return platform_from_source_choice(effective_source).map(StatusTarget::Waiting);
     }
 
     let staleness = STALENESS_INTERVAL
@@ -429,7 +509,7 @@ fn resolve_status_session(opts: &TmuxStatusOptions) -> Option<ChosenSession> {
         .ok()?
     };
 
-    Some(detection.chosen)
+    Some(StatusTarget::Session(detection.chosen))
 }
 
 /// Computes the one-line Fluxo B status string for a resolved session.
@@ -448,11 +528,26 @@ pub fn status_for_session(
 /// Entrypoint for `agent-monitor tmux-status`: prints one Fluxo B line to `out`
 /// (or nothing when no session exists for the target directory).
 pub fn run(opts: &TmuxStatusOptions, out: &mut impl Write) -> io::Result<u8> {
-    let Some(chosen) = resolve_status_session(opts) else {
+    let Some(target) = resolve_status_target(opts) else {
         return Ok(0);
     };
     let color_mode = effective_color_mode(opts.color);
-    if let Ok(line) = status_for_session(&chosen, color_mode, opts.max_dots) {
+    let line = match target {
+        StatusTarget::Session(chosen) => {
+            status_for_session(&chosen, color_mode, opts.max_dots).ok()
+        }
+        StatusTarget::Waiting(platform) => Some(format_status(
+            &StatusSnapshot {
+                platform,
+                busy: false,
+                main_model: None,
+                levels: Vec::new(),
+            },
+            color_mode,
+            opts.max_dots,
+        )),
+    };
+    if let Some(line) = line {
         if !line.is_empty() {
             writeln!(out, "{line}")?;
         }
@@ -623,6 +718,46 @@ mod tests {
             Some("11111111-2222-4333-8444-555555555555")
         );
         assert_eq!(hint.project, Some(PathBuf::from("/tmp/repo")));
+        assert!(!hint.wait_new);
+        assert_eq!(hint.after_ms, None);
+        assert!(hint.exclude_sessions.is_empty());
+
+        let agy_argv: Vec<String> = [
+            "--source",
+            "antigravity",
+            "--project",
+            "/tmp/repo",
+            "--wait-new",
+            "--after",
+            "1797163089960",
+            "--exclude-session",
+            "old-1",
+            "--exclude-session",
+            "old-2",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let agy_hint = extract_session_hint(&agy_argv);
+        assert_eq!(agy_hint.source, Some(SourceChoice::Antigravity));
+        assert!(agy_hint.wait_new);
+        assert_eq!(agy_hint.after_ms, Some(1_797_163_089_960));
+        assert_eq!(agy_hint.exclude_sessions, vec!["old-1", "old-2"]);
+    }
+
+    #[test]
+    fn antigravity_and_idle_colors_use_high_contrast_palette() {
+        let snap = StatusSnapshot {
+            platform: SessionPlatform::Antigravity,
+            busy: false,
+            main_model: None,
+            levels: vec![vec![dot(AgentState::Completed, None)]],
+        };
+        let styled = format_status(&snap, StatusColorMode::State, 8);
+        assert!(styled.contains("#[fg=cyan]agy#[fg=default]"), "{styled}");
+        assert!(styled.contains("#[fg=colour250]○#[fg=default]"), "{styled}");
+        assert!(styled.contains("#[fg=colour245]┈#[fg=default]"), "{styled}");
+        assert!(!styled.contains("#[default]"), "{styled}");
     }
 
     #[test]

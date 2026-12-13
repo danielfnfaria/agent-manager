@@ -92,8 +92,8 @@ agent-monitor launch -w claude                   # inside tmux: open a new windo
 agent-monitor launch --toggle-key M-m claude     # customize the tmux prefix keybinding to toggle the footer
 ```
 
-- **Outside tmux**: creates a dedicated tmux session sized to your terminal, enables its tmux status bar with the live agent widget (session-scoped — pass `--no-tmux-status` to start with it hidden), and attaches to it.
-- **Inside tmux**: splits the current pane in place by default and enables the session's tmux status bar widget (pass `-w` / `--new-window` to open a new tmux window instead; `--in-place` / `--here` remains accepted as an explicit alias; pass `--no-tmux-status` to leave your session status bar untouched).
+- **Outside tmux**: creates a dedicated tmux session sized to your terminal, applies a dedicated clean dark status bar (project badge on the left, live Fluxo B agent flow + subtle shortcut hints on the right, strictly session-scoped so global themes like Dracula on other sessions remain untouched — pass `--no-tmux-status` to start with it hidden), and attaches to it.
+- **Inside tmux**: splits the current pane in place by default and prepends the live Fluxo B widget inside its own high-contrast segment before `status-right` (pass `-w` / `--new-window` to open a new tmux window instead; `--in-place` / `--here` remains accepted as an explicit alias; pass `--no-tmux-status` to leave your session status bar untouched).
 - **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
 
 #### Tmux shortcuts registered automatically by `launch`

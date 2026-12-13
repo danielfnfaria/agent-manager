@@ -226,7 +226,13 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         widget_line.contains("set-option -t '<session_id>' status-interval 2"),
         "{widget_line}"
     );
+    assert!(
+        widget_line.contains("set-option -t '<session_id>' status-left"),
+        "{widget_line}"
+    );
+    assert!(widget_line.contains("◆ repo"), "{widget_line}");
     assert!(widget_line.contains("tmux-status --pane"), "{widget_line}");
+    assert!(widget_line.contains("^b A"), "{widget_line}");
     let create_pos = text.find("tmux create:").unwrap();
     let status_pos = text.find("tmux status:").unwrap();
     let footer_pos = text.find("tmux footer:").unwrap();
@@ -1164,12 +1170,13 @@ exit 0
     assert!(log.contains("set-option -t $4 status on"), "{log}");
     assert!(log.contains("set-option -t $4 status-interval 2"), "{log}");
     assert!(
-        log.contains("set-option -t $4 status-right %H:%M #("),
+        log.contains("set-option -t $4 status-right #[fg=colour252,bg=colour235] #("),
         "{log}"
     );
     assert!(log.contains("tmux-status --pane"), "{log}");
+    assert!(log.contains("#[default] %H:%M"), "{log}");
     assert!(
-        log.contains("set-option -t $4 status-right-length 80"),
+        log.contains("set-option -t $4 status-right-length 120"),
         "{log}"
     );
 

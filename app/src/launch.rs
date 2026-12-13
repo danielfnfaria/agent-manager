@@ -26,7 +26,15 @@ pub const DEFAULT_STATUS_KEY: &str = "b";
 /// Default refresh interval (seconds) for the live `tmux-status` widget.
 pub const DEFAULT_STATUS_INTERVAL_SECS: u16 = 2;
 /// Minimum `status-right-length` ensured when wiring the `tmux-status` widget so it isn't truncated.
-const MIN_STATUS_RIGHT_LENGTH: u16 = 80;
+const MIN_STATUS_RIGHT_LENGTH: u16 = 120;
+/// `status-left-length` for the dedicated standalone `launch` status bar.
+const DEDICATED_STATUS_LEFT_LENGTH: u16 = 48;
+/// Base dark charcoal bar style for dedicated standalone `launch` sessions.
+const DEDICATED_STATUS_STYLE: &str = "bg=colour235,fg=colour252";
+/// Minimal window tab format shown only when a standalone session has >1 window.
+const DEDICATED_WINDOW_STATUS_CURRENT_FORMAT: &str = "#[fg=colour255,bg=colour238,bold]#{?#{>:#{session_windows},1}, #I:#W ,}#[fg=colour252,bg=colour235,nobold]";
+const DEDICATED_WINDOW_STATUS_FORMAT: &str =
+    "#[fg=colour245,bg=colour235]#{?#{>:#{session_windows},1}, #I:#W ,}";
 /// Default steady-state footer height when logs are enabled (`--logs`, default).
 pub const DEFAULT_LOGS_FOOTER_HEIGHT: u16 = 13;
 /// Default steady-state footer height when `--boxes-only` is set.
@@ -648,18 +656,25 @@ pub fn build_new_session_args(
     args
 }
 
+/// Builds a strictly session-scoped tmux `set-option -t <session_id> <option> <value>` command.
+///
+/// Never passes `-g` or `-s` so global and other-session options remain untouched.
+pub fn build_session_option_args(session_id: &str, option: &str, value: &str) -> Vec<String> {
+    vec![
+        "set-option".to_owned(),
+        "-t".to_owned(),
+        session_id.to_owned(),
+        option.to_owned(),
+        value.to_owned(),
+    ]
+}
+
 /// Builds the tmux `set-option` arguments to show or hide the status bar for a single session.
 ///
 /// Uses session-scoped `-t <session_id>` with no `-g` or `-s` flag so global and
 /// server options remain untouched.
 pub fn build_set_status_args(session_id: &str, enabled: bool) -> Vec<String> {
-    vec![
-        "set-option".to_owned(),
-        "-t".to_owned(),
-        session_id.to_owned(),
-        "status".to_owned(),
-        if enabled { "on" } else { "off" }.to_owned(),
-    ]
+    build_session_option_args(session_id, "status", if enabled { "on" } else { "off" })
 }
 
 /// Builds the tmux `set-option` arguments to hide the status bar for a single session.
@@ -673,9 +688,17 @@ pub fn build_status_widget(monitor_bin: &Path) -> String {
     format!(" #({bin} tmux-status --pane \"#{{pane_id}}\" --project \"#{{pane_current_path}}\") ")
 }
 
-/// Appends `widget` to an existing tmux `status-right` value if `tmux-status` is not already present.
+/// Wraps `build_status_widget` in an isolated high-contrast dark pill for embedding into
+/// an existing tmux session's `status-right` (e.g. Dracula / powerline themes).
+pub fn build_embedded_status_widget(monitor_bin: &Path) -> String {
+    let widget = build_status_widget(monitor_bin);
+    format!("#[fg=colour252,bg=colour235]{widget}#[default]")
+}
+
+/// Prepends `widget` to an existing tmux `status-right` value if `tmux-status` is not already present.
 ///
-/// Returns `None` when `current` already contains `tmux-status` so repeated launches stay idempotent.
+/// Prepending keeps the widget out of trailing powerline pills (such as Dracula's date/clock block)
+/// and returns `None` when `current` already contains `tmux-status` so repeated launches stay idempotent.
 pub fn merge_status_right(current: &str, widget: &str) -> Option<String> {
     if current.contains("tmux-status") {
         return None;
@@ -683,44 +706,148 @@ pub fn merge_status_right(current: &str, widget: &str) -> Option<String> {
     if current.trim().is_empty() {
         return Some(widget.to_owned());
     }
-    if current.ends_with(' ') {
-        Some(format!("{current}{}", widget.trim_start()))
+    if current.starts_with(' ') || widget.ends_with(' ') {
+        Some(format!("{widget}{current}"))
     } else {
-        Some(format!("{current}{widget}"))
+        Some(format!("{widget} {current}"))
     }
+}
+
+/// Formats a tmux `prefix` option value (e.g. `C-b`, `C-a`) into a compact cheat-sheet token (`^b`, `^a`).
+pub fn format_tmux_prefix_hint(prefix: &str) -> String {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return "^b".to_owned();
+    }
+    if let Some(rest) = trimmed.strip_prefix("C-") {
+        if !rest.is_empty() {
+            return format!("^{rest}");
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn escape_tmux_format_text(text: &str) -> String {
+    text.replace('#', "##")
+}
+
+const fn agent_badge_bg(agent: LaunchAgent) -> &'static str {
+    match agent {
+        LaunchAgent::Antigravity => "colour75",
+        LaunchAgent::Claude => "colour176",
+        LaunchAgent::OpenCode => "colour114",
+    }
+}
+
+/// Builds the left project badge for a dedicated standalone `agent-monitor launch` status bar.
+///
+/// Highlights in warm yellow while tmux `client_prefix` is active for clear shortcut feedback.
+pub fn build_dedicated_status_left(opts: &LaunchOptions) -> String {
+    let raw_project = opts
+        .current_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agent-monitor");
+    let project = escape_tmux_format_text(raw_project);
+    let accent = agent_badge_bg(opts.agent);
+    format!(
+        "#[fg=colour235,bg={accent},bold]#{{?client_prefix,#[bg=colour221],}} ◆ {project} #[fg=colour252,bg=colour235,nobold] "
+    )
+}
+
+/// Builds the subtle right-side shortcut cheat-sheet reflecting only enabled launch keybindings.
+pub fn build_shortcut_hints(opts: &LaunchOptions, prefix_hint: &str) -> String {
+    let prefix = escape_tmux_format_text(prefix_hint);
+    let mut items: Vec<String> = Vec::with_capacity(3);
+    if !opts.no_toggle_key {
+        let key = escape_tmux_format_text(effective_toggle_key(opts));
+        items.push(format!(
+            "#[fg=colour248]{prefix} {key}#[fg=colour244] split"
+        ));
+    }
+    if !opts.no_popup_key {
+        let key = escape_tmux_format_text(effective_popup_key(opts));
+        items.push(format!(
+            "#[fg=colour248]{prefix} {key}#[fg=colour244] popup"
+        ));
+    }
+    if !opts.no_status_key {
+        let key = escape_tmux_format_text(effective_status_key(opts));
+        items.push(format!("#[fg=colour248]{prefix} {key}#[fg=colour244] bar"));
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    format!("#[fg=colour240]│ {} ", items.join("#[fg=colour240] · "))
+}
+
+/// Builds `status-right` for a dedicated standalone `agent-monitor launch` session:
+/// the live Fluxo B widget followed by subtle shortcut hints.
+pub fn build_dedicated_status_right(
+    monitor_bin: &Path,
+    opts: &LaunchOptions,
+    prefix_hint: &str,
+) -> String {
+    let widget = build_status_widget(monitor_bin);
+    let hints = build_shortcut_hints(opts, prefix_hint);
+    if hints.is_empty() {
+        widget
+    } else {
+        format!("{widget}{hints}")
+    }
+}
+
+/// Builds the full set of session-scoped `set-option` commands for a dedicated standalone
+/// `agent-monitor launch` status bar (overrides global themes like Dracula for this session only).
+pub fn build_dedicated_status_bar_commands(
+    session_id: &str,
+    monitor_bin: &Path,
+    opts: &LaunchOptions,
+    prefix_hint: &str,
+) -> Vec<Vec<String>> {
+    let status_left = build_dedicated_status_left(opts);
+    let status_right = build_dedicated_status_right(monitor_bin, opts, prefix_hint);
+    vec![
+        build_set_status_args(session_id, opts.tmux_status),
+        build_status_interval_args(session_id, DEFAULT_STATUS_INTERVAL_SECS),
+        build_session_option_args(session_id, "status-style", DEDICATED_STATUS_STYLE),
+        build_session_option_args(
+            session_id,
+            "status-left-length",
+            &DEDICATED_STATUS_LEFT_LENGTH.to_string(),
+        ),
+        build_session_option_args(session_id, "status-left", &status_left),
+        build_session_option_args(session_id, "window-status-separator", ""),
+        build_session_option_args(
+            session_id,
+            "window-status-current-format",
+            DEDICATED_WINDOW_STATUS_CURRENT_FORMAT,
+        ),
+        build_session_option_args(
+            session_id,
+            "window-status-format",
+            DEDICATED_WINDOW_STATUS_FORMAT,
+        ),
+        build_status_right_length_args(session_id, MIN_STATUS_RIGHT_LENGTH),
+        build_status_right_args(session_id, &status_right),
+    ]
 }
 
 /// Builds the session-scoped tmux `set-option` arguments for `status-interval`.
 pub fn build_status_interval_args(session_id: &str, seconds: u16) -> Vec<String> {
-    vec![
-        "set-option".to_owned(),
-        "-t".to_owned(),
-        session_id.to_owned(),
-        "status-interval".to_owned(),
-        seconds.to_string(),
-    ]
+    build_session_option_args(session_id, "status-interval", &seconds.to_string())
 }
 
 /// Builds the session-scoped tmux `set-option` arguments for `status-right`.
 pub fn build_status_right_args(session_id: &str, value: &str) -> Vec<String> {
-    vec![
-        "set-option".to_owned(),
-        "-t".to_owned(),
-        session_id.to_owned(),
-        "status-right".to_owned(),
-        value.to_owned(),
-    ]
+    build_session_option_args(session_id, "status-right", value)
 }
 
 /// Builds the session-scoped tmux `set-option` arguments for `status-right-length`.
 pub fn build_status_right_length_args(session_id: &str, length: u16) -> Vec<String> {
-    vec![
-        "set-option".to_owned(),
-        "-t".to_owned(),
-        session_id.to_owned(),
-        "status-right-length".to_owned(),
-        length.to_string(),
-    ]
+    build_session_option_args(session_id, "status-right-length", &length.to_string())
 }
 
 /// Builds the tmux `new-window` arguments (when `-w` / `--new-window` is passed inside `$TMUX`).
@@ -1107,13 +1234,29 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
                 format_shell_preview(&tmux_bin, &set_status)
             );
             let interval = build_status_interval_args("<session_id>", DEFAULT_STATUS_INTERVAL_SECS);
-            let widget = build_status_widget(&monitor_bin);
-            let status_right = build_status_right_args("<session_id>", &widget);
-            println!(
-                "tmux status widget: {} && {}",
-                format_shell_preview(&tmux_bin, &interval),
-                format_shell_preview(&tmux_bin, &status_right)
-            );
+            if !inside_tmux {
+                let status_left = build_session_option_args(
+                    "<session_id>",
+                    "status-left",
+                    &build_dedicated_status_left(opts),
+                );
+                let right_val = build_dedicated_status_right(&monitor_bin, opts, "^b");
+                let status_right = build_status_right_args("<session_id>", &right_val);
+                println!(
+                    "tmux status widget: {} && {} && {}",
+                    format_shell_preview(&tmux_bin, &interval),
+                    format_shell_preview(&tmux_bin, &status_left),
+                    format_shell_preview(&tmux_bin, &status_right)
+                );
+            } else {
+                let widget = build_embedded_status_widget(&monitor_bin);
+                let status_right = build_status_right_args("<session_id>", &widget);
+                println!(
+                    "tmux status widget: {} && {}",
+                    format_shell_preview(&tmux_bin, &interval),
+                    format_shell_preview(&tmux_bin, &status_right)
+                );
+            }
         } else if !inside_tmux {
             let hide_status = build_hide_status_args("<session_id>");
             println!(
@@ -1415,23 +1558,36 @@ fn run_tmux_vec_quiet(tmux_bin: &Path, args: &[String]) {
 
 /// Configures the tmux status bar on `session_id` (strictly session-scoped, never `-g`).
 ///
-/// - When `enabled` is `true` (default): enables `status on`, sets `status-interval 2`,
-///   appends the live `agent-monitor tmux-status` widget to `status-right` (idempotently),
-///   and ensures `status-right-length >= 80`.
-/// - When `enabled` is `false` (`--no-tmux-status`): on standalone sessions hides `status off`
-///   while still wiring the widget so toggling it on later works immediately; inside an
-///   existing tmux session leaves the session status bar untouched.
+/// - **Standalone sessions** (`standalone == true`): applies a dedicated, clean dark status bar
+///   with the project badge on the left, Fluxo B live widget + subtle shortcut hints on the right,
+///   and minimal window tabs (shown only when >1 window exists), overriding global themes such as
+///   Dracula for this session only. When `--no-tmux-status` is passed, sets `status off` while still
+///   applying the dedicated layout so toggling on with `prefix + b` reveals it immediately.
+/// - **Existing tmux sessions** (`standalone == false`): when enabled (default), preserves the
+///   user's existing status bar and prepends the Fluxo B widget inside its own high-contrast dark
+///   segment before `status-right` (idempotently) with `status-right-length >= 120`. When
+///   `--no-tmux-status` is passed, leaves the existing session status bar untouched.
 fn configure_session_status_bar(
     tmux_bin: &Path,
     session_id: &str,
     monitor_bin: &Path,
-    enabled: bool,
+    opts: &LaunchOptions,
     standalone: bool,
 ) {
-    if !enabled && !standalone {
+    if standalone {
+        let prefix_raw = query_session_option(tmux_bin, session_id, "prefix").unwrap_or_default();
+        let prefix_hint = format_tmux_prefix_hint(&prefix_raw);
+        for cmd in build_dedicated_status_bar_commands(session_id, monitor_bin, opts, &prefix_hint)
+        {
+            run_tmux_vec_quiet(tmux_bin, &cmd);
+        }
         return;
     }
-    let status_args = build_set_status_args(session_id, enabled);
+
+    if !opts.tmux_status {
+        return;
+    }
+    let status_args = build_set_status_args(session_id, true);
     run_tmux_vec_quiet(tmux_bin, &status_args);
 
     let interval_args = build_status_interval_args(session_id, DEFAULT_STATUS_INTERVAL_SECS);
@@ -1439,7 +1595,7 @@ fn configure_session_status_bar(
 
     let current_right =
         query_session_option(tmux_bin, session_id, "status-right").unwrap_or_default();
-    let widget = build_status_widget(monitor_bin);
+    let widget = build_embedded_status_widget(monitor_bin);
     if let Some(merged) = merge_status_right(&current_right, &widget) {
         let right_args = build_status_right_args(session_id, &merged);
         run_tmux_vec_quiet(tmux_bin, &right_args);
@@ -1608,13 +1764,7 @@ fn run_new_session(
     let agent_pid = parts.next().and_then(|s| s.parse::<u32>().ok());
     // Configure the tmux status bar on the new standalone session before splitting the footer
     // (active by default with the live `tmux-status` widget; `--no-tmux-status` starts hidden).
-    configure_session_status_bar(
-        ctx.tmux_bin,
-        session_id,
-        ctx.monitor_bin,
-        ctx.opts.tmux_status,
-        true,
-    );
+    configure_session_status_bar(ctx.tmux_bin, session_id, ctx.monitor_bin, ctx.opts, true);
     let available_rows = size.1.saturating_sub(u16::from(ctx.opts.tmux_status));
     let initial_height = compute_initial_height(ctx.opts, available_rows);
 
@@ -1657,13 +1807,7 @@ fn run_new_window(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Str
     };
     let agent_pid = parts.next().and_then(|s| s.parse::<u32>().ok());
     if let Some(session_id) = query_pane_session_id(ctx.tmux_bin, agent_pane) {
-        configure_session_status_bar(
-            ctx.tmux_bin,
-            &session_id,
-            ctx.monitor_bin,
-            ctx.opts.tmux_status,
-            false,
-        );
+        configure_session_status_bar(ctx.tmux_bin, &session_id, ctx.monitor_bin, ctx.opts, false);
     }
     let initial_height = compute_initial_height(ctx.opts, win_rows);
 
@@ -1769,13 +1913,7 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
         },
     );
     if let Some(session_id) = query_pane_session_id(ctx.tmux_bin, &current_pane) {
-        configure_session_status_bar(
-            ctx.tmux_bin,
-            &session_id,
-            ctx.monitor_bin,
-            ctx.opts.tmux_status,
-            false,
-        );
+        configure_session_status_bar(ctx.tmux_bin, &session_id, ctx.monitor_bin, ctx.opts, false);
     }
     install_toggle_keybinding(ctx.tmux_bin, ctx.monitor_bin, ctx.opts);
     install_popup_keybinding(ctx.tmux_bin, ctx.monitor_bin, ctx.opts);
@@ -2648,26 +2786,92 @@ mod tests {
             "{widget_spaced}"
         );
 
+        let embedded = build_embedded_status_widget(Path::new("/usr/local/bin/agent-monitor"));
+        assert!(
+            embedded.starts_with("#[fg=colour252,bg=colour235]"),
+            "{embedded}"
+        );
+        assert!(embedded.ends_with("#[default]"), "{embedded}");
+        assert!(embedded.contains(&widget), "{embedded}");
+
         // Empty status-right -> widget alone.
-        assert_eq!(merge_status_right("", &widget), Some(widget.clone()));
-        assert_eq!(merge_status_right("   ", &widget), Some(widget.clone()));
-        // Existing status-right -> appended cleanly without double space.
+        assert_eq!(merge_status_right("", &embedded), Some(embedded.clone()));
+        assert_eq!(merge_status_right("   ", &embedded), Some(embedded.clone()));
+        // Existing status-right -> prepended cleanly before trailing powerline pills.
         assert_eq!(
-            merge_status_right("%H:%M", &widget).as_deref(),
-            Some(format!("%H:%M{widget}").as_str())
+            merge_status_right("%H:%M", &embedded).as_deref(),
+            Some(format!("{embedded} %H:%M").as_str())
         );
         assert_eq!(
-            merge_status_right("%H:%M ", &widget).as_deref(),
-            Some(format!("%H:%M {}", widget.trim_start()).as_str())
+            merge_status_right(" %H:%M", &embedded).as_deref(),
+            Some(format!("{embedded} %H:%M").as_str())
         );
         // Already contains `tmux-status` -> idempotent None.
         assert_eq!(
             merge_status_right(
                 "%H:%M #(agent-monitor tmux-status --pane \"#{pane_id}\")",
-                &widget
+                &embedded
             ),
             None
         );
+
+        // Prefix hint formatting.
+        assert_eq!(format_tmux_prefix_hint("C-b"), "^b");
+        assert_eq!(format_tmux_prefix_hint("C-a"), "^a");
+        assert_eq!(format_tmux_prefix_hint(""), "^b");
+        assert_eq!(format_tmux_prefix_hint("M-Space"), "M-Space");
+
+        // Dedicated standalone status bar: clean left badge, Fluxo B + shortcut hints on right,
+        // and every command strictly session-scoped (`-t $3`, never `-g` or `-s`).
+        let mut opts = base_opts(LaunchAgent::Antigravity);
+        opts.current_dir = PathBuf::from("/Users/dev/my-project");
+        let left = build_dedicated_status_left(&opts);
+        assert!(left.contains("◆ my-project"), "{left}");
+        assert!(left.contains("colour75"), "{left}");
+        assert!(left.contains("client_prefix"), "{left}");
+
+        let hints = build_shortcut_hints(&opts, "^b");
+        assert!(hints.contains("^b a"), "{hints}");
+        assert!(hints.contains("split"), "{hints}");
+        assert!(hints.contains("^b A"), "{hints}");
+        assert!(hints.contains("popup"), "{hints}");
+        assert!(hints.contains("^b b"), "{hints}");
+        assert!(hints.contains("bar"), "{hints}");
+
+        let mut no_hints_opts = opts.clone();
+        no_hints_opts.no_toggle_key = true;
+        no_hints_opts.no_popup_key = true;
+        no_hints_opts.no_status_key = true;
+        assert!(build_shortcut_hints(&no_hints_opts, "^b").is_empty());
+
+        let cmds = build_dedicated_status_bar_commands(
+            "$3",
+            Path::new("/usr/local/bin/agent-monitor"),
+            &opts,
+            "^b",
+        );
+        assert_eq!(cmds.len(), 10);
+        for cmd in &cmds {
+            assert_eq!(cmd[0], "set-option");
+            assert_eq!(cmd[1], "-t");
+            assert_eq!(cmd[2], "$3");
+            assert!(!cmd.contains(&"-g".to_owned()), "{cmd:?}");
+            assert!(!cmd.contains(&"-s".to_owned()), "{cmd:?}");
+        }
+        assert!(cmds.iter().any(|c| c[3] == "status" && c[4] == "on"));
+        assert!(
+            cmds.iter()
+                .any(|c| c[3] == "status-style" && c[4] == DEDICATED_STATUS_STYLE)
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| c[3] == "status-left" && c[4].contains("◆ my-project"))
+        );
+        assert!(cmds.iter().any(|c| c[3] == "status-right"
+            && c[4].contains("tmux-status")
+            && c[4].contains("^b A")));
+        assert!(cmds.iter().any(|c| c[3] == "window-status-current-format"));
+        assert!(cmds.iter().any(|c| c[3] == "window-status-format"));
 
         // Session-scoped status interval / right / right-length builders never pass `-g`.
         assert_eq!(
@@ -2679,8 +2883,8 @@ mod tests {
             vec!["set-option", "-t", "$3", "status-right", &widget]
         );
         assert_eq!(
-            build_status_right_length_args("$3", 80),
-            vec!["set-option", "-t", "$3", "status-right-length", "80"]
+            build_status_right_length_args("$3", 120),
+            vec!["set-option", "-t", "$3", "status-right-length", "120"]
         );
 
         // Status bar toggle keybinding is session-scoped (no `-g`) and guards user bindings.
