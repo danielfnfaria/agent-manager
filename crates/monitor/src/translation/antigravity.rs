@@ -535,7 +535,10 @@ fn arg_string(args: &Value, key: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-const ARGUMENT_FIELDS: [&str; 16] = [
+const ARGUMENT_FIELDS: [&str; 19] = [
+    "ToolName",
+    "tool_name",
+    "toolName",
     "toolSummary",
     "CommandLine",
     "Path",

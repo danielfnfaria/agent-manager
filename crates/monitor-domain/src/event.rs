@@ -30,6 +30,14 @@ impl Tokens {
             cache_creation: self.cache_creation.saturating_add(other.cache_creation),
         }
     }
+
+    /// Combined token total across input, output, and cache buckets (saturating).
+    pub const fn total(self) -> u64 {
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_creation)
+    }
 }
 
 /// Session color chosen with `/color`. Holds the **name**, never the RGB value:

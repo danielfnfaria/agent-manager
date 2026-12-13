@@ -77,7 +77,7 @@ usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|openco
        agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]
        agent-manager tmux-toggle [PANE_ID]
        agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
-       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]
+       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]
        agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
        agent-manager --help | --version
 ```
@@ -195,6 +195,8 @@ bind-key b if-shell -F '#{==:#{status},off}' 'set-option status on' 'set-option 
 set -g status-interval 2
 set -ag status-right ' #(agent-manager tmux-status --pane "#{pane_id}" --project "#{pane_current_path}") '
 ```
+
+The live `tmux-status` widget renders the Fluxo B agent flow alongside current session metadata (abbreviated model, accumulated tokens, session title or short ID, git branch) and read-only curated memory status (`mem on`/`mem off`, project+global page counts, pending handoffs `⚑N`, and live session memory call count `Nops`). Pass `--no-session` or `--no-memory` to hide either segment, or `--vault DIR` to point at a custom memory vault.
 
 ---
 

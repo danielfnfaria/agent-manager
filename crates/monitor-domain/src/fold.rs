@@ -16,6 +16,80 @@ use crate::tree::{Call, Resolutions, Tree};
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::{HashMap, HashSet};
 
+/// Counts of `agent-memory` MCP tool invocations observed across a session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryCallCounts {
+    pub brief: usize,
+    pub search: usize,
+    pub read: usize,
+    pub write: usize,
+    pub handoff: usize,
+}
+
+impl MemoryCallCounts {
+    pub const ZERO: Self = Self {
+        brief: 0,
+        search: 0,
+        read: 0,
+        write: 0,
+        handoff: 0,
+    };
+
+    pub const fn total(self) -> usize {
+        self.brief
+            .saturating_add(self.search)
+            .saturating_add(self.read)
+            .saturating_add(self.write)
+            .saturating_add(self.handoff)
+    }
+
+    pub const fn saturating_add(self, other: Self) -> Self {
+        Self {
+            brief: self.brief.saturating_add(other.brief),
+            search: self.search.saturating_add(other.search),
+            read: self.read.saturating_add(other.read),
+            write: self.write.saturating_add(other.write),
+            handoff: self.handoff.saturating_add(other.handoff),
+        }
+    }
+
+    fn bump(&mut self, canonical_tool: &str) {
+        match canonical_tool {
+            "memory_brief" => self.brief = self.brief.saturating_add(1),
+            "memory_search" => self.search = self.search.saturating_add(1),
+            "memory_read" => self.read = self.read.saturating_add(1),
+            "memory_write" => self.write = self.write.saturating_add(1),
+            "memory_handoff" => self.handoff = self.handoff.saturating_add(1),
+            _ => {}
+        }
+    }
+}
+
+/// Maps any raw MCP tool identifier (bare or server-prefixed) to one of the
+/// 5 canonical `agent-memory` tool names.
+pub fn classify_memory_tool_name(raw_name: &str) -> Option<&'static str> {
+    let trimmed = raw_name.trim().to_ascii_lowercase();
+    [
+        "memory_brief",
+        "memory_search",
+        "memory_read",
+        "memory_write",
+        "memory_handoff",
+    ]
+    .into_iter()
+    .find(|&canonical| {
+        if trimmed == canonical {
+            return true;
+        }
+        trimmed.strip_suffix(canonical).is_some_and(|prefix| {
+            prefix.ends_with("__")
+                || prefix.ends_with('_')
+                || prefix.ends_with(':')
+                || prefix.ends_with('/')
+        })
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionState {
     session: Option<SessionId>,
@@ -36,6 +110,8 @@ pub struct SessionState {
     turn: Turn,
     /// Totals per origin; the session total is the sum.
     tokens: HashMap<Origin, Tokens>,
+    /// Memory MCP tool invocations per origin; cleared per origin on transcript restart.
+    memory_calls: HashMap<Origin, MemoryCallCounts>,
     /// `message.id`s already counted, per origin: consumption is per distinct
     /// message, not per line (D5: summing per line inflates the total ~2.5x).
     seen_messages: HashMap<Origin, HashSet<MessageId>>,
@@ -70,6 +146,7 @@ impl SessionState {
             auto_title: None,
             turn: Turn::new(),
             tokens: HashMap::new(),
+            memory_calls: HashMap::new(),
             seen_messages: HashMap::new(),
             unrecognized: HashMap::new(),
             activity: HashMap::new(),
@@ -143,6 +220,13 @@ impl SessionState {
             .fold(Tokens::ZERO, |total, t| total.saturating_add(*t))
     }
 
+    /// Total `agent-memory` MCP tool invocations observed across main and subagent transcripts.
+    pub fn memory_calls(&self) -> MemoryCallCounts {
+        self.memory_calls
+            .values()
+            .fold(MemoryCallCounts::ZERO, |acc, c| acc.saturating_add(*c))
+    }
+
     pub fn tokens_for_origin(&self, origin: &Origin) -> Tokens {
         self.tokens.get(origin).copied().unwrap_or(Tokens::ZERO)
     }
@@ -164,6 +248,7 @@ impl SessionState {
     /// (identifier, model, turn...).
     pub fn discard_origin(&mut self, origin: &Origin) {
         self.tokens.remove(origin);
+        self.memory_calls.remove(origin);
         self.seen_messages.remove(origin);
         self.unrecognized.remove(origin);
         self.calls.retain(|_, c| &c.origin != origin);
@@ -285,6 +370,18 @@ impl SessionState {
                     }
                 }
                 self.count(origin, message.as_ref(), tokens.as_ref());
+                if let Some(canonical) = classify_memory_tool_name(name).or_else(|| {
+                    if name.to_ascii_lowercase().contains("mcp") {
+                        argument.as_deref().and_then(classify_memory_tool_name)
+                    } else {
+                        None
+                    }
+                }) {
+                    self.memory_calls
+                        .entry(origin.clone())
+                        .or_default()
+                        .bump(canonical);
+                }
                 // Tool name and, when there is one, the argument preview.
                 let text = match argument {
                     Some(a) => format!("{name} {a}"),
@@ -1047,5 +1144,47 @@ mod tests {
         // Discarding main resets both custom and auto titles.
         e.discard_origin(&Origin::Main);
         assert_eq!(e.session_title(), None);
+    }
+
+    #[test]
+    fn memory_calls_track_direct_prefixed_and_mcp_dispatcher_tools_and_reset_on_discard() {
+        let mut e = SessionState::default();
+        let sub = Origin::Subagent(AgentId::new("a1"));
+        let tool = |name: &str, arg: Option<&str>| Event::ToolUseStart {
+            timestamp: t(1),
+            tool_use: ToolUseId::new("tu"),
+            name: name.to_owned(),
+            argument: arg.map(str::to_owned),
+            model: None,
+            message: None,
+            tokens: None,
+        };
+
+        e.apply(
+            &Origin::Main,
+            &tool("mcp__agent-memory__memory_brief", None),
+        );
+        e.apply(&Origin::Main, &tool("call_mcp_tool", Some("memory_search")));
+        e.apply(&Origin::Main, &tool("agent-memory:memory_read", None));
+        e.apply(&Origin::Main, &tool("Bash", Some("memory_write"))); // non-MCP tool: ignored
+        e.apply(&sub, &tool("memory_write", None));
+        e.apply(&sub, &tool("agent-memory/memory_handoff", None));
+
+        let counts = e.memory_calls();
+        assert_eq!(counts.brief, 1);
+        assert_eq!(counts.search, 1);
+        assert_eq!(counts.read, 1);
+        assert_eq!(counts.write, 1);
+        assert_eq!(counts.handoff, 1);
+        assert_eq!(counts.total(), 5);
+
+        e.discard_origin(&Origin::Main);
+        let after_discard = e.memory_calls();
+        assert_eq!(after_discard.brief, 0);
+        assert_eq!(after_discard.search, 0);
+        assert_eq!(after_discard.read, 0);
+        assert_eq!(after_discard.write, 1);
+        assert_eq!(after_discard.handoff, 1);
+        assert_eq!(after_discard.total(), 2);
     }
 }

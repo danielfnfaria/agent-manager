@@ -14,7 +14,7 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
 
 pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
@@ -28,7 +28,7 @@ pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-manager tmux-toggle [PANE_ID]"
 pub const TMUX_POPUP_USAGE: &str =
     "usage: agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]";
 
-pub const TMUX_STATUS_USAGE: &str = "usage: agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]";
+pub const TMUX_STATUS_USAGE: &str = "usage: agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]";
 
 /// Default number of visible log lines in the tmux footer.
 pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
@@ -150,8 +150,11 @@ pub struct TmuxStatusOptions {
     pub current_dir: PathBuf,
     pub source: SourceChoice,
     pub root: Option<PathBuf>,
+    pub vault: Option<PathBuf>,
     pub color: StatusColorMode,
     pub max_dots: usize,
+    pub show_session: bool,
+    pub show_memory: bool,
 }
 
 /// Panel-specific runtime options.
@@ -447,9 +450,10 @@ pub fn tmux_popup_help_text() -> String {
 
 pub fn tmux_status_help_text() -> String {
     format!(
-        "agent-manager tmux-status: print a compact, read-only Fluxo B agent flow widget\n\
-         for the tmux status bar (e.g. `agy ◉┈●●○`), printing nothing when no session\n\
-         exists for the target project.\n\
+        "agent-manager tmux-status: print a compact, read-only Fluxo B agent flow,\n\
+         session metadata, and curated memory summary widget for the tmux status bar\n\
+         (e.g. `agy ◉┈●●○ · gem-4-neon · 42.3k tok · fix-auth │ mem on 12p+3g ⚑1 · 3ops`),\n\
+         printing nothing when no session exists for the target project.\n\
          \n\
          {TMUX_STATUS_USAGE}\n\
          \n\
@@ -458,14 +462,18 @@ pub fn tmux_status_help_text() -> String {
          \x20 ○  main idle / sub-agent done\n\
          \x20 ✕  sub-agent interrupted    ?  sub-agent unknown\n\
          \x20 ┈  delegation connector between tree depths\n\
+         \x20 ⎇  session git branch       ⚑  pending project memory handoffs\n\
          \n\
          Options:\n\
-         \x20 --pane PANE_ID       tmux pane ID (reads launch binding or pane_current_path)\n\
+         \x20 --pane PANE_ID       tmux pane ID (reads launch binding, memory flag, or pane_current_path)\n\
          \x20 --project DIR        project directory to inspect (defaults to pane path or cwd)\n\
          \x20 --source KIND        session source: auto (default), claude, antigravity, or opencode\n\
          \x20 --root DIR           override data root directory (read-only)\n\
+         \x20 --vault DIR          override memory vault directory (read-only)\n\
          \x20 --color MODE         dot coloring: state (default), model, or none\n\
          \x20 --max-dots N         maximum sub-agent dots before `+N` overflow (default {DEFAULT_STATUS_MAX_DOTS})\n\
+         \x20 --no-session         omit session metadata (model, tokens, title/id, git branch)\n\
+         \x20 --no-memory          omit memory vault and session memory usage summary\n\
          \x20 -h, --help           show this help\n\
          \n\
          ~/.tmux.conf example:\n\
@@ -773,8 +781,11 @@ fn parse_tmux_status(
     let mut project: Option<PathBuf> = None;
     let mut source = SourceChoice::Auto;
     let mut root: Option<PathBuf> = None;
+    let mut vault: Option<PathBuf> = None;
     let mut color = StatusColorMode::State;
     let mut max_dots = DEFAULT_STATUS_MAX_DOTS;
+    let mut show_session = true;
+    let mut show_memory = true;
 
     while let Some(token) = args.next() {
         let mut value = || {
@@ -801,11 +812,23 @@ fn parse_tmux_status(
             "--root" => {
                 root = Some(PathBuf::from(value()?));
             }
+            "--vault" => {
+                let raw = value()?;
+                if !raw.trim().is_empty() {
+                    vault = Some(PathBuf::from(raw));
+                }
+            }
             "--color" => {
                 color = parse_status_color(&value()?)?;
             }
             "--max-dots" => {
                 max_dots = parse_positive_u16("--max-dots", &value()?, TMUX_STATUS_USAGE)? as usize;
+            }
+            "--no-session" => {
+                show_session = false;
+            }
+            "--no-memory" => {
+                show_memory = false;
             }
             other if other.starts_with('-') => {
                 return Err(format!(
@@ -824,8 +847,11 @@ fn parse_tmux_status(
         current_dir,
         source,
         root,
+        vault,
         color,
         max_dots,
+        show_session,
+        show_memory,
     }))
 }
 
@@ -2521,8 +2547,11 @@ mod tests {
         assert_eq!(o.pane_id, None);
         assert_eq!(o.project, None);
         assert_eq!(o.source, SourceChoice::Auto);
+        assert_eq!(o.vault, None);
         assert_eq!(o.color, StatusColorMode::State);
         assert_eq!(o.max_dots, DEFAULT_STATUS_MAX_DOTS);
+        assert!(o.show_session);
+        assert!(o.show_memory);
 
         let Ok(Command::TmuxStatus(o)) = parse_args(&[
             "tmux-status",
@@ -2532,18 +2561,25 @@ mod tests {
             "/tmp/repo",
             "--source",
             "agy",
+            "--vault",
+            "/tmp/vault",
             "--color",
             "model",
             "--max-dots",
             "6",
+            "--no-session",
+            "--no-memory",
         ]) else {
             panic!("expected tmux-status");
         };
         assert_eq!(o.pane_id.as_deref(), Some("%7"));
         assert_eq!(o.project, Some(PathBuf::from("/tmp/repo")));
         assert_eq!(o.source, SourceChoice::Antigravity);
+        assert_eq!(o.vault, Some(PathBuf::from("/tmp/vault")));
         assert_eq!(o.color, StatusColorMode::Model);
         assert_eq!(o.max_dots, 6);
+        assert!(!o.show_session);
+        assert!(!o.show_memory);
 
         assert!(matches!(
             parse_args(&["tmux-status", "-h"]),

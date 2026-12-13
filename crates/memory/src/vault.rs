@@ -20,6 +20,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 static HANDOFF_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Lightweight read-only inventory snapshot of a project's memory vault scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectVaultSummary {
+    pub project_pages: usize,
+    pub global_pages: usize,
+    pub pending_handoffs: usize,
+}
+
 /// Fingerprint and path metadata for a single `.md` file discovered on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskFile {
@@ -411,6 +419,28 @@ impl Vault {
                 .then_with(|| b.id.cmp(&a.id))
         });
         Ok(handoffs)
+    }
+
+    /// Returns a fast, strictly read-only summary of curated pages and pending
+    /// handoffs for `project_id` (+ `_global`). Never creates directories or
+    /// writes any files on disk.
+    pub fn project_summary(&self, project_id: &str) -> ProjectVaultSummary {
+        if !self.root.is_dir() || validate_project_id(project_id).is_err() {
+            return ProjectVaultSummary::default();
+        }
+        let mut summary = ProjectVaultSummary::default();
+        if let Ok(files) = self.scan_disk_files(project_id) {
+            for file in files {
+                match file.scope {
+                    Scope::Project => summary.project_pages += 1,
+                    Scope::Global => summary.global_pages += 1,
+                }
+            }
+        }
+        if let Ok(pending) = self.list_handoffs(project_id, false) {
+            summary.pending_handoffs = pending.len();
+        }
+        summary
     }
 
     /// Scans `_global/` and `projects/<project_id>/` (excluding `_handoffs/`)

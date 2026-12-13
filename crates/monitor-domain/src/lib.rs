@@ -13,7 +13,7 @@ pub mod tree;
 
 pub use agent::{AgentMeta, AgentNode, AgentState, Origin};
 pub use event::{Event, SessionColor, SessionPlatform, Tokens};
-pub use fold::SessionState;
+pub use fold::{MemoryCallCounts, SessionState, classify_memory_tool_name};
 pub use ids::{AgentId, MessageId, SessionId, ToolUseId};
 pub use log::{Log, LogEntry, LogKind};
 pub use session::{Turn, session_busy};

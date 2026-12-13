@@ -1179,8 +1179,9 @@ exit 0
     );
     assert!(log.contains("tmux-status --pane"), "{log}");
     assert!(log.contains("#[default] %H:%M"), "{log}");
+    assert!(log.contains("set-option -p -t %7 @am_memory off"), "{log}");
     assert!(
-        log.contains("set-option -t $4 status-right-length 120"),
+        log.contains("set-option -t $4 status-right-length 160"),
         "{log}"
     );
 
@@ -1418,4 +1419,210 @@ fn wait_new_ignores_updated_older_sessions_when_unexcluded_across_all_platforms(
     .unwrap()
     .expect("should match brand-new OpenCode session");
     assert_eq!(found_oc.session.as_str(), "ses_brand_new");
+}
+
+#[test]
+fn tmux_status_binary_reports_session_and_memory_info_read_only() {
+    use memory::{
+        CreateHandoffInput, Kind, MemoryStore, Scope, WritePageInput, resolve_project_id,
+    };
+    use monitor::discovery::project_dir_name;
+    use std::fs;
+
+    let tmp = TempDir::new();
+    let project = tmp.path().join("repo");
+    fs::create_dir_all(&project).unwrap();
+
+    let claude_root = tmp.path().join("claude");
+    let proj_sessions = claude_root
+        .join("projects")
+        .join(project_dir_name(&project.to_string_lossy()));
+    fs::create_dir_all(&proj_sessions).unwrap();
+
+    let session_id = "abcdef12-3456-4789-8abc-def012345678";
+    let transcript = proj_sessions.join(format!("{session_id}.jsonl"));
+    let lines = [
+        format!(
+            r#"{{"type":"user","timestamp":"2026-12-13T12:00:00Z","sessionId":"{session_id}","cwd":"{}","gitBranch":"feat/taskbar","message":{{"role":"user","content":"Check memory"}}}}"#,
+            project.display()
+        ),
+        format!(
+            r#"{{"type":"custom-title","sessionId":"{session_id}","customTitle":"tmux-info"}}"#
+        ),
+        r#"{"type":"assistant","timestamp":"2026-12-13T12:00:01Z","message":{"id":"msg_1","model":"claude-opus-4-6","usage":{"input_tokens":12000,"output_tokens":450,"cache_read_input_tokens":30000,"cache_creation_input_tokens":0},"content":[{"type":"tool_use","id":"tu_1","name":"mcp__agent-memory__memory_brief","input":{}}]}}"#.to_owned(),
+        r#"{"type":"assistant","timestamp":"2026-12-13T12:00:02Z","message":{"id":"msg_2","model":"claude-opus-4-6","usage":{"input_tokens":500,"output_tokens":200,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[{"type":"tool_use","id":"tu_2","name":"mcp__agent-memory__memory_read","input":{"ref":"project:notes/arch.md"}}]}}"#.to_owned(),
+        r#"{"type":"system","subtype":"turn_duration","timestamp":"2026-12-13T12:00:03Z","durationMs":2000}"#.to_owned(),
+    ];
+    fs::write(&transcript, format!("{}\n", lines.join("\n"))).unwrap();
+
+    let vault_dir = tmp.path().join("vault");
+    let store = MemoryStore::open(&vault_dir).unwrap();
+    let pid = resolve_project_id(&project);
+    for (slug, kind) in [("arch", Kind::Note), ("adr-1", Kind::Decision)] {
+        store
+            .write_page(
+                &pid,
+                WritePageInput {
+                    scope: Scope::Project,
+                    kind,
+                    slug: slug.to_owned(),
+                    title: slug.to_owned(),
+                    summary: "Summary".to_owned(),
+                    body: "Body".to_owned(),
+                    tags: vec![],
+                    links: vec![],
+                    expires_at: None,
+                },
+            )
+            .unwrap();
+    }
+    store
+        .write_page(
+            &pid,
+            WritePageInput {
+                scope: Scope::Global,
+                kind: Kind::Rule,
+                slug: "style".to_owned(),
+                title: "Style".to_owned(),
+                summary: "Summary".to_owned(),
+                body: "Body".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+    store
+        .create_handoff(
+            &pid,
+            CreateHandoffInput {
+                title: "Next step".to_owned(),
+                summary: "Finish wiring".to_owned(),
+                next_steps: vec![],
+                files: vec![],
+                from_agent: Some("claude".to_owned()),
+            },
+        )
+        .unwrap();
+
+    // 1. Default output includes Fluxo B + session metadata + memory summary.
+    let out = binary()
+        .args([
+            "tmux-status",
+            "--source",
+            "claude",
+            "--root",
+            &claude_root.to_string_lossy(),
+            "--project",
+            &project.to_string_lossy(),
+            "--vault",
+            &vault_dir.to_string_lossy(),
+            "--color",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert_eq!(
+        line,
+        "claude ○ · opus-4.6 · 43.2k tok · tmux-info · ⎇ feat/taskbar │ mem 2p+1g ⚑1 · 2ops"
+    );
+
+    // 2. `--no-memory` omits memory segment, keeps session metadata.
+    let out = binary()
+        .args([
+            "tmux-status",
+            "--source",
+            "claude",
+            "--root",
+            &claude_root.to_string_lossy(),
+            "--project",
+            &project.to_string_lossy(),
+            "--vault",
+            &vault_dir.to_string_lossy(),
+            "--color",
+            "none",
+            "--no-memory",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert_eq!(
+        line,
+        "claude ○ · opus-4.6 · 43.2k tok · tmux-info · ⎇ feat/taskbar"
+    );
+
+    // 3. `--no-session` omits session metadata, keeps memory segment.
+    let out = binary()
+        .args([
+            "tmux-status",
+            "--source",
+            "claude",
+            "--root",
+            &claude_root.to_string_lossy(),
+            "--project",
+            &project.to_string_lossy(),
+            "--vault",
+            &vault_dir.to_string_lossy(),
+            "--color",
+            "none",
+            "--no-session",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert_eq!(line, "claude ○ │ mem 2p+1g ⚑1 · 2ops");
+
+    // 4. `--no-session --no-memory` emits pure compact Fluxo B.
+    let out = binary()
+        .args([
+            "tmux-status",
+            "--source",
+            "claude",
+            "--root",
+            &claude_root.to_string_lossy(),
+            "--project",
+            &project.to_string_lossy(),
+            "--color",
+            "none",
+            "--no-session",
+            "--no-memory",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert_eq!(line, "claude ○");
+
+    // 5. Missing vault directory is never created by `tmux-status`.
+    let missing_vault = tmp.path().join("never-created-vault");
+    let out = binary()
+        .args([
+            "tmux-status",
+            "--source",
+            "claude",
+            "--root",
+            &claude_root.to_string_lossy(),
+            "--project",
+            &project.to_string_lossy(),
+            "--vault",
+            &missing_vault.to_string_lossy(),
+            "--color",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        !missing_vault.exists(),
+        "tmux-status must remain strictly read-only and never create vault dirs"
+    );
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert_eq!(
+        line,
+        "claude ○ · opus-4.6 · 43.2k tok · tmux-info · ⎇ feat/taskbar │ mem · 2ops"
+    );
 }

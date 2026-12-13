@@ -466,3 +466,98 @@ fn briefing_budget_clamping_precedence_and_handoff_lifecycle() {
     assert_eq!(brief_clean.stats.pending_handoffs, 0);
     assert!(!brief_clean.rendered.contains("## Pending Handoffs"));
 }
+
+#[test]
+fn project_summary_is_strictly_read_only_and_counts_pages_and_pending_handoffs() {
+    use memory::{ProjectVaultSummary, Vault};
+
+    let tmp = TempDir::new("summary");
+    let missing_root = tmp.path().join("does-not-exist");
+    let missing_vault = Vault::new(missing_root.clone());
+    assert_eq!(
+        missing_vault.project_summary("acme--demo"),
+        ProjectVaultSummary::default()
+    );
+    assert!(
+        !missing_root.exists(),
+        "project_summary must never create a missing vault directory"
+    );
+
+    let vault_root = tmp.path().join("vault");
+    let store = MemoryStore::open(&vault_root).unwrap();
+    store
+        .write_page(
+            "acme--demo",
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Decision,
+                slug: "d1".to_owned(),
+                title: "D1".to_owned(),
+                summary: "S1".to_owned(),
+                body: "B1".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+    store
+        .write_page(
+            "acme--demo",
+            WritePageInput {
+                scope: Scope::Global,
+                kind: Kind::Rule,
+                slug: "g1".to_owned(),
+                title: "G1".to_owned(),
+                summary: "SG1".to_owned(),
+                body: "BG1".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: None,
+            },
+        )
+        .unwrap();
+    store
+        .create_handoff(
+            "acme--demo",
+            CreateHandoffInput {
+                title: "H1".to_owned(),
+                summary: "Pending baton".to_owned(),
+                next_steps: vec![],
+                files: vec![],
+                from_agent: Some("claude".to_owned()),
+            },
+        )
+        .unwrap();
+    let h2 = store
+        .create_handoff(
+            "acme--demo",
+            CreateHandoffInput {
+                title: "H2".to_owned(),
+                summary: "Accepted baton".to_owned(),
+                next_steps: vec![],
+                files: vec![],
+                from_agent: Some("agy".to_owned()),
+            },
+        )
+        .unwrap();
+    store.accept_handoff("acme--demo", Some(&h2.id)).unwrap();
+
+    let ro_vault = Vault::new(vault_root);
+    assert_eq!(
+        ro_vault.project_summary("acme--demo"),
+        ProjectVaultSummary {
+            project_pages: 1,
+            global_pages: 1,
+            pending_handoffs: 1,
+        }
+    );
+    assert_eq!(
+        ro_vault.project_summary("acme--other"),
+        ProjectVaultSummary {
+            project_pages: 0,
+            global_pages: 1,
+            pending_handoffs: 0,
+        }
+    );
+}

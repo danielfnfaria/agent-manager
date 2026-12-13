@@ -44,7 +44,7 @@ pub use project::{
     resolve_project_id, vault_dir_from_env,
 };
 pub use telemetry::{UsageDb, UsageEvent, UsageEventInput, UsageSource, normalize_agent_label};
-pub use vault::{DiskFile, Vault};
+pub use vault::{DiskFile, ProjectVaultSummary, Vault};
 
 use std::path::PathBuf;
 

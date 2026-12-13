@@ -30,7 +30,7 @@ pub const DEFAULT_STATUS_KEY: &str = "b";
 /// Default refresh interval (seconds) for the live `tmux-status` widget.
 pub const DEFAULT_STATUS_INTERVAL_SECS: u16 = 2;
 /// Minimum `status-right-length` ensured when wiring the `tmux-status` widget so it isn't truncated.
-const MIN_STATUS_RIGHT_LENGTH: u16 = 120;
+const MIN_STATUS_RIGHT_LENGTH: u16 = 160;
 /// `status-left-length` for the dedicated standalone `launch` status bar.
 const DEDICATED_STATUS_LEFT_LENGTH: u16 = 48;
 /// Base dark charcoal bar style for dedicated standalone `launch` sessions.
@@ -60,6 +60,8 @@ const OPT_CWD: &str = "@am_cwd";
 const OPT_MONITOR_ARGV: &str = "@am_monitor_argv";
 const OPT_WATCH_PID: &str = "@am_watch_pid";
 const OPT_SESSION_ID: &str = "@am_session_id";
+const OPT_MEMORY_ENABLED: &str = "@am_memory";
+const OPT_VAULT_DIR: &str = "@am_vault";
 
 /// How the spawned footer monitor binds to the launched agent session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1501,6 +1503,8 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         plan: &plan,
         env: &env,
         extra_agent_env: &extra_agent_env,
+        memory_enabled,
+        vault_dir: vault_dir.as_deref(),
     };
 
     if inside_tmux && opts.new_window {
@@ -1522,6 +1526,8 @@ struct LaunchContext<'a> {
     plan: &'a CorrelationPlan,
     env: &'a ForwardedEnv,
     extra_agent_env: &'a [(String, String)],
+    memory_enabled: bool,
+    vault_dir: Option<&'a Path>,
 }
 
 struct PaneToggleMetadata<'a> {
@@ -1532,6 +1538,8 @@ struct PaneToggleMetadata<'a> {
     monitor_args: &'a [String],
     watch_pid: Option<u32>,
     session_id: Option<&'a str>,
+    memory_enabled: Option<bool>,
+    vault_dir: Option<&'a Path>,
 }
 
 fn store_pane_toggle_metadata(tmux_bin: &Path, meta: &PaneToggleMetadata<'_>) {
@@ -1624,6 +1632,50 @@ fn store_pane_toggle_metadata(tmux_bin: &Path, meta: &PaneToggleMetadata<'_>) {
             &["set-option", "-pu", "-t", meta.agent_pane, OPT_SESSION_ID],
         );
     }
+    if let Some(enabled) = meta.memory_enabled {
+        let val = if enabled { "on" } else { "off" };
+        run_tmux_quiet(
+            tmux_bin,
+            &[
+                "set-option",
+                "-p",
+                "-t",
+                meta.agent_pane,
+                OPT_MEMORY_ENABLED,
+                val,
+            ],
+        );
+    } else {
+        run_tmux_quiet(
+            tmux_bin,
+            &[
+                "set-option",
+                "-pu",
+                "-t",
+                meta.agent_pane,
+                OPT_MEMORY_ENABLED,
+            ],
+        );
+    }
+    if let Some(vault_dir) = meta.vault_dir {
+        let vault_str = vault_dir.to_string_lossy();
+        run_tmux_quiet(
+            tmux_bin,
+            &[
+                "set-option",
+                "-p",
+                "-t",
+                meta.agent_pane,
+                OPT_VAULT_DIR,
+                &vault_str,
+            ],
+        );
+    } else {
+        run_tmux_quiet(
+            tmux_bin,
+            &["set-option", "-pu", "-t", meta.agent_pane, OPT_VAULT_DIR],
+        );
+    }
 
     // Back-pointer on footer_pane so toggling while focused on the footer closes it cleanly.
     run_tmux_quiet(
@@ -1648,6 +1700,8 @@ fn clear_pane_toggle_metadata(tmux_bin: &Path, pane_id: &str) {
         OPT_MONITOR_ARGV,
         OPT_WATCH_PID,
         OPT_SESSION_ID,
+        OPT_MEMORY_ENABLED,
+        OPT_VAULT_DIR,
     ] {
         run_tmux_quiet(tmux_bin, &["set-option", "-pu", "-t", pane_id, opt]);
     }
@@ -1792,7 +1846,7 @@ fn run_tmux_vec_quiet(tmux_bin: &Path, args: &[String]) {
 ///   applying the dedicated layout so toggling on with `prefix + b` reveals it immediately.
 /// - **Existing tmux sessions** (`standalone == false`): when enabled (default), preserves the
 ///   user's existing status bar and prepends the Fluxo B widget inside its own high-contrast dark
-///   segment before `status-right` (idempotently) with `status-right-length >= 120`. When
+///   segment before `status-right` (idempotently) with `status-right-length >= 160`. When
 ///   `--no-tmux-status` is passed, leaves the existing session status bar untouched.
 fn configure_session_status_bar(
     tmux_bin: &Path,
@@ -1959,6 +2013,8 @@ fn wire_footer_and_hooks(
             monitor_args: &monitor_args,
             watch_pid: agent_pid,
             session_id: explicit_session_id,
+            memory_enabled: Some(ctx.memory_enabled),
+            vault_dir: ctx.vault_dir,
         },
     );
     install_toggle_keybinding(tmux_bin, ctx.monitor_bin, opts);
@@ -2149,6 +2205,8 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
             monitor_args: &monitor_args,
             watch_pid: Some(our_pid),
             session_id: explicit_session_id,
+            memory_enabled: Some(ctx.memory_enabled),
+            vault_dir: ctx.vault_dir,
         },
     );
     if let Some(session_id) = query_pane_session_id(ctx.tmux_bin, &current_pane) {
@@ -2451,6 +2509,8 @@ pub fn run_tmux_toggle(pane_id: Option<&str>) -> Result<u8, String> {
             monitor_args: &monitor_args,
             watch_pid: state.pane_pid,
             session_id: None,
+            memory_enabled: None,
+            vault_dir: None,
         },
     );
     run_tmux_quiet(&tmux_bin, &["select-pane", "-t", &state.pane_id]);
@@ -2551,6 +2611,16 @@ pub(crate) struct PaneStatusContext {
     pub cwd: Option<PathBuf>,
     pub monitor_argv: Option<Vec<String>>,
     pub session_id: Option<String>,
+    pub memory_enabled: Option<bool>,
+    pub vault_dir: Option<PathBuf>,
+}
+
+pub(crate) fn parse_pane_memory_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Some(true),
+        "off" | "false" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// Session ownership information gathered from sibling `agent-manager` tmux panes.
@@ -2802,6 +2872,18 @@ pub(crate) fn query_pane_status_context(pane_id: &str) -> Option<PaneStatusConte
     } else {
         None
     };
+    let memory_enabled = if is_live_launched {
+        query_pane_format(&tmux_bin, &target_state.pane_id, "#{@am_memory}")
+            .as_deref()
+            .and_then(parse_pane_memory_flag)
+    } else {
+        None
+    };
+    let vault_dir = if is_live_launched {
+        query_pane_format(&tmux_bin, &target_state.pane_id, "#{@am_vault}").map(PathBuf::from)
+    } else {
+        None
+    };
 
     let cwd = query_pane_format(&tmux_bin, &target_state.pane_id, "#{@am_cwd}")
         .or_else(|| query_pane_format(&tmux_bin, &target_state.pane_id, "#{pane_current_path}"))
@@ -2811,6 +2893,8 @@ pub(crate) fn query_pane_status_context(pane_id: &str) -> Option<PaneStatusConte
         cwd,
         monitor_argv,
         session_id,
+        memory_enabled,
+        vault_dir,
     })
 }
 
@@ -3297,6 +3381,14 @@ mod tests {
         assert_eq!(format_tmux_prefix_hint("C-a"), "^a");
         assert_eq!(format_tmux_prefix_hint(""), "^b");
         assert_eq!(format_tmux_prefix_hint("M-Space"), "M-Space");
+
+        // Pane memory flag parsing.
+        assert_eq!(parse_pane_memory_flag("on"), Some(true));
+        assert_eq!(parse_pane_memory_flag("TRUE"), Some(true));
+        assert_eq!(parse_pane_memory_flag("off"), Some(false));
+        assert_eq!(parse_pane_memory_flag("0"), Some(false));
+        assert_eq!(parse_pane_memory_flag(""), None);
+        assert_eq!(parse_pane_memory_flag("maybe"), None);
 
         // Dedicated standalone status bar: clean left badge, Fluxo B + shortcut hints on right,
         // and every command strictly session-scoped (`-t $3`, never `-g` or `-s`).
