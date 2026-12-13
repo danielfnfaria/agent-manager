@@ -1103,4 +1103,95 @@ fn install_and_uninstall_memory_binary_end_to_end_and_launch_dedup() {
             .join(".gemini/config/plugins/agent-memory/rules/AGENTS.md")
             .exists()
     );
+    assert!(
+        !home
+            .join(".gemini/config/plugins/agent-memory/hooks.json")
+            .exists()
+    );
+    assert!(claude_settings_after.get("hooks").is_none());
+}
+
+#[test]
+fn memory_hook_binary_roundtrip_capture_and_session_start() {
+    let tmp = TempDir::new();
+    let repo = tmp.path().join("repo");
+    let vault = tmp.path().join("vault");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(
+        repo.join(".git/config"),
+        "[remote \"origin\"]\n\turl = https://github.com/acme/bin-hooks.git\n",
+    )
+    .unwrap();
+    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    // 1. Capture a checkpoint via stdin JSON.
+    let mut cap_child = binary()
+        .args([
+            "memory",
+            "hook",
+            "capture",
+            "--agent",
+            "agy",
+            "--event",
+            "stop",
+            "--vault",
+            &vault.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = cap_child.stdin.take().unwrap();
+        let payload = json!({
+            "conversationId": "conv-prev",
+            "workspacePaths": [repo.to_string_lossy()],
+            "lastUserInput": "Add passive hook checkpointing",
+            "lastAssistantMessage": "Wired capture and session-start hooks."
+        })
+        .to_string();
+        stdin.write_all(payload.as_bytes()).unwrap();
+    }
+    let cap_out = cap_child.wait_with_output().unwrap();
+    assert_eq!(cap_out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&cap_out.stdout).trim(), "{}");
+
+    // 2. New Claude session runs session-start hook and receives the prior agy checkpoint.
+    let mut start_child = binary()
+        .args([
+            "memory",
+            "hook",
+            "session-start",
+            "--agent",
+            "claude",
+            "--vault",
+            &vault.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = start_child.stdin.take().unwrap();
+        let payload = json!({
+            "session_id": "claude-next",
+            "cwd": repo.to_string_lossy()
+        })
+        .to_string();
+        stdin.write_all(payload.as_bytes()).unwrap();
+    }
+    let start_out = start_child.wait_with_output().unwrap();
+    assert_eq!(start_out.status.code(), Some(0));
+    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&start_out.stdout)).unwrap();
+    let ctx = parsed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext present");
+    assert!(ctx.contains("Recent Session Checkpoints"), "{ctx}");
+    assert!(ctx.contains("Add passive hook checkpointing"), "{ctx}");
+    assert!(
+        ctx.contains("Wired capture and session-start hooks"),
+        "{ctx}"
+    );
 }

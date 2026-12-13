@@ -9,6 +9,7 @@ pub mod analytics;
 pub mod brief;
 pub mod bundle;
 pub mod db;
+pub mod hooks;
 pub mod install;
 pub mod mcp;
 pub mod model;
@@ -25,16 +26,21 @@ pub use analytics::{
 };
 pub use brief::{
     BriefStats, Briefing, DEFAULT_BRIEF_MAX_CHARS, MAX_BRIEF_MAX_CHARS, MIN_BRIEF_MAX_CHARS,
-    build_brief,
+    build_brief, build_brief_excluding_session,
 };
 pub use bundle::{MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_opencode_config_json};
 pub use db::{IndexDb, SearchHit, SyncStats};
+pub use hooks::{
+    BRIEF_MAX_CHECKPOINTS, MAX_PROJECT_CHECKPOINTS, SessionCheckpoint, format_session_start_output,
+    list_checkpoints, parse_checkpoint_markdown, render_checkpoint_markdown, run_hook_capture,
+    run_hook_session_start, sanitize_session_key, write_checkpoint,
+};
 pub use install::{
     AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChange, FileChangeKind, InstallAgent,
     InstallMemoryOptions, MANAGED_RULES_END, MANAGED_RULES_START, MCP_SERVER_KEY,
-    OPENCODE_PERMISSION_KEY, UninstallMemoryOptions, agent_mcp_config_path, agent_permissions_path,
-    agent_rules_path, install_memory, is_agent_memory_installed, remove_managed_markdown_block,
-    uninstall_memory, upsert_managed_markdown_block,
+    OPENCODE_PERMISSION_KEY, UninstallMemoryOptions, agent_hooks_path, agent_mcp_config_path,
+    agent_permissions_path, agent_rules_path, install_memory, is_agent_memory_installed,
+    remove_managed_markdown_block, uninstall_memory, upsert_managed_markdown_block,
 };
 pub use mcp::{McpServerConfig, run_stdio};
 pub use model::{

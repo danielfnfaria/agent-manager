@@ -75,11 +75,11 @@ agent-manager --headless --duration 10   # text-only monitor summary without a T
 
 ```text
 usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
-       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--dry-run]
-       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--dry-run]
+       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]
+       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]
        agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
        agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]
-       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]
+       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]
        agent-manager tmux-toggle [PANE_ID]
        agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
        agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]
@@ -109,7 +109,8 @@ All curated Markdown files live in a single local vault (default `$XDG_DATA_HOME
         ├── decisions/            # architecture decisions (ADRs)
         ├── gotchas/              # subtle bugs and workarounds
         ├── notes/                # domain/architecture notes
-        └── _handoffs/            # inter-agent continuity batons (project-only)
+        ├── _handoffs/            # inter-agent continuity batons (project-only)
+        └── _checkpoints/         # isolated per-session passive hook snapshots (auto-pruned, excluded from FTS5)
 ```
 
 - **Markdown is the source of truth.** Edit any `.md` file manually in your editor; `agent-manager` checks file `mtime`/size on read/search and incrementally syncs changes into `index.sqlite` in milliseconds.
@@ -172,24 +173,27 @@ agent-manager launch --dry-run --memory agy      # preview planned tmux commands
 agent-manager launch -w claude                   # inside tmux: open a new window instead of splitting in place
 ```
 
-### Installing the stdio MCP server in your agents (`agent-manager install memory`)
+### Installing the stdio MCP server & passive hooks (`agent-manager install memory`)
 
-Run once to safely register `agent-memory` (stdio JSON-RPC 2.0 via `agent-manager memory mcp --agent <name>`), unrestricted MCP tool allowlist permissions, and managed routing instructions across your agents without overwriting existing settings:
+Run once to safely register `agent-memory` (stdio JSON-RPC 2.0 via `agent-manager memory mcp --agent <name>`), unrestricted MCP tool allowlist permissions, passive lifecycle hooks (`SessionStart` briefing injection + `Stop`/`PreCompact`/`SessionEnd` per-session checkpointing with zero daemon), and managed routing instructions across your agents without overwriting existing settings:
 
 ```sh
-agent-manager install memory                     # install MCP, permissions, and rules for claude, agy, and opencode
+agent-manager install memory                     # install MCP, permissions, hooks, and rules for claude, agy, and opencode
 agent-manager install memory --agent agy         # install only for Antigravity CLI
 agent-manager install memory --dry-run           # preview planned file edits without writing
 agent-manager install memory --no-rules          # skip writing CLAUDE.md / AGENTS.md routing rules
 agent-manager install memory --no-permissions    # skip adding unrestricted MCP tool allowlist entries
-agent-manager uninstall memory                   # cleanly remove MCP entries, allowlist entries, and managed rules
+agent-manager install memory --no-hooks          # skip registering passive SessionStart/Stop/PreCompact/SessionEnd hooks
+agent-manager uninstall memory                   # cleanly remove MCP entries, allowlist entries, hooks, and managed rules
 ```
 
-| Agent | MCP config file (safe JSON merge) | Tool allowlist (`--no-permissions` skips) | Routing instructions (`--no-rules` skips) |
-| --- | --- | --- | --- |
-| **Claude Code** | `~/.claude.json` (`mcpServers.agent-memory`) | `~/.claude/settings.json` (`permissions.allow` += `mcp__agent-memory__*`) | Managed block in `~/.claude/CLAUDE.md` |
-| **Antigravity (`agy`)** | `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`) | `~/.gemini/antigravity-cli/settings.json` (`permissions.allow` += `mcp(agent-memory/*)`) | `~/.gemini/config/plugins/agent-memory/{plugin.json,rules/AGENTS.md}` |
-| **OpenCode** | `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`, `mcp.agent-memory`) | `opencode.json` (`permission["agent-memory_*"] = "allow"`) | Managed block in `AGENTS.md` alongside `opencode.json` |
+| Agent | MCP config file (safe JSON merge) | Tool allowlist (`--no-permissions` skips) | Passive hooks (`--no-hooks` skips) | Routing instructions (`--no-rules` skips) |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `~/.claude.json` (`mcpServers.agent-memory`) | `~/.claude/settings.json` (`permissions.allow` += `mcp__agent-memory__*`) | `~/.claude/settings.json` (`SessionStart`, `Stop`, `PreCompact`, `SessionEnd`) | Managed block in `~/.claude/CLAUDE.md` |
+| **Antigravity (`agy`)** | `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`) | `~/.gemini/antigravity-cli/settings.json` (`permissions.allow` += `mcp(agent-memory/*)`) | `~/.gemini/config/plugins/agent-memory/hooks.json` (`SessionStart`, `Stop`) | `~/.gemini/config/plugins/agent-memory/{plugin.json,rules/AGENTS.md}` |
+| **OpenCode** | `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`, `mcp.agent-memory`) | `opencode.json` (`permission["agent-memory_*"] = "allow"`) | — (reads checkpoints via `memory_brief`) | Managed block in `AGENTS.md` alongside `opencode.json` |
+
+Passive hooks run without an HTTP daemon and are concurrency-safe across parallel agent sessions: each session atomically writes only its own file under `projects/<project-id>/_checkpoints/<session-id>.md` (auto-pruned to the latest 8 checkpoints) and `SessionStart` injects recent checkpoints from other sessions together with pending handoffs, rules, and the L0/L1 index.
 
 When registered globally, `agent-manager memory mcp` resolves the active project dynamically from the process working directory, MCP `initialize` roots, or the optional `project_dir` tool argument. `agent-manager launch` automatically detects global installation and skips duplicate MCP injection; for Claude Code and OpenCode, `launch --memory` still supports ephemeral per-session fallback when not globally installed.
 

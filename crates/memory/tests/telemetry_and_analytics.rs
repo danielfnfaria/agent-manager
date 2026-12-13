@@ -81,6 +81,7 @@ fn bundles_pass_explicit_agent_labels() {
         vault_dir: None,
         include_rules: false,
         include_permissions: false,
+        include_hooks: false,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,

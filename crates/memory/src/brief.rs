@@ -4,6 +4,7 @@
 //! index into a strict character budget (`1_500..=20_000`, default `6_000`).
 
 use crate::MemoryStore;
+use crate::hooks::{BRIEF_MAX_CHECKPOINTS, SessionCheckpoint, list_checkpoints};
 use crate::model::{
     Handoff, Kind, Page, SearchScope, excerpt_l0, excerpt_l1, is_expired, truncate_chars,
 };
@@ -27,6 +28,8 @@ pub struct BriefStats {
     pub project_pages: usize,
     pub global_rules: usize,
     pub pending_handoffs: usize,
+    #[serde(default)]
+    pub recent_checkpoints: usize,
 }
 
 /// Compiled session briefing ready to inject into an agent context.
@@ -44,6 +47,18 @@ pub fn build_brief(
     project_id: &str,
     max_chars: usize,
 ) -> Result<Briefing, String> {
+    build_brief_excluding_session(store, project_id, max_chars, None)
+}
+
+/// Compiles a deterministic briefing for `project_id` within `max_chars`,
+/// optionally excluding `exclude_session_id`'s own checkpoint so a running
+/// session only sees continuity checkpoints from prior or sibling sessions.
+pub fn build_brief_excluding_session(
+    store: &MemoryStore,
+    project_id: &str,
+    max_chars: usize,
+    exclude_session_id: Option<&str>,
+) -> Result<Briefing, String> {
     let budget = max_chars.clamp(MIN_BRIEF_MAX_CHARS, MAX_BRIEF_MAX_CHARS);
 
     // Ensure SQLite index is up to date with manual edits on disk.
@@ -51,6 +66,12 @@ pub fn build_brief(
 
     let today = current_utc_ymd();
     let pending_handoffs = store.list_handoffs(project_id, false)?;
+    let recent_checkpoints = list_checkpoints(
+        store.vault().root(),
+        project_id,
+        exclude_session_id,
+        BRIEF_MAX_CHECKPOINTS,
+    );
 
     let project_pages_all: Vec<Page> = store
         .list_pages(project_id, SearchScope::Project)?
@@ -84,6 +105,18 @@ pub fn build_brief(
     if !pending_handoffs.is_empty() {
         let section = format_pending_handoffs(&pending_handoffs);
         append_section_clipped(&mut out, "\n## Pending Handoffs\n\n", &section, budget);
+    }
+
+    // 1b. Recent passive session checkpoints (bounded so rules and index always fit).
+    if !recent_checkpoints.is_empty() {
+        let section = format_recent_checkpoints(&recent_checkpoints);
+        let cp_cap = (out.chars().count() + (budget / 3).min(1_500)).min(budget);
+        append_section_clipped(
+            &mut out,
+            "\n## Recent Session Checkpoints\n\n",
+            &section,
+            cp_cap,
+        );
     }
 
     // 2. Project rules (`projects/<id>/_rules/*.md`).
@@ -120,6 +153,7 @@ pub fn build_brief(
     }
 
     if pending_handoffs.is_empty()
+        && recent_checkpoints.is_empty()
         && project_rules.is_empty()
         && global_rules.is_empty()
         && project_index_pages.is_empty()
@@ -141,8 +175,38 @@ pub fn build_brief(
             project_pages: project_pages_all.len(),
             global_rules: global_rules.len(),
             pending_handoffs: pending_handoffs.len(),
+            recent_checkpoints: recent_checkpoints.len(),
         },
     })
+}
+
+fn format_recent_checkpoints(checkpoints: &[SessionCheckpoint]) -> String {
+    let mut out = String::new();
+    for cp in checkpoints {
+        let branch_part = cp
+            .branch
+            .as_deref()
+            .map(|b| format!(" · branch `{b}`"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "### {} ({}, {}{})\n",
+            cp.agent, cp.event, cp.updated_at, branch_part
+        ));
+        if let Some(goal) = &cp.last_user_prompt {
+            out.push_str(&format!("- Last goal: {}\n", truncate_chars(goal, 220)));
+        }
+        if let Some(summary) = &cp.last_assistant_summary {
+            out.push_str(&format!(
+                "- Last output: {}\n",
+                truncate_chars(summary, 280)
+            ));
+        }
+        if !cp.touched_files.is_empty() {
+            out.push_str(&format!("- Files: {}\n", cp.touched_files.join(", ")));
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn format_pending_handoffs(handoffs: &[Handoff]) -> String {

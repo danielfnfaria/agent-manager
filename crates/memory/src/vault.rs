@@ -765,7 +765,7 @@ fn scan_dir_recursive(
             continue;
         }
         if path.is_dir() {
-            if name == "_handoffs" {
+            if name == "_handoffs" || name == "_checkpoints" {
                 continue;
             }
             scan_dir_recursive(scope_root, &path, scope, project_id, out)?;

@@ -3,10 +3,12 @@
 
 use memory::{
     AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChangeKind, InstallAgent, InstallMemoryOptions,
-    MANAGED_RULES_END, MANAGED_RULES_START, MEMORY_ROUTING_INSTRUCTIONS, McpServerConfig,
-    OPENCODE_PERMISSION_KEY, UninstallMemoryOptions, agent_mcp_config_path, agent_permissions_path,
+    MANAGED_RULES_END, MANAGED_RULES_START, MAX_PROJECT_CHECKPOINTS, MEMORY_ROUTING_INSTRUCTIONS,
+    McpServerConfig, MemoryStore, OPENCODE_PERMISSION_KEY, SearchScope, SessionCheckpoint,
+    UninstallMemoryOptions, agent_hooks_path, agent_mcp_config_path, agent_permissions_path,
     agent_rules_path, build_claude_mcp_json, build_opencode_config_json, install_memory,
-    is_agent_memory_installed, run_stdio, uninstall_memory,
+    is_agent_memory_installed, list_checkpoints, resolve_project_id, run_hook_capture,
+    run_hook_session_start, run_stdio, uninstall_memory, write_checkpoint,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -202,6 +204,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         vault_dir: None,
         include_rules: true,
         include_permissions: true,
+        include_hooks: true,
         dry_run: true,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -224,6 +227,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         vault_dir: None,
         include_rules: true,
         include_permissions: true,
+        include_hooks: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -326,6 +330,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         vault_dir: None,
         include_rules: true,
         include_permissions: true,
+        include_hooks: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -333,11 +338,25 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
     .unwrap();
     assert!(second.iter().all(|c| c.kind == FileChangeKind::Unchanged));
 
+    // Verify hooks were registered for Claude Code and Antigravity.
+    let claude_settings_with_hooks: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_settings).unwrap()).unwrap();
+    assert!(claude_settings_with_hooks["hooks"]["SessionStart"].is_array());
+    assert!(claude_settings_with_hooks["hooks"]["Stop"].is_array());
+    assert!(claude_settings_with_hooks["hooks"]["PreCompact"].is_array());
+    assert!(claude_settings_with_hooks["hooks"]["SessionEnd"].is_array());
+    let agy_hooks_path = agent_hooks_path(InstallAgent::Antigravity, &home).unwrap();
+    let agy_hooks: Value =
+        serde_json::from_str(&fs::read_to_string(&agy_hooks_path).unwrap()).unwrap();
+    assert!(agy_hooks["agent-memory"]["SessionStart"].is_array());
+    assert!(agy_hooks["agent-memory"]["Stop"].is_array());
+
     // 4. Uninstall cleanly strips agent-memory while preserving all pre-existing user content.
     let removed = uninstall_memory(&UninstallMemoryOptions {
         agents: InstallAgent::ALL.to_vec(),
         include_rules: true,
         include_permissions: true,
+        include_hooks: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -403,6 +422,11 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         !agent_rules_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg)).exists(),
         "Antigravity plugin rules removed"
     );
+    assert!(!agy_hooks_path.exists(), "Antigravity hooks.json removed");
+    assert!(
+        claude_settings_after.get("hooks").is_none(),
+        "empty hooks object removed from Claude settings.json"
+    );
 }
 
 #[test]
@@ -414,13 +438,14 @@ fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
     fs::create_dir_all(&xdg_cfg).unwrap();
     let bin = PathBuf::from("/usr/local/bin/agent-manager");
 
-    // 1. --no-permissions skips writing settings.json for Claude and Antigravity.
+    // 1. --no-permissions + --no-hooks skips writing settings.json for Claude and Antigravity.
     install_memory(&InstallMemoryOptions {
         agents: vec![InstallAgent::Claude, InstallAgent::Antigravity],
         bin_path: bin.clone(),
         vault_dir: None,
         include_rules: false,
         include_permissions: false,
+        include_hooks: false,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -428,6 +453,11 @@ fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
     .unwrap();
     assert!(!agent_permissions_path(InstallAgent::Claude, &home, Some(&xdg_cfg)).exists());
     assert!(!agent_permissions_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg)).exists());
+    assert!(
+        !agent_hooks_path(InstallAgent::Antigravity, &home)
+            .unwrap()
+            .exists()
+    );
 
     // 2. OpenCode string shorthand `"permission": "allow"` is preserved unchanged.
     let oc_json = agent_mcp_config_path(InstallAgent::OpenCode, &home, Some(&xdg_cfg));
@@ -439,6 +469,7 @@ fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
         vault_dir: None,
         include_rules: false,
         include_permissions: true,
+        include_hooks: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -455,6 +486,7 @@ fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
         vault_dir: None,
         include_rules: false,
         include_permissions: true,
+        include_hooks: true,
         dry_run: false,
         home_dir: home,
         xdg_config_home: Some(xdg_cfg),
@@ -479,6 +511,7 @@ fn install_memory_refuses_to_overwrite_malformed_json() {
         vault_dir: None,
         include_rules: false,
         include_permissions: true,
+        include_hooks: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,
@@ -500,6 +533,7 @@ fn install_memory_refuses_to_overwrite_malformed_json() {
         vault_dir: None,
         include_rules: false,
         include_permissions: true,
+        include_hooks: true,
         dry_run: false,
         home_dir: home,
         xdg_config_home: None,
@@ -914,4 +948,291 @@ fn mcp_dynamic_project_resolution_via_initialize_and_tool_project_dir() {
     .unwrap();
     assert_eq!(search_a["project_id"], "org--repo-alpha");
     assert_eq!(search_a["count"], 1);
+}
+
+#[test]
+fn passive_hooks_capture_and_session_start_for_claude_and_antigravity() {
+    let tmp = TempDir::new("passive-hooks");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(
+        repo.join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:acme/hooks-demo.git\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".git/HEAD"),
+        "ref: refs/heads/feat/passive-hooks\n",
+    )
+    .unwrap();
+    let vault = tmp.path().join("vault");
+
+    // 1. Capture from a Claude Code JSONL transcript.
+    let claude_transcript = tmp.path().join("claude-sess.jsonl");
+    let claude_lines = [
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": "Implement retry backoff for worker queue" }
+        }),
+        json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    { "type": "tool_use", "name": "Edit", "input": { "file_path": repo.join("src/queue.rs").to_string_lossy() } },
+                    { "type": "text", "text": "Wired exponential backoff in src/queue.rs; unit tests still pending." }
+                ]
+            }
+        }),
+    ];
+    fs::write(
+        &claude_transcript,
+        claude_lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let claude_stop_in = json!({
+        "session_id": "claude-sess-001",
+        "cwd": repo.to_string_lossy(),
+        "transcript_path": claude_transcript.to_string_lossy(),
+    })
+    .to_string();
+    let capture_out =
+        run_hook_capture(InstallAgent::Claude, "stop", &vault, &claude_stop_in, &repo);
+    assert_eq!(capture_out.trim(), "{}");
+
+    // 2. Capture concurrently from an Antigravity JSONL transcript in the SAME repo (separate file!).
+    let agy_transcript = tmp.path().join("agy-sess.jsonl");
+    let agy_lines = [
+        json!({
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\nRedesign memory web sidebar\n</USER_REQUEST>"
+        }),
+        json!({
+            "type": "PLANNER_RESPONSE",
+            "response": "Redesigned sidebar layout in index.html and verified offline CSP.",
+            "toolCalls": [
+                { "name": "write_file", "args": { "Path": repo.join("assets/index.html").to_string_lossy() } }
+            ]
+        }),
+    ];
+    fs::write(
+        &agy_transcript,
+        agy_lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let agy_stop_in = json!({
+        "conversationId": "agy-conv-002",
+        "workspacePaths": [repo.to_string_lossy()],
+        "transcriptPath": agy_transcript.to_string_lossy(),
+    })
+    .to_string();
+    let agy_out = run_hook_capture(
+        InstallAgent::Antigravity,
+        "stop",
+        &vault,
+        &agy_stop_in,
+        &repo,
+    );
+    assert_eq!(agy_out.trim(), "{}");
+
+    // Both per-session checkpoints exist independently without clobbering each other.
+    let project_id = resolve_project_id(&repo);
+    let cps = list_checkpoints(&vault, &project_id, None, 10);
+    assert_eq!(cps.len(), 2);
+    assert!(cps.iter().any(|c| {
+        c.session_id == "claude-sess-001"
+            && c.agent == "claude"
+            && c.branch.as_deref() == Some("feat/passive-hooks")
+            && c.touched_files == vec!["src/queue.rs"]
+    }));
+    assert!(cps.iter().any(|c| {
+        c.session_id == "agy-conv-002"
+            && c.agent == "agy"
+            && c.last_user_prompt.as_deref() == Some("Redesign memory web sidebar")
+            && c.touched_files == vec!["assets/index.html"]
+    }));
+
+    // Checkpoints must NEVER pollute curated pages or FTS5 search.
+    let store = MemoryStore::open(&vault).unwrap();
+    assert!(
+        store
+            .list_pages(&project_id, SearchScope::Project)
+            .unwrap()
+            .is_empty()
+    );
+
+    // 3. SessionStart for a brand-new Claude session injects both checkpoints via additionalContext.
+    let new_claude_in = json!({
+        "session_id": "claude-sess-new",
+        "cwd": repo.to_string_lossy(),
+    })
+    .to_string();
+    let claude_start: Value = serde_json::from_str(&run_hook_session_start(
+        InstallAgent::Claude,
+        &vault,
+        &new_claude_in,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    let ctx = claude_start["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("Claude additionalContext");
+    assert!(ctx.contains("## Recent Session Checkpoints"), "{ctx}");
+    assert!(ctx.contains("Implement retry backoff"), "{ctx}");
+    assert!(ctx.contains("Redesign memory web sidebar"), "{ctx}");
+    assert!(ctx.contains("feat/passive-hooks"), "{ctx}");
+
+    // 4. SessionStart for Antigravity formats `injectSteps[0].systemMessage.systemMessage` and excludes own session.
+    let same_agy_in = json!({
+        "conversationId": "agy-conv-002",
+        "workspacePaths": [repo.to_string_lossy()],
+    })
+    .to_string();
+    let agy_start: Value = serde_json::from_str(&run_hook_session_start(
+        InstallAgent::Antigravity,
+        &vault,
+        &same_agy_in,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    let sys_msg = agy_start["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .expect("Antigravity injectSteps.systemMessage");
+    assert!(sys_msg.contains("Implement retry backoff"), "{sys_msg}");
+    assert!(
+        !sys_msg.contains("Redesign memory web sidebar"),
+        "SessionStart must exclude the active session's own checkpoint"
+    );
+}
+
+#[test]
+fn parallel_checkpoint_writes_never_corrupt_and_prune_to_bound() {
+    let tmp = TempDir::new("parallel-cp");
+    let vault = tmp.path().join("vault");
+    let project_id = "acme--parallel";
+
+    let mut handles = Vec::new();
+    for i in 0..12usize {
+        let vault_clone = vault.clone();
+        handles.push(std::thread::spawn(move || {
+            let cp = SessionCheckpoint {
+                session_id: format!("session-{i:02}"),
+                agent: if i % 2 == 0 { "claude" } else { "agy" }.to_owned(),
+                event: "stop".to_owned(),
+                branch: Some("main".to_owned()),
+                updated_at: format!("2026-12-13T15:{i:02}:00Z"),
+                last_user_prompt: Some(format!("Task number {i}")),
+                last_assistant_summary: Some(format!("Completed step {i}")),
+                touched_files: vec![format!("src/mod_{i}.rs")],
+            };
+            write_checkpoint(&vault_clone, project_id, &cp).unwrap();
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let retained = list_checkpoints(&vault, project_id, None, 20);
+    assert!(!retained.is_empty());
+    assert!(
+        retained.len() <= MAX_PROJECT_CHECKPOINTS,
+        "retained {} > {}",
+        retained.len(),
+        MAX_PROJECT_CHECKPOINTS
+    );
+    // Every retained checkpoint parses cleanly with non-empty goal/output.
+    for cp in &retained {
+        assert!(cp.last_user_prompt.is_some());
+        assert!(cp.last_assistant_summary.is_some());
+    }
+}
+
+#[test]
+fn install_and_uninstall_hooks_preserve_existing_user_hooks_in_claude_settings() {
+    let tmp = TempDir::new("claude-user-hooks");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    let settings_path = home.join(".claude/settings.json");
+    fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&json!({
+            "hooks": {
+                "Stop": [
+                    {
+                        "hooks": [{ "type": "command", "command": "/usr/local/bin/my-custom-stop.sh" }]
+                    }
+                ],
+                "PostToolUse": [
+                    {
+                        "matcher": "Edit",
+                        "hooks": [{ "type": "command", "command": "cargo fmt" }]
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let bin = PathBuf::from("/Users/dev/.cargo/bin/agent-manager");
+    install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Claude],
+        bin_path: bin,
+        vault_dir: None,
+        include_rules: false,
+        include_permissions: false,
+        include_hooks: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: None,
+    })
+    .unwrap();
+
+    let installed: Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(installed["hooks"]["Stop"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        installed["hooks"]["PostToolUse"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        installed["hooks"]["SessionStart"].as_array().unwrap().len(),
+        1
+    );
+
+    uninstall_memory(&UninstallMemoryOptions {
+        agents: vec![InstallAgent::Claude],
+        include_rules: false,
+        include_permissions: false,
+        include_hooks: true,
+        dry_run: false,
+        home_dir: home,
+        xdg_config_home: None,
+    })
+    .unwrap();
+
+    let after: Value = serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(after["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        after["hooks"]["Stop"][0]["hooks"][0]["command"],
+        "/usr/local/bin/my-custom-stop.sh"
+    );
+    assert_eq!(after["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
+    assert!(after["hooks"].get("SessionStart").is_none());
+    assert!(after["hooks"].get("PreCompact").is_none());
+    assert!(after["hooks"].get("SessionEnd").is_none());
 }

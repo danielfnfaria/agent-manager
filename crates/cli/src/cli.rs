@@ -3,7 +3,8 @@
 //! cover everything without spawning a process.
 
 use crate::memory_cli::{
-    HandoffCommand, InstallMemoryCliOptions, McpOptions, MemoryCommand, UninstallMemoryCliOptions,
+    HandoffCommand, HookCommand, InstallMemoryCliOptions, McpOptions, MemoryCommand,
+    UninstallMemoryCliOptions,
 };
 use memory::{
     DEFAULT_ANALYTICS_DAYS, DEFAULT_BRIEF_MAX_CHARS, InstallAgent, Kind, Scope, SearchScope,
@@ -18,18 +19,18 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
 
-pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--dry-run]";
+pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]";
 
-pub const UNINSTALL_USAGE: &str = "usage: agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--dry-run]";
+pub const UNINSTALL_USAGE: &str = "usage: agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]";
 
 pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
 pub const MCP_USAGE: &str =
     "usage: agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]";
 
-pub const MEMORY_USAGE: &str = "usage: agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]";
+pub const MEMORY_USAGE: &str = "usage: agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]";
 
 pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-manager tmux-toggle [PANE_ID]";
 
@@ -347,21 +348,22 @@ pub fn install_help_text() -> String {
          \n\
          Target files (merged safely without overwriting unrelated settings):\n\
          \x20 claude    ~/.claude.json (mcpServers.agent-memory)\n\
-         \x20           + ~/.claude/settings.json (permissions.allow += mcp__agent-memory__*)\n\
+         \x20           + ~/.claude/settings.json (permissions.allow + passive SessionStart/Stop/PreCompact/SessionEnd hooks)\n\
          \x20           + ~/.claude/CLAUDE.md\n\
          \x20 agy       ~/.gemini/config/mcp_config.json (mcpServers.agent-memory)\n\
          \x20           + ~/.gemini/antigravity-cli/settings.json (permissions.allow += mcp(agent-memory/*))\n\
-         \x20           + ~/.gemini/config/plugins/agent-memory/{{plugin.json,rules/AGENTS.md}}\n\
+         \x20           + ~/.gemini/config/plugins/agent-memory/{{plugin.json,hooks.json,rules/AGENTS.md}}\n\
          \x20 opencode  $XDG_CONFIG_HOME/opencode/opencode.json (mcp.agent-memory + permission.agent-memory_*=allow)\n\
          \x20           + AGENTS.md\n\
          \n\
          Options:\n\
          \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode\n\
          \x20                   (repeatable or comma-separated)\n\
-         \x20 --vault DIR       bake an explicit `--vault DIR` into the MCP command arguments\n\
+         \x20 --vault DIR       bake an explicit `--vault DIR` into the MCP/hook command arguments\n\
          \x20 --bin PATH        explicit path to the `agent-manager` binary (default: current exe)\n\
          \x20 --no-rules        do not write managed routing rules (CLAUDE.md / AGENTS.md)\n\
          \x20 --no-permissions  do not add unrestricted MCP tool allowlist entries\n\
+         \x20 --no-hooks        do not register passive SessionStart/Stop/PreCompact/SessionEnd hooks\n\
          \x20 --dry-run         preview planned file changes without modifying any files\n\
          \x20 -h, --help        show this help\n\
          \n\
@@ -385,6 +387,7 @@ pub fn uninstall_help_text() -> String {
          \x20                   (repeatable or comma-separated)\n\
          \x20 --no-rules        leave managed routing rules untouched\n\
          \x20 --no-permissions  leave MCP tool allowlist entries untouched\n\
+         \x20 --no-hooks        leave passive lifecycle hooks untouched\n\
          \x20 --dry-run         preview planned file changes without modifying any files\n\
          \x20 -h, --help        show this help\n\
          \n\
@@ -501,7 +504,11 @@ pub fn memory_help_text() -> String {
          \x20 handoff cancel [--project DIR] [--vault DIR] [ID]\n\
          \x20     mark the specified (or latest pending) handoff as cancelled\n\
          \x20 handoff list [--project DIR] [--vault DIR] [--all]\n\
-         \x20     list pending (or all with --all) handoffs for the project\n"
+         \x20     list pending (or all with --all) handoffs for the project\n\
+         \x20 hook session-start --agent <claude|agy> [--vault DIR] [--max-chars N]\n\
+         \x20     passive SessionStart hook: reads hook JSON from stdin and prints briefing injection JSON\n\
+         \x20 hook capture --agent <claude|agy> [--event stop|pre-compact|session-end] [--vault DIR]\n\
+         \x20     passive Stop/PreCompact/SessionEnd hook: updates isolated per-session checkpoint\n"
     )
 }
 
@@ -1220,6 +1227,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
     let mut bin_path: Option<PathBuf> = None;
     let mut include_rules = true;
     let mut include_permissions = true;
+    let mut include_hooks = true;
     let mut dry_run = false;
 
     while let Some(token) = args.next() {
@@ -1252,6 +1260,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
             }
             "--no-rules" => include_rules = false,
             "--no-permissions" => include_permissions = false,
+            "--no-hooks" => include_hooks = false,
             "--dry-run" => dry_run = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown install option: {other}\n{INSTALL_USAGE}"));
@@ -1272,6 +1281,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
         bin_path,
         include_rules,
         include_permissions,
+        include_hooks,
         dry_run,
     }))
 }
@@ -1295,6 +1305,7 @@ fn parse_uninstall(mut args: impl Iterator<Item = String>) -> Result<Command, St
     let mut agents: Vec<InstallAgent> = Vec::new();
     let mut include_rules = true;
     let mut include_permissions = true;
+    let mut include_hooks = true;
     let mut dry_run = false;
 
     while let Some(token) = args.next() {
@@ -1313,6 +1324,7 @@ fn parse_uninstall(mut args: impl Iterator<Item = String>) -> Result<Command, St
             }
             "--no-rules" => include_rules = false,
             "--no-permissions" => include_permissions = false,
+            "--no-hooks" => include_hooks = false,
             "--dry-run" => dry_run = true,
             other if other.starts_with('-') => {
                 return Err(format!(
@@ -1333,6 +1345,7 @@ fn parse_uninstall(mut args: impl Iterator<Item = String>) -> Result<Command, St
         agents,
         include_rules,
         include_permissions,
+        include_hooks,
         dry_run,
     }))
 }
@@ -1424,8 +1437,95 @@ fn parse_memory(
         "path" => parse_memory_path(args, current_dir),
         "web" => parse_memory_web(args, current_dir),
         "handoff" => parse_memory_handoff(args, current_dir),
+        "hook" => parse_memory_hook(args, current_dir),
         other => Err(format!(
             "unknown memory subcommand: {other}\n{MEMORY_USAGE}"
+        )),
+    }
+}
+
+fn parse_memory_hook(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let Some(subcmd) = args.next() else {
+        return Err(format!(
+            "missing hook subcommand (expected 'session-start' or 'capture')\n{MEMORY_USAGE}"
+        ));
+    };
+    if matches!(subcmd.as_str(), "-h" | "--help" | "help") {
+        return Ok(Command::MemoryHelp);
+    }
+
+    let mut agent: Option<InstallAgent> = None;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut max_chars: Option<usize> = None;
+    let mut event = "stop".to_owned();
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--agent" => {
+                let raw = value()?;
+                let Some(parsed) = InstallAgent::parse(&raw) else {
+                    return Err(format!(
+                        "invalid --agent '{raw}': expected claude, agy, antigravity, or opencode\n{MEMORY_USAGE}"
+                    ));
+                };
+                agent = Some(parsed);
+            }
+            "--vault" => {
+                let dir = value()?;
+                if dir.trim().is_empty() {
+                    return Err(format!("--vault cannot be empty\n{MEMORY_USAGE}"));
+                }
+                vault_dir = Some(PathBuf::from(dir));
+            }
+            "--max-chars" if subcmd == "session-start" => {
+                let raw = value()?;
+                let parsed = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --max-chars '{raw}'\n{MEMORY_USAGE}"))?;
+                max_chars = Some(parsed);
+            }
+            "--event" if subcmd == "capture" => {
+                let raw = value()?;
+                if raw.trim().is_empty() {
+                    return Err(format!("--event cannot be empty\n{MEMORY_USAGE}"));
+                }
+                event = raw;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown hook option: {other}\n{MEMORY_USAGE}"));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+            }
+        }
+    }
+
+    let agent = agent.unwrap_or(InstallAgent::Claude);
+    match subcmd.as_str() {
+        "session-start" => Ok(Command::Memory(MemoryCommand::Hook(
+            HookCommand::SessionStart {
+                agent,
+                vault_dir,
+                max_chars,
+                fallback_cwd: current_dir,
+            },
+        ))),
+        "capture" => Ok(Command::Memory(MemoryCommand::Hook(HookCommand::Capture {
+            agent,
+            event,
+            vault_dir,
+            fallback_cwd: current_dir,
+        }))),
+        other => Err(format!(
+            "unknown hook subcommand '{other}' (expected 'session-start' or 'capture')\n{MEMORY_USAGE}"
         )),
     }
 }
@@ -3184,6 +3284,7 @@ mod tests {
         assert_eq!(opts.bin_path, None);
         assert!(opts.include_rules);
         assert!(opts.include_permissions);
+        assert!(opts.include_hooks);
         assert!(!opts.dry_run);
 
         let Ok(Command::InstallMemory(opts)) = parse_args(&[
@@ -3199,6 +3300,7 @@ mod tests {
             "/usr/local/bin/agent-manager",
             "--no-rules",
             "--no-permissions",
+            "--no-hooks",
             "--dry-run",
         ]) else {
             panic!("expected InstallMemory with options");
@@ -3214,6 +3316,7 @@ mod tests {
         );
         assert!(!opts.include_rules);
         assert!(!opts.include_permissions);
+        assert!(!opts.include_hooks);
         assert!(opts.dry_run);
 
         assert!(matches!(
@@ -3252,5 +3355,41 @@ mod tests {
         assert!(err.contains("invalid --agent"), "{err}");
         let err = parse_args(&["uninstall", "unknown"]).unwrap_err();
         assert!(err.contains("unknown uninstall target"), "{err}");
+
+        // Passive lifecycle hook CLI parsing.
+        assert!(matches!(
+            parse_args(&[
+                "memory",
+                "hook",
+                "session-start",
+                "--agent",
+                "agy",
+                "--max-chars",
+                "4000"
+            ]),
+            Ok(Command::Memory(MemoryCommand::Hook(
+                HookCommand::SessionStart {
+                    agent: InstallAgent::Antigravity,
+                    max_chars: Some(4000),
+                    ..
+                }
+            )))
+        ));
+        assert!(matches!(
+            parse_args(&[
+                "memory",
+                "hook",
+                "capture",
+                "--agent",
+                "claude",
+                "--event",
+                "pre-compact"
+            ]),
+            Ok(Command::Memory(MemoryCommand::Hook(HookCommand::Capture {
+                agent: InstallAgent::Claude,
+                ref event,
+                ..
+            }))) if event == "pre-compact"
+        ));
     }
 }

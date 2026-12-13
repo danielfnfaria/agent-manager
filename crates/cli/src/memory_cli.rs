@@ -3,7 +3,8 @@
 use memory::{
     CreateHandoffInput, InstallAgent, InstallMemoryOptions, Kind, McpServerConfig, MemoryStore,
     Scope, SearchScope, UninstallMemoryOptions, UsageEventInput, UsageSource, WritePageInput,
-    install_memory, render_markdown, resolve_project_id, uninstall_memory,
+    install_memory, render_markdown, resolve_project_id, run_hook_capture, run_hook_session_start,
+    uninstall_memory,
 };
 use memory_web::WebConfig;
 use monitor::tui::config::config_from_environment;
@@ -29,6 +30,7 @@ pub struct InstallMemoryCliOptions {
     pub bin_path: Option<PathBuf>,
     pub include_rules: bool,
     pub include_permissions: bool,
+    pub include_hooks: bool,
     pub dry_run: bool,
 }
 
@@ -38,7 +40,25 @@ pub struct UninstallMemoryCliOptions {
     pub agents: Vec<InstallAgent>,
     pub include_rules: bool,
     pub include_permissions: bool,
+    pub include_hooks: bool,
     pub dry_run: bool,
+}
+
+/// Subcommands under `agent-manager memory hook`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookCommand {
+    SessionStart {
+        agent: InstallAgent,
+        vault_dir: Option<PathBuf>,
+        max_chars: Option<usize>,
+        fallback_cwd: PathBuf,
+    },
+    Capture {
+        agent: InstallAgent,
+        event: String,
+        vault_dir: Option<PathBuf>,
+        fallback_cwd: PathBuf,
+    },
 }
 
 /// Subcommands under `agent-manager memory handoff`.
@@ -132,6 +152,7 @@ pub enum MemoryCommand {
         days: usize,
     },
     Handoff(HandoffCommand),
+    Hook(HookCommand),
 }
 
 /// Resolves the memory vault directory using precedence:
@@ -214,6 +235,7 @@ pub fn run_install_memory(opts: &InstallMemoryCliOptions) -> Result<u8, String> 
         vault_dir: opts.vault_dir.clone(),
         include_rules: opts.include_rules,
         include_permissions: opts.include_permissions,
+        include_hooks: opts.include_hooks,
         dry_run: opts.dry_run,
         home_dir,
         xdg_config_home,
@@ -253,6 +275,7 @@ pub fn run_uninstall_memory(opts: &UninstallMemoryCliOptions) -> Result<u8, Stri
         agents,
         include_rules: opts.include_rules,
         include_permissions: opts.include_permissions,
+        include_hooks: opts.include_hooks,
         dry_run: opts.dry_run,
         home_dir,
         xdg_config_home,
@@ -590,7 +613,37 @@ pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
             Ok(0)
         }
         MemoryCommand::Handoff(hcmd) => run_handoff(hcmd),
+        MemoryCommand::Hook(hook_cmd) => run_hook(hook_cmd),
     }
+}
+
+fn run_hook(cmd: &HookCommand) -> Result<u8, String> {
+    let mut stdin_buf = String::new();
+    let _ = io::stdin().read_to_string(&mut stdin_buf);
+    let output = match cmd {
+        HookCommand::SessionStart {
+            agent,
+            vault_dir,
+            max_chars,
+            fallback_cwd,
+        } => match resolve_vault_dir(vault_dir.as_deref()) {
+            Ok(vault) => {
+                run_hook_session_start(*agent, &vault, &stdin_buf, fallback_cwd, *max_chars)
+            }
+            Err(_) => "{}\n".to_owned(),
+        },
+        HookCommand::Capture {
+            agent,
+            event,
+            vault_dir,
+            fallback_cwd,
+        } => match resolve_vault_dir(vault_dir.as_deref()) {
+            Ok(vault) => run_hook_capture(*agent, event, &vault, &stdin_buf, fallback_cwd),
+            Err(_) => "{}\n".to_owned(),
+        },
+    };
+    print!("{output}");
+    Ok(0)
 }
 
 fn run_handoff(cmd: &HandoffCommand) -> Result<u8, String> {

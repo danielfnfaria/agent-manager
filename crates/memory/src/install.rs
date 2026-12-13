@@ -87,6 +87,7 @@ pub struct InstallMemoryOptions {
     pub vault_dir: Option<PathBuf>,
     pub include_rules: bool,
     pub include_permissions: bool,
+    pub include_hooks: bool,
     pub dry_run: bool,
     pub home_dir: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
@@ -98,6 +99,7 @@ pub struct UninstallMemoryOptions {
     pub agents: Vec<InstallAgent>,
     pub include_rules: bool,
     pub include_permissions: bool,
+    pub include_hooks: bool,
     pub dry_run: bool,
     pub home_dir: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
@@ -180,6 +182,16 @@ pub fn agent_rules_path(
             .join("rules")
             .join("AGENTS.md"),
         InstallAgent::OpenCode => opencode_config_dir(home_dir, xdg_config_home).join("AGENTS.md"),
+    }
+}
+
+/// Returns the user-level lifecycle hooks configuration file path for `agent`,
+/// when the agent supports shell lifecycle hooks (`SessionStart` / `Stop` / etc.).
+pub fn agent_hooks_path(agent: InstallAgent, home_dir: &Path) -> Option<PathBuf> {
+    match agent {
+        InstallAgent::Claude => Some(home_dir.join(".claude").join("settings.json")),
+        InstallAgent::Antigravity => Some(agy_rules_plugin_dir(home_dir).join("hooks.json")),
+        InstallAgent::OpenCode => None,
     }
 }
 
@@ -285,20 +297,6 @@ pub fn install_memory(opts: &InstallMemoryOptions) -> Result<Vec<FileChange>, St
                 }
                 InstallAgent::Antigravity => {
                     let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
-                    let plugin_json_path = plugin_dir.join("plugin.json");
-                    let plugin_json = serde_json::to_string_pretty(&json!({
-                        "name": MCP_SERVER_KEY
-                    }))
-                    .unwrap_or_else(|_| "{\n  \"name\": \"agent-memory\"\n}".to_owned())
-                        + "\n";
-                    changes.push(apply_exact_file_write(
-                        agent,
-                        &plugin_json_path,
-                        &plugin_json,
-                        "Antigravity plugin manifest for memory rules",
-                        opts.dry_run,
-                    )?);
-
                     let rules_path = plugin_dir.join("rules").join("AGENTS.md");
                     changes.push(apply_exact_file_write(
                         agent,
@@ -307,22 +305,68 @@ pub fn install_memory(opts: &InstallMemoryOptions) -> Result<Vec<FileChange>, St
                         "Antigravity global memory routing rules",
                         opts.dry_run,
                     )?);
+                }
+            }
+        }
 
-                    // Clean up any legacy plugin-scoped mcp_config.json so `agy` never
-                    // registers a duplicate prefixed `agent-memory_agent-memory` server.
-                    let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
-                    if legacy_plugin_mcp.exists() {
-                        if !opts.dry_run {
-                            remove_if_exists(&legacy_plugin_mcp)?;
-                        }
-                        changes.push(FileChange {
-                            agent,
-                            path: legacy_plugin_mcp,
-                            kind: FileChangeKind::Removed,
-                            detail: "removed duplicate plugin-scoped mcp_config.json".to_owned(),
-                        });
+        if opts.include_hooks {
+            match agent {
+                InstallAgent::Claude => {
+                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
+                        changes.push(apply_claude_hooks_upsert(
+                            &hooks_path,
+                            &opts.bin_path,
+                            opts.vault_dir.as_deref(),
+                            opts.dry_run,
+                        )?);
                     }
                 }
+                InstallAgent::Antigravity => {
+                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
+                        let hooks_json =
+                            build_agy_hooks_json(&opts.bin_path, opts.vault_dir.as_deref());
+                        changes.push(apply_exact_file_write(
+                            agent,
+                            &hooks_path,
+                            &hooks_json,
+                            "Antigravity passive memory lifecycle hooks",
+                            opts.dry_run,
+                        )?);
+                    }
+                }
+                InstallAgent::OpenCode => {}
+            }
+        }
+
+        if agent == InstallAgent::Antigravity && (opts.include_rules || opts.include_hooks) {
+            let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
+            let plugin_json_path = plugin_dir.join("plugin.json");
+            let plugin_json = serde_json::to_string_pretty(&json!({
+                "name": MCP_SERVER_KEY
+            }))
+            .unwrap_or_else(|_| "{\n  \"name\": \"agent-memory\"\n}".to_owned())
+                + "\n";
+            changes.push(apply_exact_file_write(
+                agent,
+                &plugin_json_path,
+                &plugin_json,
+                "Antigravity plugin manifest for memory rules & hooks",
+                opts.dry_run,
+            )?);
+
+            // Clean up any legacy plugin-scoped mcp_config.json so `agy` never
+            // registers a duplicate prefixed `agent-memory_agent-memory` server.
+            let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
+            if legacy_plugin_mcp.exists() {
+                if !opts.dry_run {
+                    remove_if_exists(&legacy_plugin_mcp)?;
+                }
+                changes.push(FileChange {
+                    agent,
+                    path: legacy_plugin_mcp,
+                    kind: FileChangeKind::Removed,
+                    detail: "removed duplicate plugin-scoped mcp_config.json".to_owned(),
+                });
             }
         }
     }
@@ -372,6 +416,40 @@ pub fn uninstall_memory(opts: &UninstallMemoryOptions) -> Result<Vec<FileChange>
             }
         }
 
+        if opts.include_hooks {
+            match agent {
+                InstallAgent::Claude => {
+                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
+                        changes.push(apply_claude_hooks_remove(&hooks_path, opts.dry_run)?);
+                    }
+                }
+                InstallAgent::Antigravity => {
+                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
+                        if hooks_path.exists() {
+                            if !opts.dry_run {
+                                remove_if_exists(&hooks_path)?;
+                            }
+                            changes.push(FileChange {
+                                agent,
+                                path: hooks_path,
+                                kind: FileChangeKind::Removed,
+                                detail: "removed Antigravity passive memory lifecycle hooks"
+                                    .to_owned(),
+                            });
+                        } else {
+                            changes.push(FileChange {
+                                agent,
+                                path: hooks_path,
+                                kind: FileChangeKind::Unchanged,
+                                detail: "hooks file not present".to_owned(),
+                            });
+                        }
+                    }
+                }
+                InstallAgent::OpenCode => {}
+            }
+        }
+
         if opts.include_rules {
             match agent {
                 InstallAgent::Claude | InstallAgent::OpenCode => {
@@ -385,7 +463,6 @@ pub fn uninstall_memory(opts: &UninstallMemoryOptions) -> Result<Vec<FileChange>
                 InstallAgent::Antigravity => {
                     let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
                     let rules_path = plugin_dir.join("rules").join("AGENTS.md");
-                    let plugin_json_path = plugin_dir.join("plugin.json");
                     let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
 
                     for (path, detail) in [
@@ -393,7 +470,6 @@ pub fn uninstall_memory(opts: &UninstallMemoryOptions) -> Result<Vec<FileChange>
                             rules_path,
                             "removed Antigravity global memory routing rules",
                         ),
-                        (plugin_json_path, "removed Antigravity plugin manifest"),
                         (
                             legacy_plugin_mcp,
                             "removed legacy plugin-scoped mcp_config.json",
@@ -418,12 +494,29 @@ pub fn uninstall_memory(opts: &UninstallMemoryOptions) -> Result<Vec<FileChange>
                             });
                         }
                     }
-
-                    if !opts.dry_run {
-                        let _ = fs::remove_dir(plugin_dir.join("rules"));
-                        let _ = fs::remove_dir(&plugin_dir);
-                    }
                 }
+            }
+        }
+
+        if agent == InstallAgent::Antigravity && (opts.include_rules || opts.include_hooks) {
+            let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
+            let rules_left = plugin_dir.join("rules").join("AGENTS.md").exists();
+            let hooks_left = plugin_dir.join("hooks.json").exists();
+            let plugin_json_path = plugin_dir.join("plugin.json");
+            if !rules_left && !hooks_left && plugin_json_path.exists() {
+                if !opts.dry_run {
+                    remove_if_exists(&plugin_json_path)?;
+                }
+                changes.push(FileChange {
+                    agent,
+                    path: plugin_json_path,
+                    kind: FileChangeKind::Removed,
+                    detail: "removed Antigravity plugin manifest".to_owned(),
+                });
+            }
+            if !opts.dry_run {
+                let _ = fs::remove_dir(plugin_dir.join("rules"));
+                let _ = fs::remove_dir(&plugin_dir);
             }
         }
     }
@@ -1131,4 +1224,296 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("failed to remove '{}': {err}", path.display())),
     }
+}
+
+const HOOK_COMMAND_MARKER: &str = "memory hook ";
+const HOOK_TIMEOUT_SECS: u64 = 10;
+
+fn shell_quote_arg(raw: &str) -> String {
+    if !raw.is_empty()
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':' | b'@')
+        })
+    {
+        return raw.to_owned();
+    }
+    let escaped = raw.replace('\'', "'\\''");
+    format!("'{escaped}'")
+}
+
+fn build_hook_command(
+    bin_path: &Path,
+    vault_dir: Option<&Path>,
+    subcmd: &str,
+    agent: InstallAgent,
+    event: Option<&str>,
+) -> String {
+    let mut parts = vec![
+        shell_quote_arg(&bin_path.to_string_lossy()),
+        "memory".to_owned(),
+        "hook".to_owned(),
+        subcmd.to_owned(),
+        "--agent".to_owned(),
+        agent.as_str().to_owned(),
+    ];
+    if let Some(ev) = event {
+        parts.push("--event".to_owned());
+        parts.push(ev.to_owned());
+    }
+    if let Some(vault) = vault_dir {
+        parts.push("--vault".to_owned());
+        parts.push(shell_quote_arg(&vault.to_string_lossy()));
+    }
+    parts.join(" ")
+}
+
+fn build_agy_hooks_json(bin_path: &Path, vault_dir: Option<&Path>) -> String {
+    let session_start_cmd = build_hook_command(
+        bin_path,
+        vault_dir,
+        "session-start",
+        InstallAgent::Antigravity,
+        None,
+    );
+    let stop_cmd = build_hook_command(
+        bin_path,
+        vault_dir,
+        "capture",
+        InstallAgent::Antigravity,
+        Some("stop"),
+    );
+    let payload = json!({
+        MCP_SERVER_KEY: {
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "command": session_start_cmd,
+                    "timeout": HOOK_TIMEOUT_SECS
+                }
+            ],
+            "Stop": [
+                {
+                    "type": "command",
+                    "command": stop_cmd,
+                    "timeout": HOOK_TIMEOUT_SECS
+                }
+            ]
+        }
+    });
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}\n".to_owned()) + "\n"
+}
+
+fn is_managed_claude_hook_handler(handler: &Value) -> bool {
+    handler
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|cmd| cmd.contains(HOOK_COMMAND_MARKER) && cmd.contains("--agent claude"))
+}
+
+fn is_managed_claude_hook_group(group: &Value) -> bool {
+    group
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty() && arr.iter().all(is_managed_claude_hook_handler))
+}
+
+fn claude_managed_hook_specs(
+    bin_path: &Path,
+    vault_dir: Option<&Path>,
+) -> [(&'static str, Value); 4] {
+    let mk = |cmd: String| {
+        json!({
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": cmd,
+                    "timeout": HOOK_TIMEOUT_SECS
+                }
+            ]
+        })
+    };
+    [
+        (
+            "SessionStart",
+            mk(build_hook_command(
+                bin_path,
+                vault_dir,
+                "session-start",
+                InstallAgent::Claude,
+                None,
+            )),
+        ),
+        (
+            "Stop",
+            mk(build_hook_command(
+                bin_path,
+                vault_dir,
+                "capture",
+                InstallAgent::Claude,
+                Some("stop"),
+            )),
+        ),
+        (
+            "PreCompact",
+            mk(build_hook_command(
+                bin_path,
+                vault_dir,
+                "capture",
+                InstallAgent::Claude,
+                Some("pre-compact"),
+            )),
+        ),
+        (
+            "SessionEnd",
+            mk(build_hook_command(
+                bin_path,
+                vault_dir,
+                "capture",
+                InstallAgent::Claude,
+                Some("session-end"),
+            )),
+        ),
+    ]
+}
+
+fn apply_claude_hooks_upsert(
+    path: &Path,
+    bin_path: &Path,
+    vault_dir: Option<&Path>,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+
+    let hooks_val = root
+        .entry("hooks".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(hooks_obj) = hooks_val.as_object_mut() else {
+        return Err(format!(
+            "expected 'hooks' to be a JSON object in '{}', refusing to overwrite",
+            path.display()
+        ));
+    };
+
+    let mut changed = false;
+    for (event_name, expected_group) in claude_managed_hook_specs(bin_path, vault_dir) {
+        let entry = hooks_obj
+            .entry(event_name.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Some(arr) = entry.as_array_mut() else {
+            return Err(format!(
+                "expected 'hooks.{event_name}' to be a JSON array in '{}', refusing to overwrite",
+                path.display()
+            ));
+        };
+        if let Some(pos) = arr.iter().position(is_managed_claude_hook_group) {
+            if arr[pos] != expected_group {
+                arr[pos] = expected_group;
+                changed = true;
+            }
+        } else {
+            arr.push(expected_group);
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return Ok(FileChange {
+            agent: InstallAgent::Claude,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "Claude Code passive memory hooks already up to date".to_owned(),
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent: InstallAgent::Claude,
+        path: path.to_path_buf(),
+        kind,
+        detail: "registered passive memory hooks (SessionStart, Stop, PreCompact, SessionEnd)"
+            .to_owned(),
+    })
+}
+
+fn apply_claude_hooks_remove(path: &Path, dry_run: bool) -> Result<FileChange, String> {
+    let Some(raw) = read_optional_file(path)? else {
+        return Ok(FileChange {
+            agent: InstallAgent::Claude,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "settings file not present".to_owned(),
+        });
+    };
+    if raw.trim().is_empty() {
+        return Ok(FileChange {
+            agent: InstallAgent::Claude,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "passive memory hooks not present".to_owned(),
+        });
+    }
+
+    let mut root = parse_optional_json_object(Some(&raw), path)?;
+    let mut removed = false;
+    let mut remove_empty_hooks = false;
+
+    if let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+        let mut empty_events = Vec::new();
+        for event_name in ["SessionStart", "Stop", "PreCompact", "SessionEnd"] {
+            if let Some(arr) = hooks_obj.get_mut(event_name).and_then(Value::as_array_mut) {
+                let before = arr.len();
+                arr.retain(|group| !is_managed_claude_hook_group(group));
+                if arr.len() != before {
+                    removed = true;
+                }
+                if arr.is_empty() {
+                    empty_events.push(event_name.to_owned());
+                }
+            }
+        }
+        for ev in empty_events {
+            hooks_obj.remove(&ev);
+        }
+        remove_empty_hooks = hooks_obj.is_empty();
+    }
+    if remove_empty_hooks {
+        root.remove("hooks");
+    }
+
+    if !removed {
+        return Ok(FileChange {
+            agent: InstallAgent::Claude,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "passive memory hooks not present".to_owned(),
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent: InstallAgent::Claude,
+        path: path.to_path_buf(),
+        kind: FileChangeKind::Updated,
+        detail: "removed passive memory hooks".to_owned(),
+    })
 }
