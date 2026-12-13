@@ -304,3 +304,86 @@ fn loopback_web_server_serves_dashboard_and_read_only_apis() {
 
     handle.shutdown();
 }
+
+#[test]
+fn adoption_endpoint_detects_real_agy_cli_calls_and_maps_agy_bundle_workspace() {
+    let tmp = TempDir::new("agy-adoption");
+    let vault_dir = tmp.path().join("vault");
+    let project_dir = tmp.path().join("repo");
+    fs::create_dir_all(project_dir.join(".git")).unwrap();
+    fs::write(
+        project_dir.join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:acme/webdemo.git\n",
+    )
+    .unwrap();
+    let project_id = resolve_project_id(&project_dir);
+    assert_eq!(project_id, "acme--webdemo");
+
+    let agy_root = tmp.path().join("agy");
+    let conv_id = "d5b8ddd4-04bc-49a1-869e-21204a546eb8";
+    fs::create_dir_all(agy_root.join(format!("brain/{conv_id}/.system_generated/logs"))).unwrap();
+    let bundle_workspace = tmp.path().join("agy-bundle").join(&project_id);
+    fs::create_dir_all(&bundle_workspace).unwrap();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    fs::write(
+        agy_root.join("history.jsonl"),
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "workspace": bundle_workspace.to_string_lossy(),
+                "conversationId": conv_id,
+                "timestamp": now_ms,
+            })
+        ),
+    )
+    .unwrap();
+    fs::write(
+        agy_root.join(format!(
+            "brain/{conv_id}/.system_generated/logs/transcript.jsonl"
+        )),
+        serde_json::json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "call_mcp_tool",
+                "args": {
+                    "Arguments": "{}",
+                    "ServerName": "\"agent-memory\"",
+                    "ToolName": "\"memory_brief\""
+                }
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let handle = start_background(WebConfig {
+        vault_dir,
+        project_dir,
+        port: 0,
+        open_browser: false,
+        default_days: 30,
+        claude_root: Some(tmp.path().join("no-claude")),
+        agy_root: Some(agy_root),
+        opencode_root: Some(tmp.path().join("no-opencode")),
+    })
+    .expect("start loopback server");
+    let port = handle.port();
+
+    let (status, _, body) =
+        http_request(port, "GET", "/api/adoption?project=acme--webdemo&days=30");
+    assert_eq!(status, 200);
+    let adoption: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(adoption["sessions_scanned"], 1);
+    assert_eq!(adoption["sessions_using_memory"], 1);
+    assert_eq!(adoption["adoption_rate_pct"], 100.0);
+    assert_eq!(adoption["sessions"][0]["project_id"], "acme--webdemo");
+    assert_eq!(adoption["sessions"][0]["used_memory"], true);
+    assert_eq!(adoption["sessions"][0]["memory_calls"]["brief"], 1);
+
+    handle.shutdown();
+}

@@ -227,3 +227,96 @@ fn scans_claude_antigravity_and_opencode_read_only() {
     assert_eq!(agy_sess.memory_calls.write, 1);
     assert_eq!(agy_sess.workspace.as_deref(), Some("/tmp/demo-proj"));
 }
+
+#[test]
+fn scans_real_antigravity_cli_snake_case_tool_calls_with_json_quoted_args() {
+    let tmp = TempDir::new("agy-cli-real");
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    let agy_root = tmp.path().join("agy");
+    let conv_id = "d5b8ddd4-04bc-49a1-869e-21204a546eb8";
+    fs::create_dir_all(agy_root.join(format!("brain/{conv_id}/.system_generated/logs"))).unwrap();
+    fs::write(
+        agy_root.join("history.jsonl"),
+        format!(
+            "{}\n",
+            json!({"workspace": "/tmp/demo-proj", "conversationId": conv_id, "timestamp": now_ms})
+        ),
+    )
+    .unwrap();
+
+    // Real Antigravity CLI transcript shape: top-level `tool_calls` (snake_case)
+    // and JSON-encoded string values inside `args` (e.g. `"\"memory_brief\""`).
+    let transcript = [
+        json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "name": "run_command",
+                    "args": { "CommandLine": "\"git status\"" }
+                },
+                {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "Arguments": "{}",
+                        "ServerName": "\"agent-memory\"",
+                        "ToolName": "\"memory_brief\""
+                    }
+                }
+            ]
+        })
+        .to_string(),
+        json!({
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "Arguments": "{\"query\":\"adoption\"}",
+                        "ServerName": "\"agent-memory\"",
+                        "ToolName": "\"memory_search\""
+                    }
+                },
+                {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "Arguments": "{\"action\":\"create\"}",
+                        "ServerName": "\"agent-memory\"",
+                        "ToolName": "\"memory_handoff\""
+                    }
+                }
+            ]
+        })
+        .to_string(),
+    ]
+    .join("\n");
+
+    fs::write(
+        agy_root.join(format!(
+            "brain/{conv_id}/.system_generated/logs/transcript.jsonl"
+        )),
+        transcript,
+    )
+    .unwrap();
+
+    let report = scan_memory_adoption(None, Some(&agy_root), None, 30, 50);
+    assert_eq!(report.sessions_scanned, 1);
+    assert_eq!(report.sessions_using_memory, 1);
+    assert_eq!(report.adoption_rate_pct, Some(100.0));
+
+    let sess = &report.sessions[0];
+    assert_eq!(sess.session_id, conv_id);
+    assert_eq!(sess.platform, "agy");
+    assert!(sess.used_memory);
+    assert_eq!(sess.memory_calls.brief, 1);
+    assert_eq!(sess.memory_calls.search, 1);
+    assert_eq!(sess.memory_calls.handoff, 1);
+    assert_eq!(sess.memory_calls.total, 3);
+}

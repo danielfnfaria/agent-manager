@@ -362,13 +362,7 @@ fn handle_adoption(ctx: &WebContext, req: &HttpRequest) -> HttpResponse {
     let mut enriched = Vec::with_capacity(report.sessions.len());
     for mut session in report.sessions {
         if let Some(ws) = session.workspace.as_deref() {
-            let p = Path::new(ws);
-            if p.exists() {
-                session.project_id = Some(resolve_project_id(p));
-            } else {
-                // Honest fallback: still derive deterministic ID from path without failing.
-                session.project_id = Some(resolve_project_id(p));
-            }
+            session.project_id = Some(resolve_session_project_id(Path::new(ws)));
         }
         if let Some(target_pid) = project_filter {
             if session.project_id.as_deref() != Some(target_pid) {
@@ -380,4 +374,31 @@ fn handle_adoption(ctx: &WebContext, req: &HttpRequest) -> HttpResponse {
 
     let summarized = summarize_sessions(enriched, days);
     HttpResponse::json(&summarized)
+}
+
+/// Resolves a session workspace path to its canonical memory `project_id`.
+///
+/// When Antigravity CLI is launched with `--add-dir <data>/agy-bundle/<project_id>`,
+/// `history.jsonl` can record that bundle directory as the session workspace; recognize
+/// it directly so project filtering still matches the real repository's `project_id`.
+fn resolve_session_project_id(workspace: &Path) -> String {
+    if workspace
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        == Some("agy-bundle")
+    {
+        if let Some(pid) = workspace.file_name().and_then(|n| n.to_str()) {
+            if !pid.is_empty()
+                && pid != "."
+                && pid != ".."
+                && pid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return pid.to_owned();
+            }
+        }
+    }
+    resolve_project_id(workspace)
 }

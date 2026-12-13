@@ -11,7 +11,7 @@
 use crate::discovery::{normalize_workspace, read_antigravity_history};
 use crate::opencode::opencode_db_path;
 use crate::sqlite_ro::ReadOnlyDb;
-use crate::translation::antigravity::is_valid_id;
+use crate::translation::antigravity::{is_valid_id, unwrap_json_string};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -385,9 +385,13 @@ fn inspect_antigravity_transcript(
                 continue;
             };
             let tool_calls = v
-                .get("plannerResponse")
-                .and_then(|pr| pr.get("toolCalls"))
+                .get("tool_calls")
                 .and_then(Value::as_array)
+                .or_else(|| {
+                    v.get("plannerResponse")
+                        .and_then(|pr| pr.get("tool_calls").or_else(|| pr.get("toolCalls")))
+                        .and_then(Value::as_array)
+                })
                 .or_else(|| v.get("toolCalls").and_then(Value::as_array));
             if let Some(calls) = tool_calls {
                 for tc in calls {
@@ -423,18 +427,30 @@ fn inspect_antigravity_transcript(
 }
 
 fn extract_mcp_inner_tool_name(tc: &Value) -> Option<String> {
+    const KEYS: [&str; 4] = ["tool_name", "ToolName", "toolName", "name"];
+
     if let Some(args_obj) = tc.get("args").and_then(Value::as_object) {
-        for key in ["tool_name", "ToolName", "toolName", "name"] {
+        for key in KEYS {
             if let Some(s) = args_obj.get(key).and_then(Value::as_str) {
-                return Some(s.to_owned());
+                let unwrapped = unwrap_json_string(s);
+                let trimmed = unwrapped.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
             }
         }
     }
-    if let Some(raw_json) = tc.get("argsJson").and_then(Value::as_str) {
-        if let Ok(parsed) = serde_json::from_str::<Value>(raw_json) {
-            for key in ["tool_name", "ToolName", "toolName", "name"] {
-                if let Some(s) = parsed.get(key).and_then(Value::as_str) {
-                    return Some(s.to_owned());
+    for raw_key in ["argsJson", "args_json", "args"] {
+        if let Some(raw_json) = tc.get(raw_key).and_then(Value::as_str) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(raw_json) {
+                for key in KEYS {
+                    if let Some(s) = parsed.get(key).and_then(Value::as_str) {
+                        let unwrapped = unwrap_json_string(s);
+                        let trimmed = unwrapped.trim();
+                        if !trimmed.is_empty() {
+                            return Some(trimmed.to_owned());
+                        }
+                    }
                 }
             }
         }

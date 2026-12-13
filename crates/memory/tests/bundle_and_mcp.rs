@@ -137,8 +137,11 @@ fn claude_opencode_and_isolated_agy_bundles() {
 
         let rules = fs::read_to_string(plugin_dir.join("rules/AGENTS.md")).unwrap();
         assert_eq!(rules, MEMORY_ROUTING_INSTRUCTIONS);
+        assert!(rules.contains("MANDATORY FIRST STEP"));
         assert!(rules.contains("agent-memory"));
         assert!(rules.contains("call_mcp_tool"));
+        assert!(rules.contains("ServerName"));
+        assert!(rules.contains("ToolName"));
         assert!(rules.contains("memory_brief"));
         assert!(rules.contains("memory_search"));
         assert!(rules.contains("memory_write"));

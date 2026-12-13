@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 
 /// Concise English routing instructions injected into agent sessions.
 pub const MEMORY_ROUTING_INSTRUCTIONS: &str = "\
-# Agent Memory Workflow
+# Agent Memory Workflow (MANDATORY)
 
-This session has the `agent-memory` MCP server attached exposing 5 tools (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`); invoke them directly or via `call_mcp_tool` on server `agent-memory`.
+This session has the `agent-memory` MCP server attached exposing 5 tools: `memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`.
+Invoke them directly when exposed as first-class tools, or — when lazy-loaded (e.g. Antigravity) — via `call_mcp_tool` with `ServerName: \"agent-memory\"`, `ToolName: \"<tool>\"`, `Arguments: {...}` (do not skip just because they are listed under lazy MCP tools).
 
-- At the start of a task or after switching agents, call `memory_brief` to load active rules, the project page index, and any pending handoffs.
-- Before exploring prior decisions, gotchas, or recurring patterns, call `memory_search` first; then call `memory_read` only on relevant hits.
+- **MANDATORY FIRST STEP (every session, first turn)**: Before running shell commands, searching the codebase, or answering any question, call `memory_brief` (`Arguments: {}`) once to load active rules, the project page index, and any pending handoffs. You may run it in parallel with initial read-only inspection, but never skip it on turn 1.
+- Before exploring prior decisions, gotchas, architecture notes, or recurring patterns, call `memory_search` first; then call `memory_read` only on relevant hits.
 - When saving durable knowledge with `memory_write`, default to `scope: \"project\"`.
 - Always run `memory_search` before `memory_write` and update an existing page instead of creating duplicates.
 - Ask for explicit user confirmation before writing `scope: \"global\"` with `kind: \"rule\"`.
