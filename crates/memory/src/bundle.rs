@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub const MEMORY_ROUTING_INSTRUCTIONS: &str = "\
 # Agent Memory Workflow
 
+This session has the `agent-memory` MCP server attached exposing 5 tools (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`); invoke them directly or via `call_mcp_tool` on server `agent-memory`.
+
 - At the start of a task or after switching agents, call `memory_brief` to load active rules, the project page index, and any pending handoffs.
 - Before exploring prior decisions, gotchas, or recurring patterns, call `memory_search` first; then call `memory_read` only on relevant hits.
 - When saving durable knowledge with `memory_write`, default to `scope: \"project\"`.
@@ -89,8 +91,10 @@ pub fn build_opencode_config_json(
     serde_json::to_string(&Value::Object(root)).unwrap_or_else(|_| "{}".to_owned())
 }
 
-/// Materializes an isolated per-project Antigravity plugin bundle atomically at
-/// `<bundle_dir>/<project_id>/.agents/plugins/agent-memory/{plugin.json, mcp_config.json, rules/AGENTS.md}`.
+/// Materializes an isolated per-project Antigravity bundle atomically at
+/// `<bundle_dir>/<project_id>/.agents/mcp_config.json` (workspace-level so the
+/// MCP server registers cleanly as `agent-memory` without plugin prefix doubling)
+/// alongside `<bundle_dir>/<project_id>/.agents/plugins/agent-memory/{plugin.json, rules/AGENTS.md}`.
 ///
 /// Using `<project_id>` as a subdirectory ensures parallel Antigravity sessions
 /// working in different repositories never overwrite each other's bundle.
@@ -104,10 +108,8 @@ pub fn materialize_agy_bundle(
 ) -> io::Result<PathBuf> {
     let project_id = resolve_project_id(project_dir);
     let project_bundle_root = bundle_dir.join(&project_id);
-    let plugin_dir = project_bundle_root
-        .join(".agents")
-        .join("plugins")
-        .join("agent-memory");
+    let agents_dir = project_bundle_root.join(".agents");
+    let plugin_dir = agents_dir.join("plugins").join("agent-memory");
 
     let plugin_json = serde_json::to_string_pretty(&json!({
         "name": "agent-memory"
@@ -126,12 +128,20 @@ pub fn materialize_agy_bundle(
     .unwrap_or_else(|_| "{}\n".to_owned())
         + "\n";
 
+    atomic_write(&agents_dir.join("mcp_config.json"), mcp_config.as_bytes())?;
     atomic_write(&plugin_dir.join("plugin.json"), plugin_json.as_bytes())?;
-    atomic_write(&plugin_dir.join("mcp_config.json"), mcp_config.as_bytes())?;
     atomic_write(
         &plugin_dir.join("rules").join("AGENTS.md"),
         MEMORY_ROUTING_INSTRUCTIONS.as_bytes(),
     )?;
+    // Clean up legacy plugin-scoped mcp_config.json from earlier installs so `agy`
+    // does not register a duplicate `agent-memory_agent-memory` server alongside `agent-memory`.
+    let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
+    if let Err(e) = std::fs::remove_file(&legacy_plugin_mcp) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+    }
 
     Ok(project_bundle_root)
 }

@@ -158,7 +158,7 @@ Memory is **opt-in by default** (toggle per launch with `--memory` / `--no-memor
 | --- | --- | --- | --- |
 | **Claude Code** | `--mcp-config '<json>'` + `--append-system-prompt '<routing>'` | Nothing injected | No (`~/.claude` untouched) |
 | **OpenCode** | `-e OPENCODE_CONFIG_CONTENT='<merged-json>'` | Nothing injected | No (`~/.local/share/opencode` untouched) |
-| **Antigravity (`agy`)** | `--add-dir <data_dir>/agy-bundle/<project-id>` (isolated plugin with `mcp_config.json` + `rules/AGENTS.md`) | Nothing injected | No (`~/.gemini` untouched) |
+| **Antigravity (`agy`)** | `--add-dir <data_dir>/agy-bundle/<project-id>` (isolated `.agents/mcp_config.json` + plugin `rules/AGENTS.md`) | Nothing injected | No (`~/.gemini` untouched) |
 
 ### Tmux shortcuts registered automatically by `launch`
 

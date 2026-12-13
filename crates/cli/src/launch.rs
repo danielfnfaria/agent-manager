@@ -3728,7 +3728,7 @@ mod tests {
             "dry-run must not materialize agy bundle on disk"
         );
 
-        // Antigravity real run -> materializes plugin.json, mcp_config.json, rules/AGENTS.md.
+        // Antigravity real run -> materializes .agents/mcp_config.json + plugin rules/AGENTS.md.
         let agy_real = apply_memory_launch_injection(
             LaunchAgent::Antigravity,
             &[],
@@ -3743,8 +3743,9 @@ mod tests {
         .expect("agy real injection");
         let root = agy_real.agy_bundle_dir.expect("bundle root");
         let plugin_dir = root.join(".agents").join("plugins").join("agent-memory");
+        assert!(root.join(".agents").join("mcp_config.json").is_file());
         assert!(plugin_dir.join("plugin.json").is_file());
-        assert!(plugin_dir.join("mcp_config.json").is_file());
+        assert!(!plugin_dir.join("mcp_config.json").exists());
         assert!(plugin_dir.join("rules").join("AGENTS.md").is_file());
         let _ = std::fs::remove_dir_all(&tmp_bundle);
 

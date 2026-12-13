@@ -100,13 +100,23 @@ fn claude_opencode_and_isolated_agy_bundles() {
     assert_eq!(oc_cmd[2], "mcp");
     assert!(!oc_cmd.iter().any(|v| v == "--vault"));
 
-    // 3. Antigravity isolated per-project bundles never collide.
+    // 3. Antigravity isolated per-project bundles never collide and clean up legacy plugin mcp_config.json.
     let bundle_root = tmp.path().join("agy-bundle");
+    let legacy_plugin_mcp = bundle_root
+        .join("org--alpha")
+        .join(".agents/plugins/agent-memory/mcp_config.json");
+    fs::create_dir_all(legacy_plugin_mcp.parent().unwrap()).unwrap();
+    fs::write(&legacy_plugin_mcp, "{}\n").unwrap();
+
     let root_a = materialize_agy_bundle(&bundle_root, bin, &repo_a, Some(&vault)).unwrap();
     let root_b = materialize_agy_bundle(&bundle_root, bin, &repo_b, Some(&vault)).unwrap();
     assert_ne!(root_a, root_b);
     assert!(root_a.ends_with("org--alpha"));
     assert!(root_b.ends_with("org--beta"));
+    assert!(
+        !legacy_plugin_mcp.exists(),
+        "legacy plugin mcp_config.json must be removed to avoid duplicate server prefixing"
+    );
 
     for (root, expected_repo) in [(&root_a, &repo_a), (&root_b, &repo_b)] {
         let plugin_dir = root.join(".agents/plugins/agent-memory");
@@ -114,10 +124,12 @@ fn claude_opencode_and_isolated_agy_bundles() {
             serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap())
                 .unwrap();
         assert_eq!(plugin_json["name"], "agent-memory");
+        assert!(!plugin_dir.join("mcp_config.json").exists());
 
-        let mcp_json: Value =
-            serde_json::from_str(&fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap())
-                .unwrap();
+        let mcp_json: Value = serde_json::from_str(
+            &fs::read_to_string(root.join(".agents/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
         let args = mcp_json["mcpServers"]["agent-memory"]["args"]
             .as_array()
             .unwrap();
@@ -125,6 +137,8 @@ fn claude_opencode_and_isolated_agy_bundles() {
 
         let rules = fs::read_to_string(plugin_dir.join("rules/AGENTS.md")).unwrap();
         assert_eq!(rules, MEMORY_ROUTING_INSTRUCTIONS);
+        assert!(rules.contains("agent-memory"));
+        assert!(rules.contains("call_mcp_tool"));
         assert!(rules.contains("memory_brief"));
         assert!(rules.contains("memory_search"));
         assert!(rules.contains("memory_write"));
