@@ -600,10 +600,11 @@ impl AntigravityTracker {
     /// helpers, but any non-swarm `invoke_subagent` descendants are interrupted.
     fn kill_swarm_worker(&mut self, name: Option<&str>, child_id: Option<&AgentId>) {
         let targets: Vec<AgentId> = if let Some(id) = child_id {
-            self.children
-                .contains_key(id)
-                .then(|| vec![id.clone()])
-                .unwrap_or_default()
+            if self.children.contains_key(id) {
+                vec![id.clone()]
+            } else {
+                Vec::new()
+            }
         } else if let Some(n) = name {
             self.children
                 .values()

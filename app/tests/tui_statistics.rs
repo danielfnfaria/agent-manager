@@ -31,8 +31,13 @@ fn run_loop(options: &str) -> Outcome {
         "$BIN" $OPTIONS --file "$TRANSCRIPT" 2> "$ERRORS"
         exit $?
     "#;
-    let mut child = Command::new("script")
-        .args(["-q", "/dev/null", "sh", "-c", script])
+    let mut cmd = Command::new("script");
+    #[cfg(target_os = "macos")]
+    cmd.args(["-q", "/dev/null", "sh", "-c", script]);
+    #[cfg(not(target_os = "macos"))]
+    cmd.args(["-q", "-e", "-c", script, "/dev/null"]);
+    let mut child = cmd
+        .env("TERM", "xterm-256color")
         .env("BIN", env!("CARGO_BIN_EXE_agent-monitor"))
         .env("OPTIONS", options)
         .env("TRANSCRIPT", &transcript)

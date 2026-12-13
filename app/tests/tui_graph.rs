@@ -658,6 +658,7 @@ fn interrupted_or_unknown_agent_stays_in_the_tree_only_if_on_a_path() {
     ] {
         // Off the path: no running agent, so nothing in the tree.
         let (_tmp, transcript) = session_copy(fixture);
+        cool_agent(&transcript, id);
         let i = snapshot(&transcript);
         assert_eq!(i.counts.running, 0, "{fixture}");
         let q = layout(&i, 160, 40);

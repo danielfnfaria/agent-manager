@@ -7,14 +7,14 @@ mod common;
 
 use app::tui::console::Console;
 use app::tui::draw::{draw, draw_with_gfx};
-use app::tui::frame::{graphemes_with_width, width_by_grapheme, Frame, Region};
+use app::tui::frame::{Frame, Region, graphemes_with_width, width_by_grapheme};
 use app::tui::graph::{FrameNode, Shape, Stage};
-use app::tui::layout::{layout, layout_with_stage, MainSession, Snapshot, View};
+use app::tui::layout::{MainSession, Snapshot, View, layout, layout_with_stage};
 use app::tui::swarm_art::{
-    active_mascot, effective_worker_palette, is_swarm_session, monster_palette,
-    rasterize_sprite_rgba, worker_palette, MascotKind, PaletteKey, PaletteTone, SpriteKey,
-    SpriteVariant, CLAUDE_LEAD_PALETTE, CROWN_BRIGHT, HORN_IVORY, MINI_BEE_WIDTH, QUEEN_PALETTE,
-    SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, STOPPED_COLOR, WORKER_PALETTES, WORKING_GREEN,
+    CLAUDE_LEAD_PALETTE, CROWN_BRIGHT, HORN_IVORY, MINI_BEE_WIDTH, MascotKind, PaletteKey,
+    PaletteTone, QUEEN_PALETTE, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, STOPPED_COLOR, SpriteKey,
+    SpriteVariant, WORKER_PALETTES, WORKING_GREEN, active_mascot, effective_worker_palette,
+    is_swarm_session, monster_palette, rasterize_sprite_rgba, worker_palette,
 };
 use app::tui::term_gfx::kitty_image_id;
 use app::tui::theme::{Role, Theme};
@@ -22,10 +22,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 use domain::{
     AgentId, AgentMeta, AgentNode, LogEntry, LogKind, Origin, SessionPlatform, Tokens, Tree,
 };
+use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
-use ratatui::Terminal;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -286,9 +286,11 @@ fn swarm_visuals_activate_only_for_antigravity_with_swarm_kind() {
     assert!(!is_swarm_session(&claude_empty));
     assert_eq!(active_mascot(&claude_empty), None);
     let claude_empty_frame = layout(&claude_empty, 140, 40);
-    assert!(claude_empty_frame
-        .text(Region::Graph)
-        .contains("main session"));
+    assert!(
+        claude_empty_frame
+            .text(Region::Graph)
+            .contains("main session")
+    );
     assert!(!claude_empty_frame.text(Region::Graph).contains('♛'));
     assert_eq!(claude_empty_frame.graph.sprite_placements.len(), 1);
     assert_eq!(
@@ -567,16 +569,20 @@ fn alive_worker_bees_display_lifecycle_states_and_per_worker_colors_while_killed
     assert!(saw_worker_accent, "worker log actor should match bee color");
 
     // Verify working/waiting status colors exist in graph highlights, and stopped color is in legend.
-    assert!(frame
-        .graph
-        .highlights
-        .iter()
-        .any(|h| h.color == WORKING_GREEN));
-    assert!(frame
-        .graph
-        .highlights
-        .iter()
-        .any(|h| h.color == SLEEP_MUTED));
+    assert!(
+        frame
+            .graph
+            .highlights
+            .iter()
+            .any(|h| h.color == WORKING_GREEN)
+    );
+    assert!(
+        frame
+            .graph
+            .highlights
+            .iter()
+            .any(|h| h.color == SLEEP_MUTED)
+    );
     assert!(frame.highlights.iter().any(|h| h.color == STOPPED_COLOR));
 }
 
@@ -807,9 +813,9 @@ fn working_bee_flutters_wing_across_ticks_while_waiting_bee_stays_still() {
 #[test]
 fn agy_swarm_fixture_observer_renders_queen_and_workers_in_tui_buffer() {
     use app::auto_discovery::detect_with_root;
-    use app::discovery::{antigravity_transcript_path, SourceChoice};
-    use app::observer::{now, Observer, DEFAULT_LOG_CAP, STALENESS_INTERVAL};
-    use common::{copy_dir, fixture, mtime_ago, TempDir};
+    use app::discovery::{SourceChoice, antigravity_transcript_path};
+    use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL, now};
+    use common::{TempDir, copy_dir, fixture, mtime_ago};
     use std::collections::HashSet;
     use std::path::Path;
     use std::time::{Duration, SystemTime};
@@ -1169,11 +1175,13 @@ fn killed_swarm_worker_excluded_unless_passthrough_for_alive_child() {
     assert_eq!(frame.graph.nodes.len(), 2);
 
     // Dead leaf is completely excluded from the live tree.
-    assert!(frame
-        .graph
-        .nodes
-        .iter()
-        .all(|n| n.id.as_str() != "w-dead-leaf"));
+    assert!(
+        frame
+            .graph
+            .nodes
+            .iter()
+            .all(|n| n.id.as_str() != "w-dead-leaf")
+    );
     let graph_text = frame.text(Region::Graph);
     assert!(!graph_text.contains("dead-leaf"), "{graph_text}");
 
@@ -1457,10 +1465,12 @@ fn advisor_keeps_main_session_and_coordinator_at_identical_5_row_height() {
 fn sprite_placements_track_variants_dual_pane_offsets_stages_and_gfx_suppression() {
     // 1. Unknown-platform sessions emit zero sprite placements; solo platform sessions emit their root icon.
     let unknown_plain = build_snapshot(None, true, None, &[], Vec::new());
-    assert!(layout(&unknown_plain, 120, 30)
-        .graph
-        .sprite_placements
-        .is_empty());
+    assert!(
+        layout(&unknown_plain, 120, 30)
+            .graph
+            .sprite_placements
+            .is_empty()
+    );
 
     let claude_no_agents = build_snapshot(
         Some(SessionPlatform::ClaudeCode),
@@ -1527,31 +1537,39 @@ fn sprite_placements_track_variants_dual_pane_offsets_stages_and_gfx_suppression
     );
     let claude_f0 = layout(&claude_with_agents, 120, 30);
     assert_frame_geometry(&claude_f0);
-    assert!(claude_f0
-        .graph
-        .sprite_placements
-        .iter()
-        .any(|p| p.sprite.palette == PaletteKey::ClaudeLead
-            && p.sprite.variant == SpriteVariant::OctopusLeadWorking0));
-    assert!(claude_f0
-        .graph
-        .sprite_placements
-        .iter()
-        .any(
-            |p| p.sprite.palette == PaletteKey::for_worker("a1", domain::AgentState::Running)
-                && p.sprite.variant == SpriteVariant::OctopusAgentWorking0
-        ));
+    assert!(
+        claude_f0
+            .graph
+            .sprite_placements
+            .iter()
+            .any(|p| p.sprite.palette == PaletteKey::ClaudeLead
+                && p.sprite.variant == SpriteVariant::OctopusLeadWorking0)
+    );
+    assert!(
+        claude_f0
+            .graph
+            .sprite_placements
+            .iter()
+            .any(
+                |p| p.sprite.palette == PaletteKey::for_worker("a1", domain::AgentState::Running)
+                    && p.sprite.variant == SpriteVariant::OctopusAgentWorking0
+            )
+    );
     let claude_f1 = layout(&claude_with_agents.with_tick(1), 120, 30);
-    assert!(claude_f1
-        .graph
-        .sprite_placements
-        .iter()
-        .any(|p| p.sprite.variant == SpriteVariant::OctopusLeadWorking1));
-    assert!(claude_f1
-        .graph
-        .sprite_placements
-        .iter()
-        .any(|p| p.sprite.variant == SpriteVariant::OctopusAgentWorking1));
+    assert!(
+        claude_f1
+            .graph
+            .sprite_placements
+            .iter()
+            .any(|p| p.sprite.variant == SpriteVariant::OctopusLeadWorking1)
+    );
+    assert!(
+        claude_f1
+            .graph
+            .sprite_placements
+            .iter()
+            .any(|p| p.sprite.variant == SpriteVariant::OctopusAgentWorking1)
+    );
 
     // 2. Swarm dual-pane: QueenWorking0 / QueenWorking1 vs QueenWaiting + worker variants + exact offsets.
     let busy_snap = build_snapshot(
@@ -1667,19 +1685,23 @@ fn sprite_placements_track_variants_dual_pane_offsets_stages_and_gfx_suppression
     assert_eq!(mini_worker.sprite.variant, SpriteVariant::MiniWorkerWaiting);
 
     let f_desc = layout_with_stage(&idle_snap, 140, 30, Some(Stage::DescriptionOnly));
-    assert!(f_desc
-        .graph
-        .sprite_placements
-        .iter()
-        .all(|p| p.sprite.palette == PaletteKey::Queen));
+    assert!(
+        f_desc
+            .graph
+            .sprite_placements
+            .iter()
+            .all(|p| p.sprite.palette == PaletteKey::Queen)
+    );
     let f_mark = layout_with_stage(&idle_snap, 140, 30, Some(Stage::Mark));
     // Mascot-mode marks carry a 2x1 mini worker sprite each (rich 1-row marks).
-    assert!(f_mark
-        .graph
-        .sprite_placements
-        .iter()
-        .filter(|p| p.sprite.palette != PaletteKey::Queen)
-        .all(|p| p.cols == MINI_BEE_WIDTH as u16 && p.rows == 1 && p.sprite.variant.is_mini()));
+    assert!(
+        f_mark
+            .graph
+            .sprite_placements
+            .iter()
+            .filter(|p| p.sprite.palette != PaletteKey::Queen)
+            .all(|p| p.cols == MINI_BEE_WIDTH as u16 && p.rows == 1 && p.sprite.variant.is_mini())
+    );
 
     // 4. draw_with_gfx(..., true) clears placement cells to space `' '` so half-blocks never bleed.
     let mut term = Terminal::new(TestBackend::new(f_tick0.width, f_tick0.height)).expect("term");
@@ -2390,11 +2412,11 @@ fn rich_mark_never_overflows_at_any_width() {
 fn real_claude_code_fixture_end_to_end_octopus_unified_view_and_dense_marks() {
     use app::auto_discovery::detect_with_root;
     use app::discovery::SourceChoice;
-    use app::observer::{now, Observer, DEFAULT_LOG_CAP, STALENESS_INTERVAL};
+    use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL, now};
     use app::translation::SourceKind;
     use app::tui::term_gfx::{GfxSession, GraphicsProtocol};
     use common::{
-        agent_meta, agent_transcript, agents_dir, copy_session, mtime_ago, rewrite_meta, TempDir,
+        TempDir, agent_meta, agent_transcript, agents_dir, copy_session, mtime_ago, rewrite_meta,
     };
     use std::path::Path;
     use std::time::{Duration, SystemTime};
@@ -2642,7 +2664,7 @@ fn stage_noname_animates_spinner_and_mini_sprites_for_bee_and_octopus() {
 
 #[test]
 fn solo_antigravity_session_renders_gemini_sparkle_without_crown_and_keeps_regular_subagents() {
-    use app::tui::swarm_art::{solo_root_icon, SoloRootIcon, GOOGLE_CREATURE_PALETTE};
+    use app::tui::swarm_art::{GOOGLE_CREATURE_PALETTE, SoloRootIcon, solo_root_icon};
 
     let busy0 = build_snapshot(
         Some(SessionPlatform::Antigravity),
@@ -2735,7 +2757,7 @@ fn solo_antigravity_session_renders_gemini_sparkle_without_crown_and_keeps_regul
 
 #[test]
 fn solo_claude_session_renders_uncrowned_octopus_and_unknown_platform_stays_plain() {
-    use app::tui::swarm_art::{solo_root_icon, SoloRootIcon};
+    use app::tui::swarm_art::{SoloRootIcon, solo_root_icon};
 
     let busy0 = build_snapshot(
         Some(SessionPlatform::ClaudeCode),
@@ -2797,7 +2819,7 @@ fn solo_claude_session_renders_uncrowned_octopus_and_unknown_platform_stays_plai
 #[test]
 fn claude_code_subagent_end_resolves_cold_subagents_out_of_octopus_tree() {
     use app::discovery::{ChosenSession, Precedence};
-    use app::observer::{now, Observer, DEFAULT_LOG_CAP, STALENESS_INTERVAL};
+    use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL, now};
     use app::translation::SourceKind;
     use chrono::TimeDelta;
     use common::TempDir;
@@ -3008,7 +3030,7 @@ fn claude_code_subagent_end_resolves_cold_subagents_out_of_octopus_tree() {
 fn claude_subagent_resolves_transcript_model_and_hides_duplicate_advisor_aligning_arrow_and_boxes()
 {
     use app::discovery::{ChosenSession, Precedence};
-    use app::observer::{now, Observer, DEFAULT_LOG_CAP, STALENESS_INTERVAL};
+    use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL, now};
     use app::translation::SourceKind;
     use chrono::TimeDelta;
     use common::TempDir;
@@ -3182,9 +3204,11 @@ fn claude_subagent_resolves_transcript_model_and_hides_duplicate_advisor_alignin
     let d_root = f_distinct.graph.root.expect("root");
     let d_child = &f_distinct.graph.nodes[0];
     assert_eq!(d_root.height, 5);
-    assert!(root_text(&f_distinct)
-        .join("\n")
-        .contains("advisor:  opus-5.5"));
+    assert!(
+        root_text(&f_distinct)
+            .join("\n")
+            .contains("advisor:  opus-5.5")
+    );
     assert_eq!(d_child.arrow.1, d_root.vertical_center());
 }
 

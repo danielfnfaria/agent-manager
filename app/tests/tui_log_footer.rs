@@ -3,10 +3,10 @@
 
 mod common;
 
-use app::observer::{now, Observer, DEFAULT_LOG_CAP, STALENESS_INTERVAL};
+use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL, now};
 use app::summary::summarize;
-use app::tui::frame::{width_by_grapheme, Frame, Region};
-use app::tui::layout::{group_thousands, layout, LogAnchor, Snapshot, View};
+use app::tui::frame::{Frame, Region, width_by_grapheme};
+use app::tui::layout::{LogAnchor, Snapshot, View, group_thousands, layout};
 use app::tui::swarm_art::CLAUDE_LEAD_PALETTE;
 use app::tui::theme::{Family, Role, Theme};
 use chrono::{DateTime, TimeZone, Utc};

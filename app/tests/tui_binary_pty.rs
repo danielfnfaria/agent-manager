@@ -76,8 +76,13 @@ fn run_in_pty(bin: &Path, attack: Attack, forced_panic: bool) -> Outcome {
         stty -g > "$AFTER"
         exit $code
     "#;
-    let mut child = Command::new("script")
-        .args(["-q", "/dev/null", "sh", "-c", script])
+    let mut cmd = Command::new("script");
+    #[cfg(target_os = "macos")]
+    cmd.args(["-q", "/dev/null", "sh", "-c", script]);
+    #[cfg(not(target_os = "macos"))]
+    cmd.args(["-q", "-e", "-c", script, "/dev/null"]);
+    let mut child = cmd
+        .env("TERM", "xterm-256color")
         .env("BIN", bin)
         .env("TRANSCRIPT", &transcript)
         .env("BEFORE", &before)
@@ -273,7 +278,8 @@ fn closing_pty_master_exits_promptly_without_spinning_cpu() {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        // SAFETY: valid pointers for `openpty(3)`.
+        // SAFETY: valid pointers for `openpty(3)` (`*mut winsize` on macOS, `*const winsize` on Linux).
+        #[allow(clippy::unnecessary_mut_passed)]
         let rc = unsafe {
             libc::openpty(
                 &mut master_fd,

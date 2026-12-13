@@ -142,6 +142,7 @@ fn non_interference_no_network_in_own_code() {
     }
 }
 
+#[cfg(target_os = "macos")]
 const NO_NETWORK_PROFILE: &str = "(version 1)(allow default)(deny network*)";
 
 /// Requires a usable `sandbox-exec`, **failing** when it is not.
@@ -158,6 +159,7 @@ const NO_NETWORK_PROFILE: &str = "(version 1)(allow default)(deny network*)";
 /// `sandbox-exec` is deprecated and may disappear in a future system version, and
 /// when it disappears this has to fail loudly so that someone picks the
 /// replacement, instead of the suite staying green while proving nothing.
+#[cfg(target_os = "macos")]
 fn require_sandbox() {
     match Command::new("/usr/bin/sandbox-exec")
         .args(["-p", NO_NETWORK_PROFILE, "/usr/bin/true"])
@@ -182,6 +184,7 @@ fn require_sandbox() {
 }
 
 /// Minimal local HTTP server: the control does not depend on the internet.
+#[cfg(target_os = "macos")]
 fn local_server() -> u16 {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -197,6 +200,7 @@ fn local_server() -> u16 {
     port
 }
 
+#[cfg(target_os = "macos")]
 fn local_curl(port: u16, under_sandbox: bool) -> Option<i32> {
     let url = format!("http://127.0.0.1:{port}/");
     let mut cmd = if under_sandbox {

@@ -2,7 +2,7 @@
 //! test time in a temporary directory, from `session_deep`.
 //! Nothing is added to `tests/fixtures/`.
 
-use super::{agents_dir, copy_dir, fixture, SESSION};
+use super::{SESSION, agents_dir, copy_dir, fixture};
 use std::fs;
 use std::path::{Path, PathBuf};
 

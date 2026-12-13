@@ -987,12 +987,10 @@ impl<'a> PaneGraph<'a> {
             };
             let w = if stage == Stage::Mark && !self.uses_mascot_cards() {
                 1
-            } else if visual_cols == 0 {
-                min_width
             } else {
-                ((available - visual_cols * GAP) / visual_cols)
-                    .min(cap)
-                    .max(min_width)
+                (available - visual_cols * GAP)
+                    .checked_div(visual_cols)
+                    .map_or(min_width, |per_col| per_col.min(cap).max(min_width))
             };
             (w, vec![w; visual_cols])
         };

@@ -312,7 +312,7 @@ fn closed_outer_border_with_inset_regions_and_no_line_above_the_inner_width() {
                     b.area.x >= 2 && b.area.x + b.area.width <= wide - 2,
                     "border and breathing room"
                 );
-                assert!(b.area.y >= 1 && b.area.y + b.area.height <= alt - 1);
+                assert!(b.area.y >= 1 && b.area.y + b.area.height < alt);
                 for l in &b.lines {
                     assert!(width_by_grapheme(l) <= (wide - 4) as usize, "{wide}: {l}");
                 }
