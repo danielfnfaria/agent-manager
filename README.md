@@ -212,7 +212,7 @@ set -g status-interval 2
 set -ag status-right ' #(agent-manager tmux-status --pane "#{pane_id}" --project "#{pane_current_path}") '
 ```
 
-The live `tmux-status` widget renders the Fluxo B agent flow alongside current session metadata (abbreviated model, accumulated tokens, session title or short ID, git branch) and read-only curated memory status (`mem on`/`mem off`, project+global page counts, pending handoffs `⚑N`, and live session memory call count `Nops`). Pass `--no-session` or `--no-memory` to hide either segment, or `--vault DIR` to point at a custom memory vault.
+The live `tmux-status` widget renders the Fluxo B agent flow, accumulated session tokens, and read-only curated memory status (`mem ✓`/`mem ○`/`mem off`, live session reads/searches `↓N` and writes `↑N`, total vault notes `N notes`, and pending handoffs `⚑N`). Pass `--no-session` or `--no-memory` to hide either segment, or `--vault DIR` to point at a custom memory vault.
 
 ---
 

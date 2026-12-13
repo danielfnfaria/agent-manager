@@ -1,18 +1,17 @@
-//! Compact one-line Fluxo B agent flow, session metadata, and curated memory
-//! widget for the tmux status bar (`agent-manager tmux-status`).
+//! Compact one-line Fluxo B agent flow, session token total, and detailed
+//! curated memory widget for the tmux status bar (`agent-manager tmux-status`).
 //!
-//! Renders the live session root, its sub-agent tree, key session details
-//! (abbreviated model, tokens, title/short ID, git branch), and project/session
-//! memory state in a single line:
+//! Renders the live session root, its sub-agent tree, accumulated tokens, and
+//! memory activity + vault inventory in a single line:
 //! - `agy ◉` — main session busy, no sub-agents
 //! - `agy ◉┈●●○` — main busy, 2 sub-agents running, 1 completed
 //! - `agy ◉┈●○┈●` — multi-depth delegation (root → depth 1 → depth 2)
-//! - `agy ◉┈●●○ · gem-4-neon · 42.3k tok · fix-auth │ mem on 12p+3g ⚑1 · 3ops`
+//! - `agy ◉┈●●○ · 42.3k tok │ mem ✓ · ↓3 ↑1 · 15 notes ⚑1`
 //!
 //! Shape and text always carry state (`◉` root busy, `●` running, `○` idle/done,
-//! `✕` interrupted, `?` unknown, `mem on`/`mem off`, `⚑N` pending handoffs);
-//! color reinforces it. Strictly read-only on disk (never writes to agent data
-//! or creates vault directories / SQLite files).
+//! `✕` interrupted, `?` unknown, `mem ✓`/`mem ○`/`mem off`, `↓N` reads/searches,
+//! `↑N` writes, `⚑N` pending handoffs); color reinforces it. Strictly read-only
+//! on disk (never writes to agent data or creates vault directories / SQLite files).
 
 use crate::cli::{StatusColorMode, TmuxStatusOptions};
 use crate::launch;
@@ -28,9 +27,8 @@ use monitor::opencode::default_opencode_root;
 use monitor::polling::POLL_INTERVAL;
 use monitor::translation::SourceKind;
 use monitor::tui::config::config_from_environment;
-use monitor::tui::layout::abbreviate_model;
 use monitor::tui::theme::Family;
-use monitor_domain::{AgentState, AgentView, SessionPlatform};
+use monitor_domain::{AgentState, AgentView, MemoryCallCounts, SessionPlatform};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -43,20 +41,14 @@ const COMPLETED_GLYPH: char = '○';
 const INTERRUPTED_GLYPH: char = '✕';
 const UNKNOWN_GLYPH: char = '?';
 const CONNECTOR_GLYPH: char = '┈';
-const BRANCH_GLYPH: char = '⎇';
 const HANDOFF_GLYPH: char = '⚑';
-
-const MAX_SESSION_TITLE_CHARS: usize = 24;
-const MAX_BRANCH_CHARS: usize = 16;
-const SHORT_SESSION_ID_CHARS: usize = 8;
 
 const DIM_CONNECTOR_COLOR: &str = "colour245";
 const DIM_SEPARATOR_COLOR: &str = "colour240";
 const DIM_IDLE_COLOR: &str = "colour250";
 const MUTED_TEXT_COLOR: &str = "colour248";
-const TITLE_TEXT_COLOR: &str = "colour254";
-const BRANCH_COLOR: &str = "colour110";
 const MEMORY_ACTIVE_COLOR: &str = "colour81";
+const MEMORY_READ_COLOR: &str = "colour75";
 const HANDOFF_ALERT_COLOR: &str = "colour221";
 
 /// One sub-agent dot in the Fluxo B status line.
@@ -80,8 +72,8 @@ pub struct MemoryStatus {
     pub global_pages: usize,
     /// Pending inter-agent handoffs in the current project.
     pub pending_handoffs: usize,
-    /// `agent-memory` MCP tool invocations observed in the current live session.
-    pub session_calls: usize,
+    /// Per-tool `agent-memory` MCP invocations observed in the current live session.
+    pub calls: MemoryCallCounts,
 }
 
 impl MemoryStatus {
@@ -92,7 +84,7 @@ impl MemoryStatus {
             || self.project_pages > 0
             || self.global_pages > 0
             || self.pending_handoffs > 0
-            || self.session_calls > 0
+            || self.calls.total() > 0
     }
 }
 
@@ -101,17 +93,12 @@ impl MemoryStatus {
 pub struct StatusSnapshot {
     pub platform: SessionPlatform,
     pub busy: bool,
+    /// Main model name (used solely for `--color model` dot coloring).
     pub main_model: Option<String>,
     /// Sub-agent dots grouped by tree depth (`levels[0]` = depth 1, `levels[1]` = depth 2, ...).
     pub levels: Vec<Vec<AgentDot>>,
-    /// Session title (`/rename`, `ai-title`, `swarm title`, or Antigravity annotation).
-    pub session_title: Option<String>,
-    /// Resolved session identifier (used as short ID fallback when `session_title` is absent).
-    pub session_id: Option<String>,
     /// Total tokens across the session (`0` means absent/unknown and is omitted).
     pub total_tokens: u64,
-    /// Git branch recorded in the session transcript, when present.
-    pub git_branch: Option<String>,
     /// Optional memory vault and session-usage summary.
     pub memory: Option<MemoryStatus>,
 }
@@ -150,21 +137,14 @@ impl StatusSnapshot {
             busy,
             main_model,
             levels,
-            session_title: observer.session_title().map(str::to_owned),
-            session_id: state.session().map(|id| id.as_str().to_owned()),
             total_tokens: state.tokens().total(),
-            git_branch: state.git_branch().map(str::to_owned),
             memory: None,
         }
     }
 
     /// Strips optional session metadata fields (used when `--no-session` is set).
     pub fn without_session_details(mut self) -> Self {
-        self.main_model = None;
-        self.session_title = None;
-        self.session_id = None;
         self.total_tokens = 0;
-        self.git_branch = None;
         self
     }
 }
@@ -335,69 +315,6 @@ pub fn format_compact_tokens(tokens: u64) -> String {
     }
 }
 
-fn sanitize_and_truncate(raw: &str, max_chars: usize, escape_tmux: bool) -> Option<String> {
-    let mut cleaned = String::with_capacity(raw.len());
-    let mut prev_space = true;
-    for ch in raw.chars() {
-        let mapped = if ch.is_control() || ch.is_whitespace() {
-            ' '
-        } else {
-            ch
-        };
-        if mapped == ' ' {
-            if !prev_space {
-                cleaned.push(' ');
-                prev_space = true;
-            }
-        } else {
-            cleaned.push(mapped);
-            prev_space = false;
-        }
-    }
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let truncated = if trimmed.chars().count() <= max_chars {
-        trimmed.to_owned()
-    } else if max_chars <= 1 {
-        "…".to_owned()
-    } else {
-        let mut s: String = trimmed.chars().take(max_chars - 1).collect();
-        let trimmed_end = s.trim_end().len();
-        s.truncate(trimmed_end);
-        s.push('…');
-        s
-    };
-
-    if escape_tmux {
-        Some(truncated.replace('#', "##"))
-    } else {
-        Some(truncated)
-    }
-}
-
-fn short_session_id(raw: &str, escape_tmux: bool) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let short: String = trimmed
-        .chars()
-        .filter(|c| !c.is_control() && !c.is_whitespace())
-        .take(SHORT_SESSION_ID_CHARS)
-        .collect();
-    if short.is_empty() {
-        return None;
-    }
-    if escape_tmux {
-        Some(short.replace('#', "##"))
-    } else {
-        Some(short)
-    }
-}
-
 fn push_styled(out: &mut String, text: &str, color: Option<&str>, bold: bool) {
     match (color, bold) {
         (Some(c), true) => {
@@ -432,12 +349,12 @@ fn push_pipe_sep(out: &mut String, use_color: bool) {
     push_styled(out, " │ ", use_color.then_some(DIM_SEPARATOR_COLOR), false);
 }
 
-fn format_memory_pages(mem: &MemoryStatus) -> Option<String> {
-    match (mem.project_pages, mem.global_pages) {
-        (p, g) if p > 0 && g > 0 => Some(format!("{p}p+{g}g")),
-        (p, 0) if p > 0 => Some(format!("{p}p")),
-        (0, g) if g > 0 => Some(format!("{g}g")),
-        (0, 0) if mem.enabled == Some(true) || mem.vault_exists => Some("0p".to_owned()),
+fn format_memory_notes(mem: &MemoryStatus) -> Option<String> {
+    let total = mem.project_pages.saturating_add(mem.global_pages);
+    match total {
+        1 => Some("1 note".to_owned()),
+        n if n > 1 => Some(format!("{n} notes")),
+        0 if mem.enabled == Some(true) || mem.vault_exists => Some("0 notes".to_owned()),
         _ => None,
     }
 }
@@ -449,48 +366,90 @@ fn append_memory_segment(out: &mut String, mem: &MemoryStatus, use_color: bool) 
 
     push_pipe_sep(out, use_color);
 
-    let (label, label_color, label_bold) = match mem.enabled {
-        Some(true) => ("mem on", Some(MEMORY_ACTIVE_COLOR), mem.session_calls > 0),
-        Some(false) => ("mem off", Some(DIM_CONNECTOR_COLOR), false),
-        None if mem.session_calls > 0 => ("mem", Some(MEMORY_ACTIVE_COLOR), true),
-        None => ("mem", Some(MUTED_TEXT_COLOR), false),
+    let notes = format_memory_notes(mem);
+
+    if mem.enabled == Some(false) {
+        push_styled(
+            out,
+            "mem off",
+            use_color.then_some(DIM_CONNECTOR_COLOR),
+            false,
+        );
+        if notes.is_some() || mem.pending_handoffs > 0 {
+            push_dot_sep(out, use_color);
+            if let Some(ref n) = notes {
+                push_styled(out, n, use_color.then_some(DIM_CONNECTOR_COLOR), false);
+            }
+            if mem.pending_handoffs > 0 {
+                if notes.is_some() {
+                    out.push(' ');
+                }
+                let badge = format!("{HANDOFF_GLYPH}{}", mem.pending_handoffs);
+                push_styled(
+                    out,
+                    &badge,
+                    use_color.then_some(HANDOFF_ALERT_COLOR),
+                    use_color,
+                );
+            }
+        }
+        return;
+    }
+
+    let has_activity = mem.calls.total() > 0;
+    let label_color = if mem.enabled == Some(true) || has_activity {
+        Some(MEMORY_ACTIVE_COLOR)
+    } else {
+        Some(MUTED_TEXT_COLOR)
     };
     push_styled(
         out,
-        label,
+        "mem",
         if use_color { label_color } else { None },
-        label_bold && use_color,
+        has_activity && use_color,
     );
 
-    if let Some(pages) = format_memory_pages(mem) {
-        out.push(' ');
-        let pages_color = if mem.enabled == Some(false) {
-            DIM_CONNECTOR_COLOR
-        } else {
-            DIM_IDLE_COLOR
-        };
-        push_styled(out, &pages, use_color.then_some(pages_color), false);
+    out.push(' ');
+    if mem.calls.brief > 0 {
+        push_styled(out, "✓", use_color.then_some("green"), use_color);
+    } else {
+        push_styled(out, "○", use_color.then_some(DIM_CONNECTOR_COLOR), false);
     }
 
-    if mem.pending_handoffs > 0 {
-        out.push(' ');
-        let badge = format!("{HANDOFF_GLYPH}{}", mem.pending_handoffs);
-        push_styled(
-            out,
-            &badge,
-            use_color.then_some(HANDOFF_ALERT_COLOR),
-            use_color,
-        );
-    }
-
-    if mem.session_calls > 0 {
+    let reads = mem.calls.search.saturating_add(mem.calls.read);
+    let writes = mem.calls.write;
+    if reads > 0 || writes > 0 {
         push_dot_sep(out, use_color);
-        let ops = if mem.session_calls == 1 {
-            "1op".to_owned()
-        } else {
-            format!("{}ops", mem.session_calls)
-        };
-        push_styled(out, &ops, use_color.then_some("green"), use_color);
+        if reads > 0 {
+            let token = format!("↓{reads}");
+            push_styled(out, &token, use_color.then_some(MEMORY_READ_COLOR), false);
+        }
+        if writes > 0 {
+            if reads > 0 {
+                out.push(' ');
+            }
+            let token = format!("↑{writes}");
+            push_styled(out, &token, use_color.then_some("green"), use_color);
+        }
+    }
+
+    if notes.is_some() || mem.pending_handoffs > 0 {
+        push_dot_sep(out, use_color);
+        if let Some(ref n) = notes {
+            push_styled(out, n, use_color.then_some(DIM_IDLE_COLOR), false);
+        }
+        if mem.pending_handoffs > 0 {
+            if notes.is_some() {
+                out.push(' ');
+            }
+            let badge = format!("{HANDOFF_GLYPH}{}", mem.pending_handoffs);
+            push_styled(
+                out,
+                &badge,
+                use_color.then_some(HANDOFF_ALERT_COLOR),
+                use_color,
+            );
+        }
     }
 }
 
@@ -596,55 +555,10 @@ pub fn format_status(
         push_styled(&mut out, &suffix, connector_color, false);
     }
 
-    // Session details: abbreviated model, tokens, title (or short ID), git branch.
-    if let Some(raw_model) = snapshot.main_model.as_deref() {
-        let short_model = abbreviate_model(raw_model);
-        if let Some(clean_model) = sanitize_and_truncate(&short_model, 24, use_color) {
-            push_dot_sep(&mut out, use_color);
-            push_styled(
-                &mut out,
-                &clean_model,
-                use_color.then_some(model_color(Some(raw_model))),
-                false,
-            );
-        }
-    }
-
     if snapshot.total_tokens > 0 {
         push_dot_sep(&mut out, use_color);
         let tok = format_compact_tokens(snapshot.total_tokens);
         push_styled(&mut out, &tok, use_color.then_some(DIM_IDLE_COLOR), false);
-    }
-
-    if let Some(title) = snapshot
-        .session_title
-        .as_deref()
-        .and_then(|t| sanitize_and_truncate(t, MAX_SESSION_TITLE_CHARS, use_color))
-    {
-        push_dot_sep(&mut out, use_color);
-        push_styled(
-            &mut out,
-            &title,
-            use_color.then_some(TITLE_TEXT_COLOR),
-            false,
-        );
-    } else if let Some(sid) = snapshot
-        .session_id
-        .as_deref()
-        .and_then(|id| short_session_id(id, use_color))
-    {
-        push_dot_sep(&mut out, use_color);
-        push_styled(&mut out, &sid, use_color.then_some(MUTED_TEXT_COLOR), false);
-    }
-
-    if let Some(branch) = snapshot
-        .git_branch
-        .as_deref()
-        .and_then(|b| sanitize_and_truncate(b, MAX_BRANCH_CHARS, use_color))
-    {
-        push_dot_sep(&mut out, use_color);
-        let text = format!("{BRANCH_GLYPH} {branch}");
-        push_styled(&mut out, &text, use_color.then_some(BRANCH_COLOR), false);
     }
 
     if let Some(mem) = snapshot.memory.as_ref() {
@@ -672,7 +586,6 @@ struct ResolvedStatusContext {
     target_dir: PathBuf,
     memory_enabled: Option<bool>,
     vault_dir: Option<PathBuf>,
-    pinned_session_id: Option<String>,
 }
 
 fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusContext> {
@@ -742,7 +655,6 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
                 target_dir,
                 memory_enabled,
                 vault_dir: pane_vault_dir,
-                pinned_session_id: Some(session_id),
             });
         }
         let platform = platform_from_source_choice(effective_source)?;
@@ -751,7 +663,6 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
             target_dir,
             memory_enabled,
             vault_dir: pane_vault_dir,
-            pinned_session_id: Some(session_id),
         });
     }
 
@@ -796,7 +707,6 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
                 target_dir,
                 memory_enabled,
                 vault_dir: pane_vault_dir,
-                pinned_session_id: None,
             });
         }
         let platform = platform_from_source_choice(effective_source)?;
@@ -805,7 +715,6 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
             target_dir,
             memory_enabled,
             vault_dir: pane_vault_dir,
-            pinned_session_id: None,
         });
     }
 
@@ -845,7 +754,6 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
         target_dir,
         memory_enabled,
         vault_dir: pane_vault_dir,
-        pinned_session_id: None,
     })
 }
 
@@ -876,7 +784,7 @@ pub fn read_only_memory_status(
     vault_dir: &Path,
     project_dir: &Path,
     memory_enabled: Option<bool>,
-    session_calls: usize,
+    calls: MemoryCallCounts,
 ) -> MemoryStatus {
     let vault_exists = vault_dir.is_dir();
     let project_id = resolve_project_id(project_dir);
@@ -888,7 +796,7 @@ pub fn read_only_memory_status(
         project_pages: summary.project_pages,
         global_pages: summary.global_pages,
         pending_handoffs: summary.pending_handoffs,
-        session_calls,
+        calls,
     }
 }
 
@@ -901,10 +809,7 @@ pub fn status_for_session(
     let (_poller, observer) =
         Observer::start_for_session(chosen, POLL_INTERVAL, STALENESS_INTERVAL, 0)?;
     let platform = platform_from_source_kind(chosen.source);
-    let mut snapshot = StatusSnapshot::from_observer(platform, &observer, now());
-    if snapshot.session_id.is_none() {
-        snapshot.session_id = Some(chosen.session.as_str().to_owned());
-    }
+    let snapshot = StatusSnapshot::from_observer(platform, &observer, now());
     Ok(format_status(&snapshot, color_mode, max_dots))
 }
 
@@ -927,11 +832,8 @@ pub fn run(opts: &TmuxStatusOptions, out: &mut impl Write) -> io::Result<u8> {
                 return Ok(0);
             };
             let platform = platform_from_source_kind(chosen.source);
-            let session_mem_calls = observer.state().memory_calls().total();
+            let session_mem_calls = observer.state().memory_calls();
             let mut snap = StatusSnapshot::from_observer(platform, &observer, now());
-            if snap.session_id.is_none() {
-                snap.session_id = Some(chosen.session.as_str().to_owned());
-            }
             if !opts.show_session {
                 snap = snap.without_session_details();
             }
@@ -954,18 +856,16 @@ pub fn run(opts: &TmuxStatusOptions, out: &mut impl Write) -> io::Result<u8> {
                 busy: false,
                 main_model: None,
                 levels: Vec::new(),
-                session_title: None,
-                session_id: if opts.show_session {
-                    ctx.pinned_session_id
-                } else {
-                    None
-                },
                 total_tokens: 0,
-                git_branch: None,
                 memory: None,
             };
             if let Some(ref vdir) = vault_dir {
-                let mem = read_only_memory_status(vdir, &ctx.target_dir, ctx.memory_enabled, 0);
+                let mem = read_only_memory_status(
+                    vdir,
+                    &ctx.target_dir,
+                    ctx.memory_enabled,
+                    MemoryCallCounts::ZERO,
+                );
                 if mem.should_display() {
                     snap.memory = Some(mem);
                 }
@@ -1005,10 +905,7 @@ mod tests {
             busy,
             main_model: main_model.map(str::to_owned),
             levels,
-            session_title: None,
-            session_id: None,
             total_tokens: 0,
-            git_branch: None,
             memory: None,
         }
     }
@@ -1042,7 +939,7 @@ mod tests {
             "agy ◉┈●●○"
         );
 
-        // Multi-depth delegation (root -> depth 1 -> depth 2) with abbreviated model.
+        // Multi-depth delegation (root -> depth 1 -> depth 2); model is not printed as text.
         let snap_deep = base_snap(
             SessionPlatform::ClaudeCode,
             true,
@@ -1061,7 +958,7 @@ mod tests {
         );
         assert_eq!(
             format_status(&snap_deep, StatusColorMode::None, 8),
-            "claude ◉┈●✕○┈●? · opus-4.6"
+            "claude ◉┈●✕○┈●?"
         );
 
         // OpenCode idle with all completed.
@@ -1107,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_session_details_and_memory_states_plain_and_colored() {
+    fn formats_tokens_and_detailed_memory_states_plain_and_colored() {
         let snap = StatusSnapshot {
             platform: SessionPlatform::Antigravity,
             busy: true,
@@ -1116,103 +1013,120 @@ mod tests {
                 dot(AgentState::Running, Some("gemini-4-neon")),
                 dot(AgentState::Completed, Some("gemini-4-hydrogen")),
             ]],
-            session_title: Some("fix tmux #123".to_owned()),
-            session_id: Some("3154a7e3-00bf-4019-9bea-e32b57967738".to_owned()),
             total_tokens: 42_340,
-            git_branch: Some("main".to_owned()),
             memory: Some(MemoryStatus {
                 enabled: Some(true),
                 vault_exists: true,
                 project_pages: 12,
                 global_pages: 3,
                 pending_handoffs: 1,
-                session_calls: 3,
+                calls: MemoryCallCounts {
+                    brief: 1,
+                    search: 2,
+                    read: 1,
+                    write: 1,
+                    handoff: 0,
+                },
             }),
         };
 
-        // Plain mode: no tmux escapes, `#` untouched, title beats session_id.
+        // Plain mode: agent + agents + tokens + memory (brief check, read/write arrows, notes, handoff).
         assert_eq!(
             format_status(&snap, StatusColorMode::None, 8),
-            "agy ◉┈●○ · gem-4-neon · 42.3k tok · fix tmux #123 · ⎇ main │ mem on 12p+3g ⚑1 · 3ops"
+            "agy ◉┈●○ · 42.3k tok │ mem ✓ · ↓3 ↑1 · 15 notes ⚑1"
         );
 
-        // Colored mode: `#` escaped as `##`, handoff highlighted in yellow, calls in green, zero `#[default]`.
+        // Colored mode: brief ✓ green bold, ↓ sky-blue, ↑ green bold, notes neutral, ⚑ yellow bold, zero `#[default]`.
         let colored = format_status(&snap, StatusColorMode::State, 8);
-        assert!(
-            colored.contains("fix tmux ##123"),
-            "must escape `#` in tmux mode: {colored}"
-        );
-        assert!(colored.contains("#[fg=colour75]gem-4-neon#[fg=default]"));
-        assert!(colored.contains("#[fg=colour81,bold]mem on#[fg=default,nobold]"));
+        assert!(colored.contains("#[fg=colour81,bold]mem#[fg=default,nobold]"));
+        assert!(colored.contains("#[fg=green,bold]✓#[fg=default,nobold]"));
+        assert!(colored.contains("#[fg=colour75]↓3#[fg=default]"));
+        assert!(colored.contains("#[fg=green,bold]↑1#[fg=default,nobold]"));
+        assert!(colored.contains("#[fg=colour250]15 notes#[fg=default]"));
         assert!(colored.contains("#[fg=colour221,bold]⚑1#[fg=default,nobold]"));
-        assert!(colored.contains("#[fg=green,bold]3ops#[fg=default,nobold]"));
         assert!(!colored.contains("#[default]"), "{colored}");
 
-        // Memory off with existing project pages + fallback to short session ID when title absent.
+        // Memory off with existing project pages.
         let off_snap = StatusSnapshot {
             platform: SessionPlatform::ClaudeCode,
             busy: false,
             main_model: Some("claude-opus-4-6".to_owned()),
             levels: vec![],
-            session_title: None,
-            session_id: Some("5e55105e-0000-4000-8000-000000000001".to_owned()),
             total_tokens: 1_240_000,
-            git_branch: None,
             memory: Some(MemoryStatus {
                 enabled: Some(false),
                 vault_exists: true,
                 project_pages: 5,
                 global_pages: 0,
                 pending_handoffs: 0,
-                session_calls: 0,
+                calls: MemoryCallCounts::ZERO,
             }),
         };
         assert_eq!(
             format_status(&off_snap, StatusColorMode::None, 8),
-            "claude ○ · opus-4.6 · 1.2M tok · 5e55105e │ mem off 5p"
+            "claude ○ · 1.2M tok │ mem off · 5 notes"
         );
 
-        // Singular memory call uses `1op`, memory enabled with empty vault shows `mem on 0p`.
-        let empty_on = StatusSnapshot {
+        // Memory enabled with brief done and empty vault omits arrows.
+        let brief_only = StatusSnapshot {
             platform: SessionPlatform::OpenCode,
             busy: false,
             main_model: None,
             levels: vec![],
-            session_title: None,
-            session_id: None,
             total_tokens: 0,
-            git_branch: None,
             memory: Some(MemoryStatus {
                 enabled: Some(true),
                 vault_exists: false,
                 project_pages: 0,
                 global_pages: 0,
                 pending_handoffs: 0,
-                session_calls: 1,
+                calls: MemoryCallCounts {
+                    brief: 1,
+                    ..MemoryCallCounts::ZERO
+                },
             }),
         };
         assert_eq!(
-            format_status(&empty_on, StatusColorMode::None, 8),
-            "opencode ○ │ mem on 0p · 1op"
+            format_status(&brief_only, StatusColorMode::None, 8),
+            "opencode ○ │ mem ✓ · 0 notes"
         );
 
-        // Existing empty vault without explicit launch flag still displays `mem 0p`.
+        // Singular note uses `1 note`, missing brief shows `mem ○`.
+        let no_brief = StatusSnapshot {
+            memory: Some(MemoryStatus {
+                vault_exists: true,
+                project_pages: 1,
+                pending_handoffs: 1,
+                calls: MemoryCallCounts {
+                    search: 1,
+                    ..MemoryCallCounts::ZERO
+                },
+                ..MemoryStatus::default()
+            }),
+            ..brief_only.clone()
+        };
+        assert_eq!(
+            format_status(&no_brief, StatusColorMode::None, 8),
+            "opencode ○ │ mem ○ · ↓1 · 1 note ⚑1"
+        );
+
+        // Existing empty vault without explicit launch flag still displays `mem ○ · 0 notes`.
         let empty_existing = StatusSnapshot {
             memory: Some(MemoryStatus {
                 vault_exists: true,
                 ..MemoryStatus::default()
             }),
-            ..empty_on.clone()
+            ..brief_only.clone()
         };
         assert_eq!(
             format_status(&empty_existing, StatusColorMode::None, 8),
-            "opencode ○ │ mem 0p"
+            "opencode ○ │ mem ○ · 0 notes"
         );
 
         // Unknown launch flag + missing vault + 0 calls: memory segment omitted completely.
         let hidden_mem = StatusSnapshot {
             memory: Some(MemoryStatus::default()),
-            ..empty_on.clone()
+            ..brief_only.clone()
         };
         assert_eq!(
             format_status(&hidden_mem, StatusColorMode::None, 8),
@@ -1221,7 +1135,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_tokens_and_truncation_format_cleanly() {
+    fn compact_tokens_format_cleanly() {
         assert_eq!(format_compact_tokens(850), "850 tok");
         assert_eq!(format_compact_tokens(1_000), "1k tok");
         assert_eq!(format_compact_tokens(1_240), "1.2k tok");
@@ -1230,15 +1144,6 @@ mod tests {
         assert_eq!(format_compact_tokens(128_400), "128k tok");
         assert_eq!(format_compact_tokens(999_500), "1M tok");
         assert_eq!(format_compact_tokens(1_240_000), "1.2M tok");
-
-        assert_eq!(
-            sanitize_and_truncate("a very long session title indeed", 18, false).as_deref(),
-            Some("a very long sessi…")
-        );
-        assert_eq!(
-            sanitize_and_truncate("  hello\n\tworld  ", 18, false).as_deref(),
-            Some("hello world")
-        );
     }
 
     #[test]
@@ -1352,10 +1257,6 @@ mod tests {
             "unexpected status line: {line}"
         );
         assert!(line.contains('┈'), "expected hierarchy connector: {line}");
-        assert!(
-            line.contains("5e55105e") || line.contains("tok"),
-            "expected session metadata: {line}"
-        );
     }
 
     #[test]
@@ -1372,7 +1273,8 @@ mod tests {
         let missing_vault = base.join("missing-vault");
 
         // Missing vault must not be created on disk.
-        let missing_status = read_only_memory_status(&missing_vault, &project, Some(true), 0);
+        let missing_status =
+            read_only_memory_status(&missing_vault, &project, Some(true), MemoryCallCounts::ZERO);
         assert!(!missing_vault.exists());
         assert_eq!(
             missing_status,
@@ -1382,7 +1284,7 @@ mod tests {
                 project_pages: 0,
                 global_pages: 0,
                 pending_handoffs: 0,
-                session_calls: 0,
+                calls: MemoryCallCounts::ZERO,
             }
         );
 
@@ -1435,7 +1337,12 @@ mod tests {
             )
             .unwrap();
 
-        let status = read_only_memory_status(&vault_dir, &project, Some(true), 2);
+        let calls = MemoryCallCounts {
+            brief: 1,
+            search: 1,
+            ..MemoryCallCounts::ZERO
+        };
+        let status = read_only_memory_status(&vault_dir, &project, Some(true), calls);
         assert_eq!(
             status,
             MemoryStatus {
@@ -1444,7 +1351,7 @@ mod tests {
                 project_pages: 1,
                 global_pages: 1,
                 pending_handoffs: 1,
-                session_calls: 2,
+                calls,
             }
         );
         let _ = std::fs::remove_dir_all(&base);

@@ -527,8 +527,8 @@ pub fn tmux_popup_help_text() -> String {
 pub fn tmux_status_help_text() -> String {
     format!(
         "agent-manager tmux-status: print a compact, read-only Fluxo B agent flow,\n\
-         session metadata, and curated memory summary widget for the tmux status bar\n\
-         (e.g. `agy ◉┈●●○ · gem-4-neon · 42.3k tok · fix-auth │ mem on 12p+3g ⚑1 · 3ops`),\n\
+         session token count, and curated memory status widget for the tmux status bar\n\
+         (e.g. `agy ◉┈●●○ · 42.3k tok │ mem ✓ · ↓3 ↑1 · 15 notes ⚑1`),\n\
          printing nothing when no session exists for the target project.\n\
          \n\
          {TMUX_STATUS_USAGE}\n\
@@ -538,7 +538,8 @@ pub fn tmux_status_help_text() -> String {
          \x20 ○  main idle / sub-agent done\n\
          \x20 ✕  sub-agent interrupted    ?  sub-agent unknown\n\
          \x20 ┈  delegation connector between tree depths\n\
-         \x20 ⎇  session git branch       ⚑  pending project memory handoffs\n\
+         \x20 ✓  session memory brief ran ↓N memory reads/searches  ↑N memory writes\n\
+         \x20 ⚑  pending project memory handoffs\n\
          \n\
          Options:\n\
          \x20 --pane PANE_ID       tmux pane ID (reads launch binding, memory flag, or pane_current_path)\n\
@@ -548,7 +549,7 @@ pub fn tmux_status_help_text() -> String {
          \x20 --vault DIR          override memory vault directory (read-only)\n\
          \x20 --color MODE         dot coloring: state (default), model, or none\n\
          \x20 --max-dots N         maximum sub-agent dots before `+N` overflow (default {DEFAULT_STATUS_MAX_DOTS})\n\
-         \x20 --no-session         omit session metadata (model, tokens, title/id, git branch)\n\
+         \x20 --no-session         omit session token count\n\
          \x20 --no-memory          omit memory vault and session memory usage summary\n\
          \x20 -h, --help           show this help\n\
          \n\

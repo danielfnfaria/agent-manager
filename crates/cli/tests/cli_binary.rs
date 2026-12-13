@@ -1524,10 +1524,7 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    assert_eq!(
-        line,
-        "claude ○ · opus-4.6 · 43.2k tok · tmux-info · ⎇ feat/taskbar │ mem 2p+1g ⚑1 · 2ops"
-    );
+    assert_eq!(line, "claude ○ · 43.2k tok │ mem ✓ · ↓1 · 3 notes ⚑1");
 
     // 2. `--no-memory` omits memory segment, keeps session metadata.
     let out = binary()
@@ -1549,10 +1546,7 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    assert_eq!(
-        line,
-        "claude ○ · opus-4.6 · 43.2k tok · tmux-info · ⎇ feat/taskbar"
-    );
+    assert_eq!(line, "claude ○ · 43.2k tok");
 
     // 3. `--no-session` omits session metadata, keeps memory segment.
     let out = binary()
@@ -1574,7 +1568,7 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    assert_eq!(line, "claude ○ │ mem 2p+1g ⚑1 · 2ops");
+    assert_eq!(line, "claude ○ │ mem ✓ · ↓1 · 3 notes ⚑1");
 
     // 4. `--no-session --no-memory` emits pure compact Fluxo B.
     let out = binary()
@@ -1621,8 +1615,5 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
         "tmux-status must remain strictly read-only and never create vault dirs"
     );
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    assert_eq!(
-        line,
-        "claude ○ · opus-4.6 · 43.2k tok · tmux-info · ⎇ feat/taskbar │ mem · 2ops"
-    );
+    assert_eq!(line, "claude ○ · 43.2k tok │ mem ✓ · ↓1");
 }
