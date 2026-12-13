@@ -1617,3 +1617,211 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     assert_eq!(line, "claude ○ · 43.2k tok │ mem ✓ · ↓1");
 }
+
+#[test]
+fn launch_preserves_caller_profile_over_stale_tmux_server_env() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let log_file = tmp.path().join("tmux.log");
+
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        r##"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
+case "$1" in
+  show-environment)
+    if [ "$2" = "-g" ]; then
+      printf 'HOME=%s\n' "$FAKE_HOME"
+      printf 'ACTIVE_PROFILE=issuerdirect\n'
+      printf 'GIT_SSH_COMMAND=ssh -i /Users/dev/.ssh/issuerdirect -o IdentitiesOnly=yes\n'
+      printf 'KUBECONFIG=/Users/dev/.kube/sessions/issuerdirect.51344\n'
+      printf 'AWS_ACCESS_KEY_ID=AKIASTALE\n'
+    else
+      printf 'ACTIVE_PROFILE=issuerdirect\n'
+      printf 'SESSION_ONLY_STALE=oldval\n'
+    fi
+    ;;
+  new-session)
+    printf '$9 @9 %%30 7777\n'
+    ;;
+  new-window)
+    printf '@10 %%31 7778\n'
+    ;;
+  split-window)
+    printf '%%32\n'
+    ;;
+  display-message)
+    case "$*" in
+      *"#{pane_dead}"*) printf '0\n' ;;
+      *"#{window_height}"*) printf '40\n' ;;
+      *"#{session_id}"*) printf '$4\n' ;;
+    esac
+    ;;
+  show-options)
+    case "$*" in
+      *"prefix"*) printf 'C-b\n' ;;
+      *"status-right-length"*) printf '160\n' ;;
+    esac
+    ;;
+  list-keys)
+    exit 1
+    ;;
+  attach-session)
+    exit 0
+    ;;
+esac
+exit 0
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_claude = bin_dir.join("claude");
+    fs::write(&fake_claude, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let proj_dir = tmp.path().join("repo");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // 1. Outside tmux (`new-session`): forwards caller's personal profile via `-e`,
+    //    unsets stale server vars via `/usr/bin/env -u`, and syncs session-scoped
+    //    `set-environment -t $9` (never `-g`).
+    let output = binary()
+        .args(["launch", "claude"])
+        .current_dir(&proj_dir)
+        .env_clear()
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("FAKE_HOME", tmp.path())
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("ACTIVE_PROFILE", "personal")
+        .env("GIT_AUTHOR_EMAIL", "me@personal.dev")
+        .env("GH_TOKEN", "ghp_supersecret_token_value")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(&log_file).unwrap();
+    let new_sess_line = log
+        .lines()
+        .find(|l| l.starts_with("new-session "))
+        .unwrap_or_else(|| panic!("expected new-session call in:\n{log}"));
+    assert!(
+        new_sess_line.contains("-e ACTIVE_PROFILE=personal"),
+        "{new_sess_line}"
+    );
+    assert!(
+        new_sess_line.contains("-e GIT_AUTHOR_EMAIL=me@personal.dev"),
+        "{new_sess_line}"
+    );
+    assert!(
+        new_sess_line.contains("-e GH_TOKEN=ghp_supersecret_token_value"),
+        "{new_sess_line}"
+    );
+    assert!(
+        new_sess_line
+            .contains("/usr/bin/env -u AWS_ACCESS_KEY_ID -u GIT_SSH_COMMAND -u KUBECONFIG"),
+        "{new_sess_line}"
+    );
+    assert!(
+        log.contains("set-environment -t $9 -- ACTIVE_PROFILE personal"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-environment -t $9 -- GIT_AUTHOR_EMAIL me@personal.dev"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-environment -t $9 -r -- GIT_SSH_COMMAND"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-environment -t $9 -r -- KUBECONFIG"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-environment -t $9 -r -- AWS_ACCESS_KEY_ID"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("set-environment -g"),
+        "must never mutate global tmux server environment:\n{log}"
+    );
+
+    // 2. Outside tmux `--dry-run`: shows env_sync summary and redacts sensitive token values.
+    let _ = fs::remove_file(&log_file);
+    let dry = binary()
+        .args(["launch", "--dry-run", "claude"])
+        .current_dir(&proj_dir)
+        .env_clear()
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("FAKE_HOME", tmp.path())
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("ACTIVE_PROFILE", "personal")
+        .env("GH_TOKEN", "ghp_supersecret_token_value")
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0));
+    let dry_out = String::from_utf8_lossy(&dry.stdout);
+    assert!(dry_out.contains("env_sync:"), "{dry_out}");
+    assert!(dry_out.contains("ACTIVE_PROFILE=personal"), "{dry_out}");
+    assert!(dry_out.contains("GH_TOKEN=<redacted>"), "{dry_out}");
+    assert!(
+        !dry_out.contains("ghp_supersecret_token_value"),
+        "dry-run must redact sensitive env values:\n{dry_out}"
+    );
+    assert!(dry_out.contains("-u GIT_SSH_COMMAND"), "{dry_out}");
+
+    // 3. Inside tmux `-w` (`new-window`): forwards caller profile and unsets stale global + session
+    //    vars on the new window without mutating the existing shared session via `set-environment`.
+    let _ = fs::remove_file(&log_file);
+    let win = binary()
+        .args(["launch", "-w", "claude"])
+        .current_dir(&proj_dir)
+        .env_clear()
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("FAKE_HOME", tmp.path())
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .env("ACTIVE_PROFILE", "personal")
+        .output()
+        .unwrap();
+    assert_eq!(
+        win.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&win.stderr)
+    );
+    let win_log = fs::read_to_string(&log_file).unwrap();
+    let new_win_line = win_log
+        .lines()
+        .find(|l| l.starts_with("new-window "))
+        .unwrap_or_else(|| panic!("expected new-window call in:\n{win_log}"));
+    assert!(
+        new_win_line.contains("-e ACTIVE_PROFILE=personal"),
+        "{new_win_line}"
+    );
+    assert!(
+        new_win_line.contains("-u GIT_SSH_COMMAND"),
+        "{new_win_line}"
+    );
+    assert!(
+        new_win_line.contains("-u SESSION_ONLY_STALE"),
+        "{new_win_line}"
+    );
+    assert!(
+        !win_log.contains("set-environment"),
+        "new-window must not mutate existing shared session env:\n{win_log}"
+    );
+}

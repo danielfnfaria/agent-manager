@@ -10,7 +10,7 @@ use monitor::discovery::snapshot_session_ids;
 use monitor::opencode::default_opencode_root;
 use monitor::tui::config::config_from_environment;
 use monitor::tui::event_loop::is_pid_alive;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
@@ -50,6 +50,9 @@ const MIN_AGENT_ROWS: u16 = 12;
 const MAX_FOOTER_RATIO_PCT: u16 = 45;
 /// Maximum unforced initial footer height.
 const MAX_INITIAL_FOOTER_ROWS: u16 = 24;
+/// Safe byte budget for caller environment overrides added to a single tmux
+/// `new-session` / `new-window` command, staying well below tmux's `IMSG_MAXSIZE` (16 KiB).
+const MAX_TMUX_CREATE_ENV_BYTES: usize = 10_000;
 
 // Per-pane tmux user options used by `agent-manager tmux-toggle`.
 const OPT_AGENT_PANE: &str = "@am_agent_pane";
@@ -225,6 +228,267 @@ impl ForwardedEnv {
             }
         }
     }
+
+    fn emits_key(&self, key: &str) -> bool {
+        match key {
+            "PATH" => self.path.is_some(),
+            "COLORTERM" => self.colorterm.is_some(),
+            "HOME" => self.home.is_some(),
+            "XDG_DATA_HOME" => self.xdg_data_home.is_some(),
+            "XDG_CONFIG_HOME" => self.xdg_config_home.is_some(),
+            _ => false,
+        }
+    }
+}
+
+/// Entry parsed from `tmux show-environment` (`KEY=VAL` or `-KEY`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TmuxEnvEntry {
+    Set(String),
+    Removed,
+}
+
+/// Returns `true` when `key` is a valid POSIX shell environment variable name.
+fn is_valid_env_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Returns `true` for tmux/terminal/shell-internal variables that must never be
+/// overridden or unset when propagating the caller's environment into a tmux pane.
+pub fn is_tmux_managed_env_key(key: &str) -> bool {
+    matches!(
+        key,
+        "TMUX"
+            | "TMUX_PANE"
+            | "TERM"
+            | "TERM_PROGRAM"
+            | "TERM_PROGRAM_VERSION"
+            | "SHLVL"
+            | "PWD"
+            | "OLDPWD"
+            | "_"
+            | "LINES"
+            | "COLUMNS"
+    )
+}
+
+/// Returns `true` for environment variable names likely holding credentials/secrets,
+/// used strictly to redact values in `--dry-run` previews.
+pub fn is_sensitive_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "API_KEY",
+        "APIKEY",
+        "PRIVATE_KEY",
+        "ACCESS_KEY",
+        "AUTH_KEY",
+        "CREDENTIAL",
+        "COOKIE",
+        "BEARER",
+        "SIGNING_KEY",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+        || upper.ends_with("_PAT")
+}
+
+/// Parses `tmux show-environment` stdout (`KEY=VAL` or `-KEY`) into a deterministic map.
+pub fn parse_tmux_show_environment(raw: &str) -> BTreeMap<String, TmuxEnvEntry> {
+    let mut map = BTreeMap::new();
+    for line in raw.lines() {
+        if let Some(removed) = line.strip_prefix('-') {
+            if is_valid_env_key(removed) {
+                map.insert(removed.to_owned(), TmuxEnvEntry::Removed);
+            }
+        } else if let Some((key, val)) = line.split_once('=') {
+            if is_valid_env_key(key) {
+                map.insert(key.to_owned(), TmuxEnvEntry::Set(val.to_owned()));
+            }
+        }
+    }
+    map
+}
+
+/// Resolves the effective environment a newly created tmux pane would inherit before
+/// `-e` overrides by starting from `global` (`show-environment -g`) and overlaying
+/// optional `session` (`show-environment`) entries.
+pub fn resolve_effective_tmux_env(
+    global: &BTreeMap<String, TmuxEnvEntry>,
+    session: Option<&BTreeMap<String, TmuxEnvEntry>>,
+) -> BTreeMap<String, String> {
+    let mut resolved = BTreeMap::new();
+    for (k, entry) in global {
+        if let TmuxEnvEntry::Set(v) = entry {
+            resolved.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(sess) = session {
+        for (k, entry) in sess {
+            match entry {
+                TmuxEnvEntry::Set(v) => {
+                    resolved.insert(k.clone(), v.clone());
+                }
+                TmuxEnvEntry::Removed => {
+                    resolved.remove(k);
+                }
+            }
+        }
+    }
+    resolved
+}
+
+/// Caller environment delta to synchronize into a launched tmux agent pane (and, for
+/// standalone `new-session` launches, into the newly created session's environment)
+/// so the active shell profile (e.g. `ACTIVE_PROFILE`, `GIT_SSH_COMMAND`, `AWS_*`,
+/// `KUBECONFIG`, `GH_TOKEN`, etc.) is preserved without leaking stale tmux server vars.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentEnvSync {
+    pub set_vars: Vec<(String, String)>,
+    pub unset_vars: Vec<String>,
+}
+
+impl AgentEnvSync {
+    pub fn is_empty(&self) -> bool {
+        self.set_vars.is_empty() && self.unset_vars.is_empty()
+    }
+
+    /// Computes the exact delta between `caller_env` and an existing `tmux_env`,
+    /// excluding tmux-managed internals and keys overridden by `extra_agent_env`.
+    ///
+    /// When `tmux_env` is `None` (no running tmux server yet), returns an empty sync
+    /// because `tmux new-session` starts the server inheriting `caller_env` directly.
+    pub fn compute(
+        caller_env: &BTreeMap<String, String>,
+        tmux_env: Option<&BTreeMap<String, String>>,
+        extra_agent_env: &[(String, String)],
+    ) -> Self {
+        let Some(tmux_env) = tmux_env else {
+            return Self::default();
+        };
+        let extra_keys: HashSet<&str> = extra_agent_env.iter().map(|(k, _)| k.as_str()).collect();
+
+        let mut set_vars = Vec::new();
+        for (k, v) in caller_env {
+            if !is_valid_env_key(k) || is_tmux_managed_env_key(k) || extra_keys.contains(k.as_str())
+            {
+                continue;
+            }
+            if tmux_env.get(k).map(String::as_str) != Some(v.as_str()) {
+                set_vars.push((k.clone(), v.clone()));
+            }
+        }
+
+        let mut unset_vars = Vec::new();
+        for k in tmux_env.keys() {
+            if !is_valid_env_key(k) || is_tmux_managed_env_key(k) || extra_keys.contains(k.as_str())
+            {
+                continue;
+            }
+            if !caller_env.contains_key(k) {
+                unset_vars.push(k.clone());
+            }
+        }
+
+        Self {
+            set_vars,
+            unset_vars,
+        }
+    }
+
+    /// Selects the `-e KEY=VAL` pairs (skipping keys already emitted by `forwarded`) and
+    /// `-u KEY` unset names that fit safely within `max_bytes` so tmux never hits `IMSG_MAXSIZE`.
+    fn budgeted_pane_overrides<'a>(
+        &'a self,
+        forwarded: &ForwardedEnv,
+        max_bytes: usize,
+    ) -> (Vec<(&'a str, &'a str)>, Vec<String>) {
+        let filtered_sets: Vec<(&'a str, &'a str)> = self
+            .set_vars
+            .iter()
+            .filter(|(k, _)| !forwarded.emits_key(k))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+
+        let unset_cost = |k: &str| k.len() + 6;
+        let set_cost = |k: &str, v: &str| k.len() + v.len() + 6;
+
+        let total_bytes: usize = filtered_sets
+            .iter()
+            .map(|(k, v)| set_cost(k, v))
+            .sum::<usize>()
+            + self.unset_vars.iter().map(|k| unset_cost(k)).sum::<usize>();
+
+        if total_bytes <= max_bytes {
+            return (filtered_sets, self.unset_vars.clone());
+        }
+
+        let mut used = 0usize;
+        let mut chosen_unsets = Vec::new();
+        for k in &self.unset_vars {
+            let cost = unset_cost(k);
+            if used + cost <= max_bytes {
+                used += cost;
+                chosen_unsets.push(k.clone());
+            }
+        }
+
+        // Pack smaller overrides first so compact profile/auth vars are never crowded out
+        // by multi-kilobyte variables (e.g. LS_COLORS / TERMCAP), then restore key order.
+        let mut by_size = filtered_sets;
+        by_size.sort_by_key(|(k, v)| (set_cost(k, v), *k));
+        let mut chosen_sets = Vec::new();
+        for (k, v) in by_size {
+            let cost = set_cost(k, v);
+            if used + cost <= max_bytes {
+                used += cost;
+                chosen_sets.push((k, v));
+            }
+        }
+        chosen_sets.sort_by_key(|(k, _)| *k);
+
+        (chosen_sets, chosen_unsets)
+    }
+}
+
+/// Builds strictly session-scoped `tmux set-environment -t <session_id> ...` commands
+/// (never `-g`) so future panes/windows created inside a standalone `launch` session
+/// inherit the caller's active profile instead of the tmux server's global environment.
+pub fn build_session_env_commands(session_id: &str, sync: &AgentEnvSync) -> Vec<Vec<String>> {
+    let mut cmds = Vec::with_capacity(sync.set_vars.len() + sync.unset_vars.len());
+    for (key, val) in &sync.set_vars {
+        cmds.push(vec![
+            "set-environment".to_owned(),
+            "-t".to_owned(),
+            session_id.to_owned(),
+            "--".to_owned(),
+            key.clone(),
+            val.clone(),
+        ]);
+    }
+    for key in &sync.unset_vars {
+        cmds.push(vec![
+            "set-environment".to_owned(),
+            "-t".to_owned(),
+            session_id.to_owned(),
+            "-r".to_owned(),
+            "--".to_owned(),
+            key.clone(),
+        ]);
+    }
+    cmds
 }
 
 /// Generates an RFC 4122 UUIDv4 using `/dev/urandom` (read-only).
@@ -724,9 +988,30 @@ pub fn build_display_popup_args(
 /// Builds a direct-exec command vector prefixed with `/usr/bin/env` so tmux 3.5
 /// always receives >= 2 arguments and invokes `execvp` directly (never `/bin/sh -c`).
 pub fn build_env_exec_argv(bin: &Path, extra_args: &[String]) -> Vec<String> {
-    let mut argv = Vec::with_capacity(2 + extra_args.len());
+    build_env_exec_argv_with_unsets(bin, extra_args, &[])
+}
+
+/// Builds a direct-exec command vector prefixed with `/usr/bin/env` and optional
+/// `-u KEY` flags to strip stale tmux server variables absent from the caller's
+/// environment before `execvp`ing `bin`.
+pub fn build_env_exec_argv_with_unsets(
+    bin: &Path,
+    extra_args: &[String],
+    unset_vars: &[String],
+) -> Vec<String> {
+    let bin_str = bin.to_string_lossy().into_owned();
+    let needs_sep = !unset_vars.is_empty() && (bin_str.starts_with('-') || bin_str.contains('='));
+    let mut argv =
+        Vec::with_capacity(2 + unset_vars.len() * 2 + usize::from(needs_sep) + extra_args.len());
     argv.push("/usr/bin/env".to_owned());
-    argv.push(bin.to_string_lossy().into_owned());
+    for key in unset_vars {
+        argv.push("-u".to_owned());
+        argv.push(key.clone());
+    }
+    if needs_sep {
+        argv.push("--".to_owned());
+    }
+    argv.push(bin_str);
     argv.extend(extra_args.iter().cloned());
     argv
 }
@@ -739,6 +1024,7 @@ pub fn build_new_session_args(
     cwd: &Path,
     size: (u16, u16),
     env: &ForwardedEnv,
+    env_sync: &AgentEnvSync,
     extra_agent_env: &[(String, String)],
     agent_bin: &Path,
     agent_args: &[String],
@@ -762,12 +1048,21 @@ pub fn build_new_session_args(
         rows.to_string(),
     ];
     env.push_tmux_flags(&mut args);
+    let (sync_sets, sync_unsets) = env_sync.budgeted_pane_overrides(env, MAX_TMUX_CREATE_ENV_BYTES);
+    for (key, val) in sync_sets {
+        args.push("-e".to_owned());
+        args.push(format!("{key}={val}"));
+    }
     for (key, val) in extra_agent_env {
         args.push("-e".to_owned());
         args.push(format!("{key}={val}"));
     }
     args.push("--".to_owned());
-    args.extend(build_env_exec_argv(agent_bin, agent_args));
+    args.extend(build_env_exec_argv_with_unsets(
+        agent_bin,
+        agent_args,
+        &sync_unsets,
+    ));
     args
 }
 
@@ -966,10 +1261,12 @@ pub fn build_status_right_length_args(session_id: &str, length: u16) -> Vec<Stri
 }
 
 /// Builds the tmux `new-window` arguments (when `-w` / `--new-window` is passed inside `$TMUX`).
+#[allow(clippy::too_many_arguments)]
 pub fn build_new_window_args(
     window_name: &str,
     cwd: &Path,
     env: &ForwardedEnv,
+    env_sync: &AgentEnvSync,
     extra_agent_env: &[(String, String)],
     agent_bin: &Path,
     agent_args: &[String],
@@ -985,12 +1282,21 @@ pub fn build_new_window_args(
         cwd.to_string_lossy().into_owned(),
     ];
     env.push_tmux_flags(&mut args);
+    let (sync_sets, sync_unsets) = env_sync.budgeted_pane_overrides(env, MAX_TMUX_CREATE_ENV_BYTES);
+    for (key, val) in sync_sets {
+        args.push("-e".to_owned());
+        args.push(format!("{key}={val}"));
+    }
     for (key, val) in extra_agent_env {
         args.push("-e".to_owned());
         args.push(format!("{key}={val}"));
     }
     args.push("--".to_owned());
-    args.extend(build_env_exec_argv(agent_bin, agent_args));
+    args.extend(build_env_exec_argv_with_unsets(
+        agent_bin,
+        agent_args,
+        &sync_unsets,
+    ));
     args
 }
 
@@ -1266,6 +1572,64 @@ fn format_shell_preview(bin: &Path, args: &[String]) -> String {
     parts.join(" ")
 }
 
+/// Formats a tmux command preview for `--dry-run`, redacting values of sensitive
+/// `-e KEY=VAL` entries so secrets never leak to stdout.
+pub fn format_redacted_tmux_preview(bin: &Path, args: &[String]) -> String {
+    let mut redacted = Vec::with_capacity(args.len());
+    let mut prev_was_env_flag = false;
+    let mut past_separator = false;
+    for arg in args {
+        if !past_separator && arg == "--" {
+            past_separator = true;
+            prev_was_env_flag = false;
+            redacted.push(arg.clone());
+            continue;
+        }
+        if prev_was_env_flag {
+            prev_was_env_flag = false;
+            if let Some((key, _val)) = arg.split_once('=') {
+                if is_sensitive_env_key(key) {
+                    redacted.push(format!("{key}=<redacted>"));
+                    continue;
+                }
+            }
+            redacted.push(arg.clone());
+            continue;
+        }
+        if !past_separator && arg == "-e" {
+            prev_was_env_flag = true;
+        }
+        redacted.push(arg.clone());
+    }
+    format_shell_preview(bin, &redacted)
+}
+
+fn query_effective_tmux_env(
+    tmux_bin: &Path,
+    inside_tmux: bool,
+) -> Option<BTreeMap<String, String>> {
+    let raw_global =
+        run_tmux_raw_output(tmux_bin, &["show-environment".to_owned(), "-g".to_owned()]).ok()?;
+    let global = parse_tmux_show_environment(&raw_global);
+    if global.is_empty() {
+        return None;
+    }
+    let session = if inside_tmux {
+        run_tmux_raw_output(tmux_bin, &["show-environment".to_owned()])
+            .ok()
+            .map(|raw| parse_tmux_show_environment(&raw))
+    } else {
+        None
+    };
+    Some(resolve_effective_tmux_env(&global, session.as_ref()))
+}
+
+fn apply_session_env_sync(tmux_bin: &Path, session_id: &str, sync: &AgentEnvSync) {
+    for cmd in build_session_env_commands(session_id, sync) {
+        run_tmux_vec_quiet(tmux_bin, &cmd);
+    }
+}
+
 fn shell_escape(s: &str) -> String {
     if !s.is_empty()
         && s.bytes().all(|b| {
@@ -1373,6 +1737,14 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
     let inside_tmux = std::env::var("TMUX")
         .ok()
         .is_some_and(|v| !v.trim().is_empty());
+    let needs_tmux_env_sync = !inside_tmux || opts.new_window;
+    let env_sync = if needs_tmux_env_sync {
+        let caller_env: BTreeMap<String, String> = std::env::vars().collect();
+        let tmux_env = query_effective_tmux_env(&tmux_bin, inside_tmux);
+        AgentEnvSync::compute(&caller_env, tmux_env.as_ref(), &extra_agent_env)
+    } else {
+        AgentEnvSync::default()
+    };
     let (term_cols, term_rows) = crossterm::terminal::size().unwrap_or((120, 40));
 
     if opts.dry_run {
@@ -1419,6 +1791,14 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
             opts.auto_resize
         );
         println!("binding: {:?}", plan.binding);
+        if !env_sync.is_empty() {
+            let set_keys: Vec<&str> = env_sync.set_vars.iter().map(|(k, _)| k.as_str()).collect();
+            println!(
+                "env_sync: set=[{}] unset=[{}]",
+                set_keys.join(", "),
+                env_sync.unset_vars.join(", ")
+            );
+        }
         if !inside_tmux {
             let create = build_new_session_args(
                 &session_name,
@@ -1426,21 +1806,29 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
                 &opts.current_dir,
                 (term_cols, term_rows),
                 &env,
+                &env_sync,
                 &extra_agent_env,
                 &agent_bin,
                 &plan.agent_args,
             );
-            println!("tmux create: {}", format_shell_preview(&tmux_bin, &create));
+            println!(
+                "tmux create: {}",
+                format_redacted_tmux_preview(&tmux_bin, &create)
+            );
         } else if opts.new_window {
             let create = build_new_window_args(
                 &window_name,
                 &opts.current_dir,
                 &env,
+                &env_sync,
                 &extra_agent_env,
                 &agent_bin,
                 &plan.agent_args,
             );
-            println!("tmux create: {}", format_shell_preview(&tmux_bin, &create));
+            println!(
+                "tmux create: {}",
+                format_redacted_tmux_preview(&tmux_bin, &create)
+            );
         } else {
             println!(
                 "agent exec: {}",
@@ -1533,6 +1921,7 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         opts,
         plan: &plan,
         env: &env,
+        env_sync: &env_sync,
         extra_agent_env: &extra_agent_env,
         memory_enabled: effective_memory_enabled,
         vault_dir: vault_dir.as_deref(),
@@ -1556,6 +1945,7 @@ struct LaunchContext<'a> {
     opts: &'a LaunchOptions,
     plan: &'a CorrelationPlan,
     env: &'a ForwardedEnv,
+    env_sync: &'a AgentEnvSync,
     extra_agent_env: &'a [(String, String)],
     memory_enabled: bool,
     vault_dir: Option<&'a Path>,
@@ -2070,6 +2460,7 @@ fn run_new_session(
         &ctx.opts.current_dir,
         size,
         ctx.env,
+        ctx.env_sync,
         ctx.extra_agent_env,
         ctx.agent_bin,
         &ctx.plan.agent_args,
@@ -2082,6 +2473,9 @@ fn run_new_session(
         return Err(format!("unexpected tmux new-session output: {created:?}"));
     };
     let agent_pid = parts.next().and_then(|s| s.parse::<u32>().ok());
+    // Sync caller profile env into the newly created standalone session (`-t <session_id>`, never `-g`)
+    // so additional panes/windows opened later inside this session inherit the same profile.
+    apply_session_env_sync(ctx.tmux_bin, session_id, ctx.env_sync);
     // Configure the tmux status bar on the new standalone session before splitting the footer
     // (active by default with the live `tmux-status` widget; `--no-tmux-status` starts hidden).
     configure_session_status_bar(ctx.tmux_bin, session_id, ctx.monitor_bin, ctx.opts, true);
@@ -2117,6 +2511,7 @@ fn run_new_window(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Str
         &window_name,
         &ctx.opts.current_dir,
         ctx.env,
+        ctx.env_sync,
         ctx.extra_agent_env,
         ctx.agent_bin,
         &ctx.plan.agent_args,
@@ -3224,6 +3619,7 @@ mod tests {
             Path::new("/tmp/proj"),
             (140, 45),
             &env,
+            &AgentEnvSync::default(),
             &[],
             Path::new("/opt/bin/claude"),
             &["--session-id".to_owned(), "uuid-1".to_owned()],
@@ -3263,6 +3659,7 @@ mod tests {
             "agy",
             Path::new("/tmp/proj"),
             &env,
+            &AgentEnvSync::default(),
             &[],
             Path::new("/Users/me/.local/bin/agy"),
             &[],
@@ -3820,6 +4217,7 @@ mod tests {
             project_dir,
             (120, 40),
             &env,
+            &AgentEnvSync::default(),
             &opencode.extra_agent_env,
             Path::new("/usr/bin/opencode"),
             &opencode.agent_args,
@@ -3832,6 +4230,7 @@ mod tests {
             "opencode",
             project_dir,
             &env,
+            &AgentEnvSync::default(),
             &opencode.extra_agent_env,
             Path::new("/usr/bin/opencode"),
             &opencode.agent_args,
@@ -3938,5 +4337,277 @@ mod tests {
         assert!(claims_from_5.claimed_sessions.contains("uuid-mine"));
         assert!(claims_from_5.claimed_sessions.contains("uuid-sibling-1"));
         assert!(!claims_from_5.has_waiting_sibling_in_project);
+    }
+
+    #[test]
+    fn parse_and_resolve_tmux_environment_overlays_session_and_removals() {
+        let global = parse_tmux_show_environment(
+            "ACTIVE_PROFILE=issuerdirect\n\
+             GIT_SSH_COMMAND=ssh -i /home/dev/.ssh/issuerdirect -o IdentitiesOnly=yes\n\
+             KUBECONFIG=/home/dev/.kube/issuerdirect\n\
+             HOME=/home/dev\n\
+             -DISPLAY\n\
+             INVALID-KEY=ignored\n",
+        );
+        assert_eq!(
+            global.get("ACTIVE_PROFILE"),
+            Some(&TmuxEnvEntry::Set("issuerdirect".to_owned()))
+        );
+        assert_eq!(
+            global.get("GIT_SSH_COMMAND"),
+            Some(&TmuxEnvEntry::Set(
+                "ssh -i /home/dev/.ssh/issuerdirect -o IdentitiesOnly=yes".to_owned()
+            ))
+        );
+        assert_eq!(global.get("DISPLAY"), Some(&TmuxEnvEntry::Removed));
+        assert!(!global.contains_key("INVALID-KEY"));
+
+        let session = parse_tmux_show_environment(
+            "ACTIVE_PROFILE=pravaler\n\
+             -KUBECONFIG\n\
+             EXTRA_SESSION=1\n",
+        );
+
+        // Standalone (`session = None`): keeps global Set entries only.
+        let standalone = resolve_effective_tmux_env(&global, None);
+        assert_eq!(
+            standalone.get("ACTIVE_PROFILE").map(String::as_str),
+            Some("issuerdirect")
+        );
+        assert_eq!(
+            standalone.get("KUBECONFIG").map(String::as_str),
+            Some("/home/dev/.kube/issuerdirect")
+        );
+        assert!(!standalone.contains_key("DISPLAY"));
+
+        // Inside tmux (`session = Some`): overlays Set and deletes Removed.
+        let effective = resolve_effective_tmux_env(&global, Some(&session));
+        assert_eq!(
+            effective.get("ACTIVE_PROFILE").map(String::as_str),
+            Some("pravaler")
+        );
+        assert!(!effective.contains_key("KUBECONFIG"));
+        assert_eq!(
+            effective.get("EXTRA_SESSION").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(effective.get("HOME").map(String::as_str), Some("/home/dev"));
+    }
+
+    #[test]
+    fn agent_env_sync_preserves_caller_profile_and_unsets_stale_tmux_vars() {
+        let mut caller = BTreeMap::new();
+        caller.insert("HOME".to_owned(), "/home/dev".to_owned());
+        caller.insert("PATH".to_owned(), "/custom/bin:/usr/bin".to_owned());
+        caller.insert("ACTIVE_PROFILE".to_owned(), "personal".to_owned());
+        caller.insert("GIT_AUTHOR_EMAIL".to_owned(), "me@personal.dev".to_owned());
+        caller.insert("LESS".to_owned(), "-FRX".to_owned());
+        // Tmux/shell-managed keys must never be synced or unset.
+        caller.insert("TERM".to_owned(), "xterm-ghostty".to_owned());
+        caller.insert("TERM_PROGRAM".to_owned(), "ghostty".to_owned());
+        caller.insert("TMUX".to_owned(), "/tmp/tmux,1,0".to_owned());
+        caller.insert("TMUX_PANE".to_owned(), "%5".to_owned());
+        caller.insert("SHLVL".to_owned(), "3".to_owned());
+        caller.insert("PWD".to_owned(), "/work/repo".to_owned());
+
+        let mut tmux_env = BTreeMap::new();
+        tmux_env.insert("HOME".to_owned(), "/home/dev".to_owned()); // unchanged
+        tmux_env.insert("PATH".to_owned(), "/old/bin:/usr/bin".to_owned()); // changed
+        tmux_env.insert("ACTIVE_PROFILE".to_owned(), "issuerdirect".to_owned()); // stale
+        tmux_env.insert(
+            "GIT_SSH_COMMAND".to_owned(),
+            "ssh -i /home/dev/.ssh/issuerdirect".to_owned(),
+        ); // absent from caller -> must unset
+        tmux_env.insert(
+            "KUBECONFIG".to_owned(),
+            "/home/dev/.kube/issuerdirect".to_owned(),
+        ); // absent from caller -> must unset
+        tmux_env.insert("TERM".to_owned(), "tmux-256color".to_owned());
+        tmux_env.insert("TERM_PROGRAM".to_owned(), "tmux".to_owned());
+        tmux_env.insert("OPENCODE_CONFIG_CONTENT".to_owned(), "{}".to_owned());
+
+        let extra = vec![(
+            "OPENCODE_CONFIG_CONTENT".to_owned(),
+            r#"{"mcp":{}}"#.to_owned(),
+        )];
+
+        // No running tmux server -> empty sync.
+        assert!(AgentEnvSync::compute(&caller, None, &extra).is_empty());
+
+        let sync = AgentEnvSync::compute(&caller, Some(&tmux_env), &extra);
+        assert_eq!(
+            sync.set_vars,
+            vec![
+                ("ACTIVE_PROFILE".to_owned(), "personal".to_owned()),
+                ("GIT_AUTHOR_EMAIL".to_owned(), "me@personal.dev".to_owned()),
+                ("LESS".to_owned(), "-FRX".to_owned()),
+                ("PATH".to_owned(), "/custom/bin:/usr/bin".to_owned()),
+            ]
+        );
+        assert_eq!(
+            sync.unset_vars,
+            vec!["GIT_SSH_COMMAND".to_owned(), "KUBECONFIG".to_owned()]
+        );
+
+        let forwarded = ForwardedEnv {
+            path: Some("/custom/bin:/usr/bin".to_owned()),
+            colorterm: Some("truecolor".to_owned()),
+            home: Some("/home/dev".to_owned()),
+            xdg_data_home: None,
+            xdg_config_home: None,
+        };
+        let sess_args = build_new_session_args(
+            "am-agy-repo-1234",
+            "agy",
+            Path::new("/work/repo"),
+            (120, 40),
+            &forwarded,
+            &sync,
+            &extra,
+            Path::new("/opt/bin/agy"),
+            &["--model".to_owned(), "gemini".to_owned()],
+        );
+        // PATH is emitted once (from ForwardedEnv, not duplicated by AgentEnvSync).
+        assert_eq!(
+            sess_args.iter().filter(|a| a.starts_with("PATH=")).count(),
+            1,
+            "{sess_args:?}"
+        );
+        assert!(
+            sess_args
+                .windows(2)
+                .any(|w| w == ["-e", "ACTIVE_PROFILE=personal"])
+        );
+        assert!(
+            sess_args
+                .windows(2)
+                .any(|w| w == ["-e", "GIT_AUTHOR_EMAIL=me@personal.dev"])
+        );
+        assert!(sess_args.windows(2).any(|w| w == ["-e", "LESS=-FRX"]));
+        assert!(!sess_args.iter().any(|a| a.starts_with("TERM=")));
+        assert!(!sess_args.iter().any(|a| a.starts_with("TERM_PROGRAM=")));
+        assert!(!sess_args.iter().any(|a| a.starts_with("TMUX=")));
+        assert!(!sess_args.iter().any(|a| a.starts_with("TMUX_PANE=")));
+
+        let sep = sess_args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(
+            &sess_args[sep + 1..],
+            &[
+                "/usr/bin/env",
+                "-u",
+                "GIT_SSH_COMMAND",
+                "-u",
+                "KUBECONFIG",
+                "/opt/bin/agy",
+                "--model",
+                "gemini",
+            ]
+        );
+
+        // `new-window` applies the exact same `-e` and `/usr/bin/env -u` overrides.
+        let win_args = build_new_window_args(
+            "agy",
+            Path::new("/work/repo"),
+            &forwarded,
+            &sync,
+            &extra,
+            Path::new("/opt/bin/agy"),
+            &[],
+        );
+        assert!(
+            win_args
+                .windows(2)
+                .any(|w| w == ["-e", "ACTIVE_PROFILE=personal"])
+        );
+        let win_sep = win_args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(
+            &win_args[win_sep + 1..],
+            &[
+                "/usr/bin/env",
+                "-u",
+                "GIT_SSH_COMMAND",
+                "-u",
+                "KUBECONFIG",
+                "/opt/bin/agy",
+            ]
+        );
+
+        // Session-scoped `set-environment` uses `-t $9`, `--` (safe for `-FRX`), `-r` for removals, and never `-g`.
+        let cmds = build_session_env_commands("$9", &sync);
+        assert!(cmds.iter().all(|c| !c.contains(&"-g".to_owned())));
+        assert!(cmds.contains(&vec![
+            "set-environment".to_owned(),
+            "-t".to_owned(),
+            "$9".to_owned(),
+            "--".to_owned(),
+            "ACTIVE_PROFILE".to_owned(),
+            "personal".to_owned(),
+        ]));
+        assert!(cmds.contains(&vec![
+            "set-environment".to_owned(),
+            "-t".to_owned(),
+            "$9".to_owned(),
+            "--".to_owned(),
+            "LESS".to_owned(),
+            "-FRX".to_owned(),
+        ]));
+        assert!(cmds.contains(&vec![
+            "set-environment".to_owned(),
+            "-t".to_owned(),
+            "$9".to_owned(),
+            "-r".to_owned(),
+            "--".to_owned(),
+            "GIT_SSH_COMMAND".to_owned(),
+        ]));
+        assert!(cmds.contains(&vec![
+            "set-environment".to_owned(),
+            "-t".to_owned(),
+            "$9".to_owned(),
+            "-r".to_owned(),
+            "--".to_owned(),
+            "KUBECONFIG".to_owned(),
+        ]));
+    }
+
+    #[test]
+    fn agent_env_sync_respects_budget_and_redacts_secrets_in_dry_run_preview() {
+        let sync = AgentEnvSync {
+            set_vars: vec![
+                ("ACTIVE_PROFILE".to_owned(), "personal".to_owned()),
+                ("GIANT_BLOB".to_owned(), "x".repeat(20_000)),
+                ("GH_TOKEN".to_owned(), "ghp_topsecret123".to_owned()),
+                (
+                    "AWS_SECRET_ACCESS_KEY".to_owned(),
+                    "aws_secret_xyz".to_owned(),
+                ),
+            ],
+            unset_vars: vec!["GIT_SSH_COMMAND".to_owned()],
+        };
+        let (sets, unsets) = sync.budgeted_pane_overrides(&ForwardedEnv::default(), 256);
+        assert_eq!(unsets, vec!["GIT_SSH_COMMAND".to_owned()]);
+        assert!(sets.iter().any(|(k, _)| *k == "ACTIVE_PROFILE"));
+        assert!(sets.iter().any(|(k, _)| *k == "GH_TOKEN"));
+        assert!(!sets.iter().any(|(k, _)| *k == "GIANT_BLOB"));
+
+        let create = build_new_session_args(
+            "s1",
+            "claude",
+            Path::new("/tmp/repo"),
+            (120, 40),
+            &ForwardedEnv::default(),
+            &sync,
+            &[],
+            Path::new("/usr/bin/claude"),
+            &[],
+        );
+        let preview = format_redacted_tmux_preview(Path::new("/usr/bin/tmux"), &create);
+        assert!(preview.contains("ACTIVE_PROFILE=personal"), "{preview}");
+        assert!(preview.contains("GH_TOKEN=<redacted>"), "{preview}");
+        assert!(
+            preview.contains("AWS_SECRET_ACCESS_KEY=<redacted>"),
+            "{preview}"
+        );
+        assert!(!preview.contains("ghp_topsecret123"), "{preview}");
+        assert!(!preview.contains("aws_secret_xyz"), "{preview}");
     }
 }

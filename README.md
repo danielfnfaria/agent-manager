@@ -161,7 +161,7 @@ agent-manager memory web --port 9000 --days 14
 
 ## Launching agents inside tmux (`agent-manager launch`)
 
-Run Claude Code, Antigravity CLI (`agy`), or OpenCode inside tmux with a compact footer split running `agent-manager` attached specifically to that launched session:
+Run Claude Code, Antigravity CLI (`agy`), or OpenCode inside tmux with a compact footer split running `agent-manager` attached specifically to that launched session. The launcher preserves your active shell environment and profile (e.g. `ACTIVE_PROFILE`, `GIT_SSH_COMMAND`, `AWS_*`, `KUBECONFIG`, `GH_TOKEN`) inside the new tmux pane and standalone session — overriding or unsetting stale variables from an already-running tmux server without mutating other sessions:
 
 ```sh
 agent-manager launch claude                      # tmux split with live monitor footer (memory off by default)
