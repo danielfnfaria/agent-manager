@@ -2,9 +2,9 @@
 //! effective-usage analytics, knowledge link graph, and briefing inspection.
 
 use memory::{
-    McpServerConfig, MemoryStore, Scope, SearchScope, UsageSource, WritePageInput,
-    build_claude_mcp_json, build_opencode_config_json, materialize_agy_bundle, resolve_project_id,
-    run_stdio,
+    InstallAgent, InstallMemoryOptions, McpServerConfig, MemoryStore, Scope, SearchScope,
+    UsageSource, WritePageInput, agent_mcp_config_path, build_claude_mcp_json,
+    build_opencode_config_json, install_memory, resolve_project_id, run_stdio,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -73,11 +73,27 @@ fn bundles_pass_explicit_agent_labels() {
     let oc_cmd = oc["mcp"]["agent-memory"]["command"].as_array().unwrap();
     assert!(oc_cmd.windows(2).any(|w| w == ["--agent", "opencode"]));
 
-    let bundle_root = tmp.path().join("agy-bundle");
-    let agy_dir = materialize_agy_bundle(&bundle_root, bin, &repo, None).unwrap();
-    let agy_cfg: Value =
-        serde_json::from_str(&fs::read_to_string(agy_dir.join(".agents/mcp_config.json")).unwrap())
-            .unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Antigravity],
+        bin_path: bin.to_path_buf(),
+        vault_dir: None,
+        include_rules: false,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: None,
+    })
+    .unwrap();
+    let agy_cfg: Value = serde_json::from_str(
+        &fs::read_to_string(agent_mcp_config_path(
+            InstallAgent::Antigravity,
+            &home,
+            None,
+        ))
+        .unwrap(),
+    )
+    .unwrap();
     let agy_args = agy_cfg["mcpServers"]["agent-memory"]["args"]
         .as_array()
         .unwrap();
@@ -173,6 +189,7 @@ fn telemetry_survives_index_rebuild_and_computes_effective_usage() {
     let _ = run_mcp(
         McpServerConfig {
             project_dir: project_dir.clone(),
+            project_explicit: true,
             vault_dir: vault_dir.clone(),
             require_env: None,
             agent: Some("claude".to_owned()),
@@ -284,6 +301,7 @@ fn telemetry_survives_index_rebuild_and_computes_effective_usage() {
     let _ = run_mcp(
         McpServerConfig {
             project_dir: project_dir.clone(),
+            project_explicit: true,
             vault_dir: vault_dir.clone(),
             require_env: None,
             agent: None,

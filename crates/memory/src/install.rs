@@ -1,0 +1,718 @@
+//! Global agent configuration installer/uninstaller for the `agent-memory`
+//! stdio MCP server and managed routing instructions.
+//!
+//! Writes strictly to the user-level agent config files when invoked explicitly
+//! via `agent-manager install memory` / `agent-manager uninstall memory`:
+//! - Claude Code: `~/.claude.json` (`mcpServers.agent-memory`) + `~/.claude/CLAUDE.md`
+//! - Antigravity CLI: `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`)
+//!   + `~/.gemini/config/plugins/agent-memory/{plugin.json, rules/AGENTS.md}`
+//! - OpenCode: `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`,
+//!   `mcp.agent-memory`) + `AGENTS.md` alongside it.
+
+use crate::bundle::{MEMORY_ROUTING_INSTRUCTIONS, mcp_global_args};
+use crate::vault::atomic_write;
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// MCP server key registered across all supported agent config files.
+pub const MCP_SERVER_KEY: &str = "agent-memory";
+
+/// Opening marker delimiting managed memory routing instructions in Markdown files.
+pub const MANAGED_RULES_START: &str = "<!-- agent-manager:memory:start -->";
+
+/// Closing marker delimiting managed memory routing instructions in Markdown files.
+pub const MANAGED_RULES_END: &str = "<!-- agent-manager:memory:end -->";
+
+/// Agent supported by `agent-manager install memory` / `uninstall memory`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InstallAgent {
+    Claude,
+    Antigravity,
+    OpenCode,
+}
+
+impl InstallAgent {
+    /// All supported agents in canonical display order.
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Antigravity, Self::OpenCode];
+
+    /// Parses an agent selector (`claude`, `agy`, `antigravity`, `opencode`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "claude" => Some(Self::Claude),
+            "agy" | "antigravity" => Some(Self::Antigravity),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+
+    /// Canonical short name passed to `--agent`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "agy",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    /// Human-readable agent name for CLI output.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity CLI",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+}
+
+/// Options for `install_memory`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallMemoryOptions {
+    pub agents: Vec<InstallAgent>,
+    pub bin_path: PathBuf,
+    pub vault_dir: Option<PathBuf>,
+    pub include_rules: bool,
+    pub dry_run: bool,
+    pub home_dir: PathBuf,
+    pub xdg_config_home: Option<PathBuf>,
+}
+
+/// Options for `uninstall_memory`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallMemoryOptions {
+    pub agents: Vec<InstallAgent>,
+    pub include_rules: bool,
+    pub dry_run: bool,
+    pub home_dir: PathBuf,
+    pub xdg_config_home: Option<PathBuf>,
+}
+
+/// Outcome of a planned or applied file modification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileChangeKind {
+    Created,
+    Updated,
+    Removed,
+    Unchanged,
+}
+
+impl FileChangeKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Removed => "removed",
+            Self::Unchanged => "unchanged",
+        }
+    }
+}
+
+/// Single file operation performed (or planned in `--dry-run`) by install/uninstall.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub agent: InstallAgent,
+    pub path: PathBuf,
+    pub kind: FileChangeKind,
+    pub detail: String,
+}
+
+/// Returns the user-level MCP configuration file path for `agent`.
+pub fn agent_mcp_config_path(
+    agent: InstallAgent,
+    home_dir: &Path,
+    xdg_config_home: Option<&Path>,
+) -> PathBuf {
+    match agent {
+        InstallAgent::Claude => home_dir.join(".claude.json"),
+        InstallAgent::Antigravity => home_dir
+            .join(".gemini")
+            .join("config")
+            .join("mcp_config.json"),
+        InstallAgent::OpenCode => {
+            opencode_config_dir(home_dir, xdg_config_home).join("opencode.json")
+        }
+    }
+}
+
+/// Returns the user-level rules file path for `agent`.
+pub fn agent_rules_path(
+    agent: InstallAgent,
+    home_dir: &Path,
+    xdg_config_home: Option<&Path>,
+) -> PathBuf {
+    match agent {
+        InstallAgent::Claude => home_dir.join(".claude").join("CLAUDE.md"),
+        InstallAgent::Antigravity => agy_rules_plugin_dir(home_dir)
+            .join("rules")
+            .join("AGENTS.md"),
+        InstallAgent::OpenCode => opencode_config_dir(home_dir, xdg_config_home).join("AGENTS.md"),
+    }
+}
+
+fn agy_rules_plugin_dir(home_dir: &Path) -> PathBuf {
+    home_dir
+        .join(".gemini")
+        .join("config")
+        .join("plugins")
+        .join(MCP_SERVER_KEY)
+}
+
+fn opencode_config_dir(home_dir: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
+    if let Some(xdg) = xdg_config_home.filter(|p| !p.as_os_str().is_empty()) {
+        xdg.join("opencode")
+    } else {
+        home_dir.join(".config").join("opencode")
+    }
+}
+
+/// Read-only check returning `true` when `agent-memory` is already registered in
+/// `agent`'s global MCP config file.
+pub fn is_agent_memory_installed(
+    agent: InstallAgent,
+    home_dir: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+) -> bool {
+    let Some(home) = home_dir.filter(|p| !p.as_os_str().is_empty()) else {
+        return false;
+    };
+    let path = agent_mcp_config_path(agent, home, xdg_config_home);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let container_key = match agent {
+        InstallAgent::Claude | InstallAgent::Antigravity => "mcpServers",
+        InstallAgent::OpenCode => "mcp",
+    };
+    root.get(container_key)
+        .and_then(Value::as_object)
+        .is_some_and(|servers| servers.contains_key(MCP_SERVER_KEY))
+}
+
+/// Installs the `agent-memory` stdio MCP entry (and optional managed routing rules)
+/// for each selected agent.
+pub fn install_memory(opts: &InstallMemoryOptions) -> Result<Vec<FileChange>, String> {
+    let mut changes = Vec::new();
+    let xdg = opts.xdg_config_home.as_deref();
+
+    for &agent in &opts.agents {
+        let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
+        let (container_key, entry) =
+            build_mcp_entry(agent, &opts.bin_path, opts.vault_dir.as_deref());
+        let change = apply_json_upsert(
+            agent,
+            &mcp_path,
+            container_key,
+            MCP_SERVER_KEY,
+            entry,
+            opts.dry_run,
+        )?;
+        changes.push(change);
+
+        if opts.include_rules {
+            match agent {
+                InstallAgent::Claude | InstallAgent::OpenCode => {
+                    let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
+                    let change = apply_managed_markdown_upsert(
+                        agent,
+                        &rules_path,
+                        MEMORY_ROUTING_INSTRUCTIONS,
+                        opts.dry_run,
+                    )?;
+                    changes.push(change);
+                }
+                InstallAgent::Antigravity => {
+                    let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
+                    let plugin_json_path = plugin_dir.join("plugin.json");
+                    let plugin_json = serde_json::to_string_pretty(&json!({
+                        "name": MCP_SERVER_KEY
+                    }))
+                    .unwrap_or_else(|_| "{\n  \"name\": \"agent-memory\"\n}".to_owned())
+                        + "\n";
+                    changes.push(apply_exact_file_write(
+                        agent,
+                        &plugin_json_path,
+                        &plugin_json,
+                        "Antigravity plugin manifest for memory rules",
+                        opts.dry_run,
+                    )?);
+
+                    let rules_path = plugin_dir.join("rules").join("AGENTS.md");
+                    changes.push(apply_exact_file_write(
+                        agent,
+                        &rules_path,
+                        MEMORY_ROUTING_INSTRUCTIONS,
+                        "Antigravity global memory routing rules",
+                        opts.dry_run,
+                    )?);
+
+                    // Clean up any legacy plugin-scoped mcp_config.json so `agy` never
+                    // registers a duplicate prefixed `agent-memory_agent-memory` server.
+                    let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
+                    if legacy_plugin_mcp.exists() {
+                        if !opts.dry_run {
+                            remove_if_exists(&legacy_plugin_mcp)?;
+                        }
+                        changes.push(FileChange {
+                            agent,
+                            path: legacy_plugin_mcp,
+                            kind: FileChangeKind::Removed,
+                            detail: "removed duplicate plugin-scoped mcp_config.json".to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(changes)
+}
+
+/// Removes the `agent-memory` stdio MCP entry (and optional managed routing rules)
+/// for each selected agent, preserving all other user settings.
+pub fn uninstall_memory(opts: &UninstallMemoryOptions) -> Result<Vec<FileChange>, String> {
+    let mut changes = Vec::new();
+    let xdg = opts.xdg_config_home.as_deref();
+
+    for &agent in &opts.agents {
+        let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
+        let container_key = match agent {
+            InstallAgent::Claude | InstallAgent::Antigravity => "mcpServers",
+            InstallAgent::OpenCode => "mcp",
+        };
+        changes.push(apply_json_remove(
+            agent,
+            &mcp_path,
+            container_key,
+            MCP_SERVER_KEY,
+            opts.dry_run,
+        )?);
+
+        if opts.include_rules {
+            match agent {
+                InstallAgent::Claude | InstallAgent::OpenCode => {
+                    let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
+                    changes.push(apply_managed_markdown_remove(
+                        agent,
+                        &rules_path,
+                        opts.dry_run,
+                    )?);
+                }
+                InstallAgent::Antigravity => {
+                    let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
+                    let rules_path = plugin_dir.join("rules").join("AGENTS.md");
+                    let plugin_json_path = plugin_dir.join("plugin.json");
+                    let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
+
+                    for (path, detail) in [
+                        (
+                            rules_path,
+                            "removed Antigravity global memory routing rules",
+                        ),
+                        (plugin_json_path, "removed Antigravity plugin manifest"),
+                        (
+                            legacy_plugin_mcp,
+                            "removed legacy plugin-scoped mcp_config.json",
+                        ),
+                    ] {
+                        if path.exists() {
+                            if !opts.dry_run {
+                                remove_if_exists(&path)?;
+                            }
+                            changes.push(FileChange {
+                                agent,
+                                path,
+                                kind: FileChangeKind::Removed,
+                                detail: detail.to_owned(),
+                            });
+                        } else if path.ends_with("AGENTS.md") {
+                            changes.push(FileChange {
+                                agent,
+                                path,
+                                kind: FileChangeKind::Unchanged,
+                                detail: "rules file not present".to_owned(),
+                            });
+                        }
+                    }
+
+                    if !opts.dry_run {
+                        let _ = fs::remove_dir(plugin_dir.join("rules"));
+                        let _ = fs::remove_dir(&plugin_dir);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(changes)
+}
+
+fn build_mcp_entry(
+    agent: InstallAgent,
+    bin_path: &Path,
+    vault_dir: Option<&Path>,
+) -> (&'static str, Value) {
+    let args = mcp_global_args(vault_dir, agent.as_str());
+    match agent {
+        InstallAgent::Claude => (
+            "mcpServers",
+            json!({
+                "type": "stdio",
+                "command": bin_path.to_string_lossy(),
+                "args": args,
+            }),
+        ),
+        InstallAgent::Antigravity => (
+            "mcpServers",
+            json!({
+                "command": bin_path.to_string_lossy(),
+                "args": args,
+            }),
+        ),
+        InstallAgent::OpenCode => {
+            let mut command = Vec::with_capacity(args.len() + 1);
+            command.push(bin_path.to_string_lossy().into_owned());
+            command.extend(args);
+            (
+                "mcp",
+                json!({
+                    "type": "local",
+                    "command": command,
+                    "enabled": true,
+                }),
+            )
+        }
+    }
+}
+
+fn apply_json_upsert(
+    agent: InstallAgent,
+    path: &Path,
+    container_key: &str,
+    entry_key: &str,
+    entry_val: Value,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    let mut root: Map<String, Value> = match &existing {
+        None => Map::new(),
+        Some(raw) if raw.trim().is_empty() => Map::new(),
+        Some(raw) => serde_json::from_str::<Value>(raw)
+            .map_err(|e| format!("failed to parse existing JSON '{}': {e}", path.display()))?
+            .as_object()
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "expected top-level JSON object in '{}', refusing to overwrite",
+                    path.display()
+                )
+            })?,
+    };
+
+    let container = root
+        .entry(container_key.to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(servers) = container.as_object_mut() else {
+        return Err(format!(
+            "expected '{container_key}' to be a JSON object in '{}', refusing to overwrite",
+            path.display()
+        ));
+    };
+
+    let already_equal = servers.get(entry_key) == Some(&entry_val);
+    if already_equal {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("{container_key}.{entry_key} already up to date"),
+        });
+    }
+
+    servers.insert(entry_key.to_owned(), entry_val);
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent,
+        path: path.to_path_buf(),
+        kind,
+        detail: format!("registered stdio MCP server {container_key}.{entry_key}"),
+    })
+}
+
+fn apply_json_remove(
+    agent: InstallAgent,
+    path: &Path,
+    container_key: &str,
+    entry_key: &str,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let Some(raw) = read_optional_file(path)? else {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "config file not present".to_owned(),
+        });
+    };
+    if raw.trim().is_empty() {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("{container_key}.{entry_key} not present"),
+        });
+    }
+
+    let mut root = serde_json::from_str::<Value>(&raw)
+        .map_err(|e| format!("failed to parse existing JSON '{}': {e}", path.display()))?
+        .as_object()
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "expected top-level JSON object in '{}', refusing to overwrite",
+                path.display()
+            )
+        })?;
+
+    let removed = root
+        .get_mut(container_key)
+        .and_then(Value::as_object_mut)
+        .is_some_and(|servers| servers.remove(entry_key).is_some());
+
+    if !removed {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("{container_key}.{entry_key} not present"),
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent,
+        path: path.to_path_buf(),
+        kind: FileChangeKind::Updated,
+        detail: format!("removed {container_key}.{entry_key}"),
+    })
+}
+
+/// Upserts a managed block wrapped in `MANAGED_RULES_START`/`MANAGED_RULES_END`
+/// inside `existing` Markdown content while preserving all surrounding text.
+pub fn upsert_managed_markdown_block(existing: &str, body: &str) -> String {
+    let block = format!(
+        "{MANAGED_RULES_START}\n{}\n{MANAGED_RULES_END}\n",
+        body.trim_end()
+    );
+
+    if let (Some(start), Some(end_rel)) = (
+        existing.find(MANAGED_RULES_START),
+        existing.find(MANAGED_RULES_END),
+    ) {
+        if end_rel >= start {
+            let after_end = end_rel + MANAGED_RULES_END.len();
+            let after_end = existing[after_end..]
+                .strip_prefix("\r\n")
+                .map(|_| after_end + 2)
+                .or_else(|| {
+                    existing[after_end..]
+                        .strip_prefix('\n')
+                        .map(|_| after_end + 1)
+                })
+                .unwrap_or(after_end);
+            let mut out = String::with_capacity(existing.len() + block.len());
+            out.push_str(&existing[..start]);
+            out.push_str(&block);
+            out.push_str(&existing[after_end..]);
+            return out;
+        }
+    }
+
+    if existing.trim().is_empty() {
+        return block;
+    }
+
+    let mut out = existing.trim_end_matches('\n').to_owned();
+    out.push_str("\n\n");
+    out.push_str(&block);
+    out
+}
+
+/// Removes the managed block wrapped in `MANAGED_RULES_START`/`MANAGED_RULES_END`
+/// from `existing`, returning `Some(updated)` when the block existed or `None` if absent.
+pub fn remove_managed_markdown_block(existing: &str) -> Option<String> {
+    let start = existing.find(MANAGED_RULES_START)?;
+    let end_rel = existing.find(MANAGED_RULES_END)?;
+    if end_rel < start {
+        return None;
+    }
+
+    let after_end = end_rel + MANAGED_RULES_END.len();
+    let before = existing[..start].trim_end_matches('\n');
+    let after = existing[after_end..].trim_start_matches('\n');
+
+    let combined = match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => format!("{}\n", after.trim_end_matches('\n')),
+        (false, true) => format!("{before}\n"),
+        (false, false) => format!("{before}\n\n{}\n", after.trim_end_matches('\n')),
+    };
+    Some(combined)
+}
+
+fn apply_managed_markdown_upsert(
+    agent: InstallAgent,
+    path: &Path,
+    body: &str,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    let current = existing.as_deref().unwrap_or("");
+    let updated = upsert_managed_markdown_block(current, body);
+
+    if existing.as_deref() == Some(updated.as_str()) {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "managed memory routing rules already up to date".to_owned(),
+        });
+    }
+
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, updated.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent,
+        path: path.to_path_buf(),
+        kind,
+        detail: "installed managed memory routing rules".to_owned(),
+    })
+}
+
+fn apply_managed_markdown_remove(
+    agent: InstallAgent,
+    path: &Path,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let Some(existing) = read_optional_file(path)? else {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "rules file not present".to_owned(),
+        });
+    };
+
+    let Some(updated) = remove_managed_markdown_block(&existing) else {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "managed memory block not present".to_owned(),
+        });
+    };
+
+    if updated.trim().is_empty() {
+        if !dry_run {
+            remove_if_exists(path)?;
+        }
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Removed,
+            detail: "removed managed memory routing rules file (now empty)".to_owned(),
+        });
+    }
+
+    if !dry_run {
+        atomic_write(path, updated.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+    Ok(FileChange {
+        agent,
+        path: path.to_path_buf(),
+        kind: FileChangeKind::Updated,
+        detail: "removed managed memory routing rules block".to_owned(),
+    })
+}
+
+fn apply_exact_file_write(
+    agent: InstallAgent,
+    path: &Path,
+    expected: &str,
+    detail: &str,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    if existing.as_deref() == Some(expected) {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("{detail} already up to date"),
+        });
+    }
+
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, expected.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+    Ok(FileChange {
+        agent,
+        path: path.to_path_buf(),
+        kind,
+        detail: detail.to_owned(),
+    })
+}
+
+fn read_optional_file(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("failed to read '{}': {err}", path.display())),
+    }
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("failed to remove '{}': {err}", path.display())),
+    }
+}

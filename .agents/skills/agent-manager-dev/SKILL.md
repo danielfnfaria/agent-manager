@@ -25,12 +25,14 @@ Keep these non-negotiable constraints in mind while editing:
   `crates/monitor/`, the CLI binary entrypoint and subcommand wiring belong in
   `crates/cli/`, and persistent memory vault/bundle logic belongs in
   `crates/memory/`.
-- **Read-only guarantee**: Never create, modify, or delete anything under
-  `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode`, and
-  never open Antigravity SQLite WAL databases. `crates/memory/` writes
-  exclusively to the user's memory vault / `agy-bundle` under
-  `$XDG_DATA_HOME/agent-manager` or `~/.local/share/agent-manager` (or an
-  explicitly configured `vault_dir`).
+- **Read-only guarantee**: Monitoring (`crates/monitor/`) and `launch` never
+  create, modify, or delete anything under `~/.claude`,
+  `~/.gemini/antigravity-cli`, or `~/.local/share/opencode`, and never open
+  Antigravity SQLite WAL databases. `crates/memory/` writes to the user's memory
+  vault under `$XDG_DATA_HOME/agent-manager` or `~/.local/share/agent-manager`
+  (or an explicitly configured `vault_dir`), and only updates user-level agent
+  MCP/rules configs when explicitly invoked via `agent-manager install memory` /
+  `uninstall memory`.
 - **Data honesty**: Missing fields remain unknown (never fake defaults), never
   invent task progress percentages, and never rely on color as the sole carrier
   of state.

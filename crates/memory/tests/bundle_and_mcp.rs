@@ -2,8 +2,10 @@
 //! JSON-RPC 2.0 MCP stdio server (`mcp.rs`).
 
 use memory::{
-    MEMORY_ROUTING_INSTRUCTIONS, McpServerConfig, build_claude_mcp_json,
-    build_opencode_config_json, materialize_agy_bundle, run_stdio,
+    FileChangeKind, InstallAgent, InstallMemoryOptions, MANAGED_RULES_END, MANAGED_RULES_START,
+    MEMORY_ROUTING_INSTRUCTIONS, McpServerConfig, UninstallMemoryOptions, agent_mcp_config_path,
+    agent_rules_path, build_claude_mcp_json, build_opencode_config_json, install_memory,
+    is_agent_memory_installed, run_stdio, uninstall_memory,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -39,23 +41,16 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn claude_opencode_and_isolated_agy_bundles() {
+fn claude_and_opencode_ephemeral_bundles() {
     let tmp = TempDir::new("bundles");
     let bin = Path::new("/usr/local/bin/agent-manager");
     let vault = tmp.path().join("vault");
 
     let repo_a = tmp.path().join("repo-a");
-    let repo_b = tmp.path().join("repo-b");
     fs::create_dir_all(repo_a.join(".git")).unwrap();
-    fs::create_dir_all(repo_b.join(".git")).unwrap();
     fs::write(
         repo_a.join(".git/config"),
         "[remote \"origin\"]\n\turl = git@github.com:org/alpha.git\n",
-    )
-    .unwrap();
-    fs::write(
-        repo_b.join(".git/config"),
-        "[remote \"origin\"]\n\turl = git@github.com:org/beta.git\n",
     )
     .unwrap();
 
@@ -100,53 +95,255 @@ fn claude_opencode_and_isolated_agy_bundles() {
     assert_eq!(oc_cmd[2], "mcp");
     assert!(!oc_cmd.iter().any(|v| v == "--vault"));
 
-    // 3. Antigravity isolated per-project bundles never collide and clean up legacy plugin mcp_config.json.
-    let bundle_root = tmp.path().join("agy-bundle");
-    let legacy_plugin_mcp = bundle_root
-        .join("org--alpha")
-        .join(".agents/plugins/agent-memory/mcp_config.json");
-    fs::create_dir_all(legacy_plugin_mcp.parent().unwrap()).unwrap();
-    fs::write(&legacy_plugin_mcp, "{}\n").unwrap();
+    // 3. Routing instructions mention lazy-loaded call_mcp_tool and project_dir.
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("MANDATORY FIRST STEP"));
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("agent-memory"));
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("call_mcp_tool"));
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("project_dir"));
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("memory_brief"));
+}
 
-    let root_a = materialize_agy_bundle(&bundle_root, bin, &repo_a, Some(&vault)).unwrap();
-    let root_b = materialize_agy_bundle(&bundle_root, bin, &repo_b, Some(&vault)).unwrap();
-    assert_ne!(root_a, root_b);
-    assert!(root_a.ends_with("org--alpha"));
-    assert!(root_b.ends_with("org--beta"));
-    assert!(
-        !legacy_plugin_mcp.exists(),
-        "legacy plugin mcp_config.json must be removed to avoid duplicate server prefixing"
-    );
+#[test]
+fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
+    let tmp = TempDir::new("install");
+    let home = tmp.path().join("home");
+    let xdg_cfg = tmp.path().join("xdg-config");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&xdg_cfg).unwrap();
+    let bin = PathBuf::from("/Users/dev/.cargo/bin/agent-manager");
 
-    for (root, expected_repo) in [(&root_a, &repo_a), (&root_b, &repo_b)] {
-        let plugin_dir = root.join(".agents/plugins/agent-memory");
-        let plugin_json: Value =
-            serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap())
-                .unwrap();
-        assert_eq!(plugin_json["name"], "agent-memory");
-        assert!(!plugin_dir.join("mcp_config.json").exists());
+    // Pre-populate existing user configs and rules that MUST be preserved.
+    let claude_json = agent_mcp_config_path(InstallAgent::Claude, &home, Some(&xdg_cfg));
+    fs::write(
+        &claude_json,
+        serde_json::to_string_pretty(&json!({
+            "numStartups": 42,
+            "mcpServers": {
+                "existing-server": { "type": "stdio", "command": "foo" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let claude_md = agent_rules_path(InstallAgent::Claude, &home, Some(&xdg_cfg));
+    fs::create_dir_all(claude_md.parent().unwrap()).unwrap();
+    fs::write(&claude_md, "# Personal Claude Rules\n\nAlways run tests.\n").unwrap();
 
-        let mcp_json: Value = serde_json::from_str(
-            &fs::read_to_string(root.join(".agents/mcp_config.json")).unwrap(),
-        )
-        .unwrap();
-        let args = mcp_json["mcpServers"]["agent-memory"]["args"]
-            .as_array()
-            .unwrap();
-        assert_eq!(args[3], expected_repo.to_string_lossy().as_ref());
+    let agy_mcp = agent_mcp_config_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg));
+    fs::create_dir_all(agy_mcp.parent().unwrap()).unwrap();
+    fs::write(
+        &agy_mcp,
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "sqlite-helper": { "command": "sqlite-mcp" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Legacy plugin-scoped mcp_config.json that install_memory should clean up.
+    let legacy_agy_plugin_mcp = home.join(".gemini/config/plugins/agent-memory/mcp_config.json");
+    fs::create_dir_all(legacy_agy_plugin_mcp.parent().unwrap()).unwrap();
+    fs::write(&legacy_agy_plugin_mcp, "{}\n").unwrap();
 
-        let rules = fs::read_to_string(plugin_dir.join("rules/AGENTS.md")).unwrap();
-        assert_eq!(rules, MEMORY_ROUTING_INSTRUCTIONS);
-        assert!(rules.contains("MANDATORY FIRST STEP"));
-        assert!(rules.contains("agent-memory"));
-        assert!(rules.contains("call_mcp_tool"));
-        assert!(rules.contains("ServerName"));
-        assert!(rules.contains("ToolName"));
-        assert!(rules.contains("memory_brief"));
-        assert!(rules.contains("memory_search"));
-        assert!(rules.contains("memory_write"));
-        assert!(rules.contains("memory_handoff"));
+    let oc_json = agent_mcp_config_path(InstallAgent::OpenCode, &home, Some(&xdg_cfg));
+    fs::create_dir_all(oc_json.parent().unwrap()).unwrap();
+    fs::write(
+        &oc_json,
+        serde_json::to_string_pretty(&json!({
+            "theme": "tokyonight",
+            "mcp": { "custom": { "type": "local", "command": ["bar"] } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    for agent in InstallAgent::ALL {
+        assert!(!is_agent_memory_installed(
+            agent,
+            Some(&home),
+            Some(&xdg_cfg)
+        ));
     }
+
+    // 1. Dry-run plans changes without modifying anything on disk.
+    let dry_changes = install_memory(&InstallMemoryOptions {
+        agents: InstallAgent::ALL.to_vec(),
+        bin_path: bin.clone(),
+        vault_dir: None,
+        include_rules: true,
+        dry_run: true,
+        home_dir: home.clone(),
+        xdg_config_home: Some(xdg_cfg.clone()),
+    })
+    .unwrap();
+    assert!(!dry_changes.is_empty());
+    assert!(legacy_agy_plugin_mcp.exists(), "dry-run must not delete");
+    for agent in InstallAgent::ALL {
+        assert!(!is_agent_memory_installed(
+            agent,
+            Some(&home),
+            Some(&xdg_cfg)
+        ));
+    }
+
+    // 2. Real install updates all 3 agents cleanly.
+    let changes = install_memory(&InstallMemoryOptions {
+        agents: InstallAgent::ALL.to_vec(),
+        bin_path: bin.clone(),
+        vault_dir: None,
+        include_rules: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: Some(xdg_cfg.clone()),
+    })
+    .unwrap();
+    assert!(changes.iter().any(|c| c.kind == FileChangeKind::Updated));
+    assert!(!legacy_agy_plugin_mcp.exists());
+
+    for agent in InstallAgent::ALL {
+        assert!(is_agent_memory_installed(
+            agent,
+            Some(&home),
+            Some(&xdg_cfg)
+        ));
+    }
+
+    // Verify Claude config & preserved keys + managed CLAUDE.md block.
+    let claude_val: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(claude_val["numStartups"], 42);
+    assert_eq!(
+        claude_val["mcpServers"]["existing-server"]["command"],
+        "foo"
+    );
+    assert_eq!(
+        claude_val["mcpServers"]["agent-memory"]["command"],
+        bin.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        claude_val["mcpServers"]["agent-memory"]["args"],
+        json!(["memory", "mcp", "--agent", "claude"])
+    );
+    let claude_rules = fs::read_to_string(&claude_md).unwrap();
+    assert!(claude_rules.contains("# Personal Claude Rules"));
+    assert!(claude_rules.contains(MANAGED_RULES_START));
+    assert!(claude_rules.contains(MANAGED_RULES_END));
+    assert!(claude_rules.contains("memory_brief"));
+
+    // Verify Antigravity global mcp_config.json + plugin rules.
+    let agy_val: Value = serde_json::from_str(&fs::read_to_string(&agy_mcp).unwrap()).unwrap();
+    assert_eq!(
+        agy_val["mcpServers"]["sqlite-helper"]["command"],
+        "sqlite-mcp"
+    );
+    assert_eq!(
+        agy_val["mcpServers"]["agent-memory"]["args"],
+        json!(["memory", "mcp", "--agent", "agy"])
+    );
+    let agy_rules = fs::read_to_string(agent_rules_path(
+        InstallAgent::Antigravity,
+        &home,
+        Some(&xdg_cfg),
+    ))
+    .unwrap();
+    assert_eq!(agy_rules, MEMORY_ROUTING_INSTRUCTIONS);
+
+    // Verify OpenCode opencode.json + created AGENTS.md.
+    let oc_val: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
+    assert_eq!(oc_val["theme"], "tokyonight");
+    assert!(oc_val["mcp"]["custom"].is_object());
+    assert_eq!(oc_val["mcp"]["agent-memory"]["type"], "local");
+    assert_eq!(oc_val["mcp"]["agent-memory"]["enabled"], true);
+    assert_eq!(
+        oc_val["mcp"]["agent-memory"]["command"],
+        json!([
+            bin.to_string_lossy(),
+            "memory",
+            "mcp",
+            "--agent",
+            "opencode"
+        ])
+    );
+    let oc_rules_path = agent_rules_path(InstallAgent::OpenCode, &home, Some(&xdg_cfg));
+    assert!(oc_rules_path.is_file());
+
+    // 3. Re-running install is completely idempotent (every change is Unchanged).
+    let second = install_memory(&InstallMemoryOptions {
+        agents: InstallAgent::ALL.to_vec(),
+        bin_path: bin,
+        vault_dir: None,
+        include_rules: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: Some(xdg_cfg.clone()),
+    })
+    .unwrap();
+    assert!(second.iter().all(|c| c.kind == FileChangeKind::Unchanged));
+
+    // 4. Uninstall cleanly strips agent-memory while preserving all pre-existing user content.
+    let removed = uninstall_memory(&UninstallMemoryOptions {
+        agents: InstallAgent::ALL.to_vec(),
+        include_rules: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: Some(xdg_cfg.clone()),
+    })
+    .unwrap();
+    assert!(
+        removed
+            .iter()
+            .any(|c| matches!(c.kind, FileChangeKind::Updated | FileChangeKind::Removed))
+    );
+    for agent in InstallAgent::ALL {
+        assert!(!is_agent_memory_installed(
+            agent,
+            Some(&home),
+            Some(&xdg_cfg)
+        ));
+    }
+
+    let claude_after: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(claude_after["numStartups"], 42);
+    assert!(claude_after["mcpServers"]["existing-server"].is_object());
+    assert!(claude_after["mcpServers"].get("agent-memory").is_none());
+
+    let claude_md_after = fs::read_to_string(&claude_md).unwrap();
+    assert_eq!(
+        claude_md_after,
+        "# Personal Claude Rules\n\nAlways run tests.\n"
+    );
+    assert!(!oc_rules_path.exists(), "empty managed AGENTS.md removed");
+    assert!(
+        !agent_rules_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg)).exists(),
+        "Antigravity plugin rules removed"
+    );
+}
+
+#[test]
+fn install_memory_refuses_to_overwrite_malformed_json() {
+    let tmp = TempDir::new("install-malformed");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let claude_json = agent_mcp_config_path(InstallAgent::Claude, &home, None);
+    fs::write(&claude_json, "{ not valid json").unwrap();
+
+    let err = install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Claude],
+        bin_path: PathBuf::from("/usr/local/bin/agent-manager"),
+        vault_dir: None,
+        include_rules: false,
+        dry_run: false,
+        home_dir: home,
+        xdg_config_home: None,
+    })
+    .unwrap_err();
+    assert!(err.contains("failed to parse existing JSON"), "{err}");
+    assert_eq!(
+        fs::read_to_string(&claude_json).unwrap(),
+        "{ not valid json"
+    );
 }
 
 fn run_mcp_session(cfg: McpServerConfig, requests: &[Value]) -> Vec<Value> {
@@ -179,6 +376,7 @@ fn mcp_stdio_full_protocol_and_all_five_tools() {
 
     let cfg = McpServerConfig {
         project_dir,
+        project_explicit: true,
         vault_dir,
         require_env: Some("PATH".to_owned()), // Always set in test environment.
         agent: Some("claude".to_owned()),
@@ -410,6 +608,7 @@ fn mcp_require_env_gate_disables_tools_when_missing() {
     let vault_dir = tmp.path().join("vault");
     let cfg = McpServerConfig {
         project_dir: tmp.path().to_path_buf(),
+        project_explicit: false,
         vault_dir: vault_dir.clone(),
         require_env: Some("AGENT_MEMORY_DEFINITELY_UNSET_TEST_VAR_98765".to_owned()),
         agent: None,
@@ -434,4 +633,122 @@ fn mcp_require_env_gate_disables_tools_when_missing() {
     assert!(msg.contains("disabled for this session"), "msg={msg}");
     // Lazy store opening means vault index wasn't even created when gated off.
     assert!(!vault_dir.join("index.sqlite").exists());
+}
+
+#[test]
+fn mcp_dynamic_project_resolution_via_initialize_and_tool_project_dir() {
+    let tmp = TempDir::new("stdio-dynamic-proj");
+    let fallback_cwd = tmp.path().join("unrelated-home");
+    let repo_a = tmp.path().join("repo-a");
+    let repo_b = tmp.path().join("repo-b");
+    fs::create_dir_all(&fallback_cwd).unwrap();
+    fs::create_dir_all(repo_a.join(".git")).unwrap();
+    fs::create_dir_all(repo_b.join(".git")).unwrap();
+    fs::write(
+        repo_a.join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:org/repo-alpha.git\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_b.join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:org/repo-beta.git\n",
+    )
+    .unwrap();
+    let vault_dir = tmp.path().join("vault");
+
+    let cfg = McpServerConfig {
+        project_dir: fallback_cwd,
+        project_explicit: false,
+        vault_dir,
+        require_env: None,
+        agent: Some("agy".to_owned()),
+    };
+
+    let root_uri = format!("file://{}", repo_a.display());
+    let requests = vec![
+        // initialize advertises repo_a via rootUri -> updates session project_id.
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "rootUri": root_uri }
+        }),
+        // Write into repo_a (implicitly via rootUri).
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_write",
+                "arguments": {
+                    "kind": "note",
+                    "slug": "alpha-note",
+                    "title": "Alpha Note",
+                    "summary": "Belongs to repo-alpha.",
+                    "body": "Alpha content."
+                }
+            }
+        }),
+        // Switch project via project_dir argument on memory_brief -> persists for follow-up calls.
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_brief",
+                "arguments": { "project_dir": repo_b.to_string_lossy() }
+            }
+        }),
+        // Follow-up search without project_dir uses repo_b (must NOT leak alpha-note).
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_search",
+                "arguments": { "query": "alpha", "scope": "project" }
+            }
+        }),
+        // Explicit project_dir back to repo_a finds alpha-note.
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_search",
+                "arguments": {
+                    "query": "alpha",
+                    "scope": "project",
+                    "project_dir": repo_a.to_string_lossy()
+                }
+            }
+        }),
+    ];
+
+    let responses = run_mcp_session(cfg, &requests);
+    assert_eq!(responses.len(), 5);
+
+    let brief_b = responses[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(brief_b.contains("org--repo-beta"), "{brief_b}");
+    assert!(!brief_b.contains("alpha-note"), "{brief_b}");
+
+    let search_b: Value = serde_json::from_str(
+        responses[3]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(search_b["project_id"], "org--repo-beta");
+    assert_eq!(search_b["count"], 0);
+
+    let search_a: Value = serde_json::from_str(
+        responses[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(search_a["project_id"], "org--repo-alpha");
+    assert_eq!(search_a["count"], 1);
 }

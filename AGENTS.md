@@ -9,10 +9,12 @@ and follow the project workflow skill:
 
 1. **Preserve invariants**: `crates/monitor-domain/` is pure (no I/O or clock);
    CLI/TUI/monitoring live in `crates/cli/` and `crates/monitor/`, and memory
-   integration lives in `crates/memory/`. The app is strictly read-only over
-   `~/.claude`, `~/.gemini/antigravity-cli`, and `~/.local/share/opencode`
-   (`crates/memory/` writes exclusively to the user's memory vault / `agy-bundle`
-   under `$XDG_DATA_HOME/agent-manager` or `~/.local/share/agent-manager`).
+   integration lives in `crates/memory/`. Monitoring and `launch` are strictly
+   read-only over `~/.claude`, `~/.gemini/antigravity-cli`, and
+   `~/.local/share/opencode`; `crates/memory/` writes to the user's memory vault
+   under `$XDG_DATA_HOME/agent-manager` or `~/.local/share/agent-manager`, and
+   edits user-level agent MCP/rules configs only when explicitly invoked via
+   `agent-manager install memory` / `uninstall memory`.
 2. **Validate before finishing**:
    - `cargo fmt --all --check`
    - `./scripts/lint.sh`

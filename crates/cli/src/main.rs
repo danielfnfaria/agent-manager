@@ -101,6 +101,14 @@ fn run() -> Result<u8, Failure> {
             print!("{}", cli::help_text());
             Ok(0)
         }
+        Command::InstallHelp => {
+            print!("{}", cli::install_help_text());
+            Ok(0)
+        }
+        Command::UninstallHelp => {
+            print!("{}", cli::uninstall_help_text());
+            Ok(0)
+        }
         Command::LaunchHelp => {
             print!("{}", cli::launch_help_text());
             Ok(0)
@@ -124,6 +132,12 @@ fn run() -> Result<u8, Failure> {
         Command::Version => {
             println!("{}", cli::version_text());
             Ok(0)
+        }
+        Command::InstallMemory(opts) => {
+            memory_cli::run_install_memory(&opts).map_err(Failure::Execution)
+        }
+        Command::UninstallMemory(opts) => {
+            memory_cli::run_uninstall_memory(&opts).map_err(Failure::Execution)
         }
         Command::Launch(opts) => launch::run(&opts).map_err(Failure::Execution),
         Command::Mcp(opts) => memory_cli::run_mcp(&opts).map_err(Failure::Execution),

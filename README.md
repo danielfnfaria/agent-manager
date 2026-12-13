@@ -34,7 +34,8 @@ cargo install --git https://github.com/danielfnfaria/agent-monitor_rust --locked
 Then run from any project directory:
 
 ```sh
-agent-manager launch --memory claude     # launch inside tmux with ephemeral memory MCP + live monitor footer
+agent-manager install memory             # register the stdio MCP server + routing rules in Claude, Antigravity, and OpenCode
+agent-manager launch claude              # launch inside tmux with live monitor footer
 agent-manager --auto                     # attach the read-only TUI monitor to the active session
 ```
 
@@ -50,9 +51,9 @@ Working across **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** cr
 `agent-manager` solves both in one fast, zero-network Rust binary:
 
 - **Curated Markdown + SQLite FTS5 memory** — stores human-readable, Git-friendly `.md` pages (`_global/` + `projects/<repo>/`) and inter-agent handoffs in your own local vault, backed by a rebuildable SQLite WAL + FTS5 + tag + 1-hop link-graph index with Reciprocal Rank Fusion (RRF). **Zero-LLM, zero daemon, zero network.**
-- **Ephemeral per-execution MCP (`launch --memory`)** — opt-in per session via a compact 5-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`) with progressive disclosure (**L0/L1** summaries → **L2** full page) so unused sessions pay **0 tokens**.
+- **One-command MCP installation (`install memory`)** — registers the compact 5-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`) and managed routing instructions directly in Claude Code, Antigravity CLI (`agy`), and OpenCode so memory works whether you launch agents directly or via `agent-manager launch`. Progressive disclosure (**L0/L1** summaries → **L2** full page) keeps token usage bounded.
 - **Multi-platform live monitor** — watches **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** sessions with automatic active-session detection (`--auto`), animated pixel-art mascots (HD Kitty/iTerm2 graphics with half-block fallback), floating tmux popup, and live tmux status widget.
-- **Zero interference with agent internals** — the monitor never writes under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never opens Antigravity SQLite WAL databases). Memory writes stay strictly inside your `$XDG_DATA_HOME/agent-manager` (or `~/.local/share/agent-manager`) directory.
+- **Zero interference with agent transcripts** — the monitor and launcher never write to agent transcript directories (`~/.claude/projects`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode`) and never open Antigravity SQLite WAL databases. Agent config files (`~/.claude.json`, `~/.gemini/config/mcp_config.json`, `~/.config/opencode/opencode.json`, and managed rules) are edited only when you explicitly run `agent-manager install memory` or `uninstall memory`.
 - **0.2% CPU overhead** — pure Rust TUI that skips redraws when idle (**0.08% CPU**).
 
 ---
@@ -62,7 +63,9 @@ Working across **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** cr
 ```sh
 agent-manager                            # open the TUI monitor for the current directory's latest session
 agent-manager monitor --auto             # explicit subcommand alias for the TUI monitor
-agent-manager launch --memory claude     # launch in tmux with ephemeral memory MCP attached
+agent-manager install memory             # register stdio agent-memory MCP + rules in Claude, Antigravity, and OpenCode
+agent-manager uninstall memory           # cleanly remove stdio agent-memory MCP + managed rules
+agent-manager launch claude              # launch in tmux with live monitor footer attached
 agent-manager memory brief               # print the project's deterministic session briefing
 agent-manager memory search "sqlite wal" # hybrid FTS5 + tags + link-graph RRF search
 agent-manager memory web --open          # open the read-only loopback memory & effective-usage web UI
@@ -72,6 +75,8 @@ agent-manager --headless --duration 10   # text-only monitor summary without a T
 
 ```text
 usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
+       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--dry-run]
+       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--dry-run]
        agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
        agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]
        agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]
@@ -167,15 +172,25 @@ agent-manager launch --dry-run --memory agy      # preview planned tmux commands
 agent-manager launch -w claude                   # inside tmux: open a new window instead of splitting in place
 ```
 
-### Ephemeral per-execution `--memory` injection
+### Installing the stdio MCP server in your agents (`agent-manager install memory`)
 
-Memory is **opt-in by default** (toggle per launch with `--memory` / `--no-memory`, or set `enabled_by_default = true` under `[memory]` in `config.toml`). None of the three agents require manual global MCP setup:
+Run once to safely register `agent-memory` (stdio JSON-RPC 2.0 via `agent-manager memory mcp --agent <name>`) and managed routing instructions across your agents without overwriting existing settings:
 
-| Agent | With `--memory` | Without `--memory` | Global agent config modified? |
-| --- | --- | --- | --- |
-| **Claude Code** | `--mcp-config '<json>'` + `--append-system-prompt '<routing>'` | Nothing injected | No (`~/.claude` untouched) |
-| **OpenCode** | `-e OPENCODE_CONFIG_CONTENT='<merged-json>'` | Nothing injected | No (`~/.local/share/opencode` untouched) |
-| **Antigravity (`agy`)** | `--add-dir <data_dir>/agy-bundle/<project-id>` (isolated `.agents/mcp_config.json` + plugin `rules/AGENTS.md`) | Nothing injected | No (`~/.gemini` untouched) |
+```sh
+agent-manager install memory                     # install for claude, agy, and opencode
+agent-manager install memory --agent agy         # install only for Antigravity CLI
+agent-manager install memory --dry-run           # preview planned file edits without writing
+agent-manager install memory --no-rules          # register only the MCP JSON entries
+agent-manager uninstall memory                   # cleanly remove MCP entries and managed rules
+```
+
+| Agent | MCP config file (safe JSON merge) | Routing instructions (`--no-rules` skips) |
+| --- | --- | --- |
+| **Claude Code** | `~/.claude.json` (`mcpServers.agent-memory`) | Managed block in `~/.claude/CLAUDE.md` |
+| **Antigravity (`agy`)** | `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`) | `~/.gemini/config/plugins/agent-memory/{plugin.json,rules/AGENTS.md}` |
+| **OpenCode** | `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`, `mcp.agent-memory`) | Managed block in `AGENTS.md` alongside `opencode.json` |
+
+When registered globally, `agent-manager memory mcp` resolves the active project dynamically from the process working directory, MCP `initialize` roots, or the optional `project_dir` tool argument. `agent-manager launch` automatically detects global installation and skips duplicate MCP injection; for Claude Code and OpenCode, `launch --memory` still supports ephemeral per-session fallback when not globally installed.
 
 ### Tmux shortcuts registered automatically by `launch`
 
@@ -246,7 +261,7 @@ Run `agent-manager --help` to see all available `[themes.<name>]` color keys (na
 
 ### Rules that do not bend
 
-- **Strictly read-only over agent data.** Never creates, modifies, or deletes anything under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never opens Antigravity's SQLite WAL databases). Enforced by static source audits and runtime non-interference tests.
+- **Strictly read-only over agent transcripts and runtime data.** The monitor and launcher never create, modify, or delete anything under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never open Antigravity's SQLite WAL databases). Enforced by static source audits and runtime non-interference tests. User-level agent config files are edited exclusively when explicitly invoked via `agent-manager install memory` / `uninstall memory`.
 - **Zero outbound network access.** `monitor-domain`, `monitor`, `memory`, and `cli` have zero network crates and no `std::net` (verified statically and at runtime under `sandbox-exec (deny network*)`). The optional `memory-web` dashboard lives in its own isolated crate binding strictly to loopback `127.0.0.1` using only `std::net::TcpListener` with zero external HTTP/network crates.
 - **No invented progress / missing fields stay unknown.** Color is never the sole carrier of state.
 - **Accurate token accounting.** Deduplicates repeated `message.id` usage entries instead of double-counting streaming lines.
@@ -259,7 +274,7 @@ Five modular crates enforcing strict boundaries at compile and lint time:
 | --- | --- | --- |
 | `crates/monitor-domain/` | Monitor events, fold, tree, session, log, state. | **Pure**: no I/O, no clock, no terminal (`clippy.toml` + `dependency_direction` test). |
 | `crates/monitor/` | Strictly read-only transcript observer, discovery, session memory-adoption scanner, headless summary, config, and TUI. | **Read-only** static audit over `crates/monitor/src`. |
-| `crates/memory/` | Curated Markdown vault (`_global` + `projects/<id>`), SQLite WAL/FTS5/graph index, persistent usage telemetry (`usage.sqlite`), analytics, deterministic briefing, handoffs, agent bundle helpers, and 5-tool stdio MCP server. | Zero network, zero external LLM calls; writes strictly inside vault / `agy-bundle`. |
+| `crates/memory/` | Curated Markdown vault (`_global` + `projects/<id>`), SQLite WAL/FTS5/graph index, persistent usage telemetry (`usage.sqlite`), analytics, deterministic briefing, handoffs, agent config installer/uninstaller, and 5-tool stdio MCP server. | Zero network, zero external LLM calls; writes strictly inside vault except when explicitly running `install`/`uninstall`. |
 | `crates/memory-web/` | Isolated loopback-only (`127.0.0.1`) HTTP/1.1 server and offline embedded SPA for inspecting memory and effective usage. | Zero external network crates, zero outbound sockets, strictly read-only APIs (`GET`/`HEAD` only). |
 | `crates/cli/` | `agent-manager` binary, unified CLI parser, `launch [--memory]` tmux orchestration, `tmux-*` helpers, and `memory`/`mcp` commands. | Thin orchestration over `monitor`, `memory`, and `memory-web`. |
 

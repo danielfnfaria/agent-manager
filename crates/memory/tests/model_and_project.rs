@@ -2,10 +2,9 @@
 
 use memory::{
     EXCERPT_L0_MAX_CHARS, EXCERPT_L1_MAX_CHARS, Handoff, HandoffStatus, Kind, PROJECT_SCOPE_BOOST,
-    Page, PageMeta, PathHint, Scope, agy_bundle_dir_from_env, excerpt_l0, excerpt_l1,
-    extract_links, is_expired, normalize_git_remote_url, normalize_slug, parse_handoff_markdown,
-    parse_markdown, render_handoff_markdown, render_markdown, resolve_project_id, rrf_fuse,
-    vault_dir_from_env,
+    Page, PageMeta, PathHint, Scope, excerpt_l0, excerpt_l1, extract_links, is_expired,
+    normalize_git_remote_url, normalize_slug, parse_handoff_markdown, parse_markdown,
+    render_handoff_markdown, render_markdown, resolve_project_id, rrf_fuse, vault_dir_from_env,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -345,9 +344,5 @@ fn xdg_default_dirs_resolution() {
     assert_eq!(
         vault_dir_from_env(Some(""), Some("/home/u")),
         PathBuf::from("/home/u/.local/share/agent-manager/memory")
-    );
-    assert_eq!(
-        agy_bundle_dir_from_env(None, Some("/home/u")),
-        PathBuf::from("/home/u/.local/share/agent-manager/agy-bundle")
     );
 }

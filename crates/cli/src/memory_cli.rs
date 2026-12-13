@@ -1,8 +1,9 @@
 //! CLI execution handlers for `agent-manager mcp` and `agent-manager memory ...`.
 
 use memory::{
-    CreateHandoffInput, Kind, McpServerConfig, MemoryStore, Scope, SearchScope, UsageEventInput,
-    UsageSource, WritePageInput, render_markdown, resolve_project_id,
+    CreateHandoffInput, InstallAgent, InstallMemoryOptions, Kind, McpServerConfig, MemoryStore,
+    Scope, SearchScope, UninstallMemoryOptions, UsageEventInput, UsageSource, WritePageInput,
+    install_memory, render_markdown, resolve_project_id, uninstall_memory,
 };
 use memory_web::WebConfig;
 use monitor::tui::config::config_from_environment;
@@ -14,9 +15,28 @@ use std::time::Instant;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpOptions {
     pub project_dir: PathBuf,
+    pub project_explicit: bool,
     pub vault_dir: Option<PathBuf>,
     pub require_env: Option<String>,
     pub agent: Option<String>,
+}
+
+/// Options parsed for `agent-manager install memory`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallMemoryCliOptions {
+    pub agents: Vec<InstallAgent>,
+    pub vault_dir: Option<PathBuf>,
+    pub bin_path: Option<PathBuf>,
+    pub include_rules: bool,
+    pub dry_run: bool,
+}
+
+/// Options parsed for `agent-manager uninstall memory`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallMemoryCliOptions {
+    pub agents: Vec<InstallAgent>,
+    pub include_rules: bool,
+    pub dry_run: bool,
 }
 
 /// Subcommands under `agent-manager memory handoff`.
@@ -160,6 +180,7 @@ pub fn run_mcp(opts: &McpOptions) -> Result<u8, String> {
     let vault_dir = resolve_vault_dir(opts.vault_dir.as_deref())?;
     let cfg = McpServerConfig {
         project_dir: opts.project_dir.clone(),
+        project_explicit: opts.project_explicit,
         vault_dir,
         require_env: opts.require_env.clone(),
         agent: opts.agent.clone(),
@@ -167,6 +188,102 @@ pub fn run_mcp(opts: &McpOptions) -> Result<u8, String> {
     memory::run_stdio(cfg, io::stdin().lock(), io::stdout().lock())
         .map_err(|e| format!("mcp server I/O error: {e}"))?;
     Ok(0)
+}
+
+/// Installs the `agent-memory` stdio MCP server (and optional managed routing rules)
+/// into the selected user-level agent configuration files.
+pub fn run_install_memory(opts: &InstallMemoryCliOptions) -> Result<u8, String> {
+    let home_dir = resolve_home_dir()?;
+    let xdg_config_home = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let bin_path = resolve_install_bin_path(opts.bin_path.as_deref());
+    let agents = if opts.agents.is_empty() {
+        InstallAgent::ALL.to_vec()
+    } else {
+        opts.agents.clone()
+    };
+
+    let changes = install_memory(&InstallMemoryOptions {
+        agents,
+        bin_path,
+        vault_dir: opts.vault_dir.clone(),
+        include_rules: opts.include_rules,
+        dry_run: opts.dry_run,
+        home_dir,
+        xdg_config_home,
+    })?;
+
+    if opts.dry_run {
+        println!("dry-run: planned changes (no files written)");
+    }
+    for change in &changes {
+        println!(
+            "[{}] {:<9} {} ({})",
+            change.agent.as_str(),
+            change.kind.as_str(),
+            change.path.display(),
+            change.detail
+        );
+    }
+    Ok(0)
+}
+
+/// Removes the `agent-memory` stdio MCP server (and optional managed routing rules)
+/// from the selected user-level agent configuration files.
+pub fn run_uninstall_memory(opts: &UninstallMemoryCliOptions) -> Result<u8, String> {
+    let home_dir = resolve_home_dir()?;
+    let xdg_config_home = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let agents = if opts.agents.is_empty() {
+        InstallAgent::ALL.to_vec()
+    } else {
+        opts.agents.clone()
+    };
+
+    let changes = uninstall_memory(&UninstallMemoryOptions {
+        agents,
+        include_rules: opts.include_rules,
+        dry_run: opts.dry_run,
+        home_dir,
+        xdg_config_home,
+    })?;
+
+    if opts.dry_run {
+        println!("dry-run: planned changes (no files written)");
+    }
+    for change in &changes {
+        println!(
+            "[{}] {:<9} {} ({})",
+            change.agent.as_str(),
+            change.kind.as_str(),
+            change.path.display(),
+            change.detail
+        );
+    }
+    Ok(0)
+}
+
+fn resolve_home_dir() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set; cannot locate user agent config directories".to_owned())
+}
+
+fn resolve_install_bin_path(explicit: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p.to_path_buf();
+    }
+    std::env::current_exe()
+        .ok()
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+        .unwrap_or_else(|| PathBuf::from("agent-manager"))
 }
 
 /// Executes an `agent-manager memory <subcommand>` invocation.

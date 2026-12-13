@@ -43,26 +43,11 @@ pub fn default_vault_dir() -> PathBuf {
     vault_dir_from_env(xdg.as_deref(), home.as_deref())
 }
 
-/// Default isolated Antigravity bundle directory (`$XDG_DATA_HOME/agent-manager/agy-bundle`
-/// or `$HOME/.local/share/agent-manager/agy-bundle`).
-pub fn default_agy_bundle_dir() -> PathBuf {
-    let xdg = env::var("XDG_DATA_HOME").ok();
-    let home = env::var("HOME").ok();
-    agy_bundle_dir_from_env(xdg.as_deref(), home.as_deref())
-}
-
 /// Pure helper to resolve the vault directory from explicit environment values.
 pub fn vault_dir_from_env(xdg_data_home: Option<&str>, home: Option<&str>) -> PathBuf {
     data_base_dir(xdg_data_home, home)
         .join("agent-manager")
         .join("memory")
-}
-
-/// Pure helper to resolve the Antigravity bundle directory from explicit environment values.
-pub fn agy_bundle_dir_from_env(xdg_data_home: Option<&str>, home: Option<&str>) -> PathBuf {
-    data_base_dir(xdg_data_home, home)
-        .join("agent-manager")
-        .join("agy-bundle")
 }
 
 fn data_base_dir(xdg_data_home: Option<&str>, home: Option<&str>) -> PathBuf {

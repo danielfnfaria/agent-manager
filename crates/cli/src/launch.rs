@@ -1,10 +1,9 @@
 //! Tmux orchestration for `agent-manager launch <claude|agy|opencode>`.
 //!
 //! Launches the target CLI agent inside tmux with a compact footer split running
-//! `agent-manager` attached to that specific session. Strictly read-only on disk
-//! unless `--memory` (or `[memory].enabled_by_default = true`) is active for
-//! Antigravity, in which case an isolated plugin bundle is materialized under the
-//! `agy-bundle` data directory.
+//! `agent-manager` attached to that specific session. Strictly read-only on disk;
+//! skips duplicate MCP injection when `agent-memory` is already installed in the
+//! agent's user config (via `agent-manager install memory`).
 
 use crate::cli::{DEFAULT_LAUNCH_LOG_LINES, LaunchAgent, LaunchOptions, TmuxPopupOptions};
 use monitor::discovery::snapshot_session_ids;
@@ -84,38 +83,71 @@ pub struct CorrelationPlan {
     pub binding: SessionBinding,
 }
 
-/// Result of applying ephemeral per-execution memory injection for a launched agent.
+/// How memory MCP integration was applied for a launched agent session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MemoryInjectionMode {
+    #[default]
+    Disabled,
+    /// Already installed globally via `agent-manager install memory`; no duplicate injection needed.
+    InstalledGlobal,
+    /// Ephemerally injected via CLI flag or env var for this launch only.
+    Ephemeral,
+    /// Antigravity requires global MCP installation (`agent-manager install memory --agent agy`).
+    MissingGlobalInstall,
+}
+
+/// Result of applying memory integration for a launched agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryLaunchInjection {
     pub agent_args: Vec<String>,
     pub extra_agent_env: Vec<(String, String)>,
-    pub agy_bundle_dir: Option<PathBuf>,
+    pub mode: MemoryInjectionMode,
 }
 
-/// Applies per-execution MCP memory injection to `base_agent_args` for `agent`.
+const fn to_install_agent(agent: LaunchAgent) -> memory::InstallAgent {
+    match agent {
+        LaunchAgent::Claude => memory::InstallAgent::Claude,
+        LaunchAgent::Antigravity => memory::InstallAgent::Antigravity,
+        LaunchAgent::OpenCode => memory::InstallAgent::OpenCode,
+    }
+}
+
+/// Applies MCP memory injection to `base_agent_args` for `agent`.
 ///
-/// When `memory_enabled` is `false`, returns `base_agent_args` unchanged with no
-/// extra environment variables and performs zero disk writes.
-/// When `dry_run` is `true`, computes the Antigravity bundle path without writing
-/// any files to disk.
+/// Strictly read-only on disk:
+/// - When `already_installed` is `true` and memory was not explicitly disabled,
+///   skips duplicate MCP/prompt injection and reports `InstalledGlobal`.
+/// - When `memory_enabled` is `false` and not installed globally, returns
+///   `base_agent_args` unchanged with `Disabled`.
+/// - When `memory_enabled` is `true` and not installed globally, applies ephemeral
+///   injection for Claude Code (`--mcp-config` + `--append-system-prompt`) and
+///   OpenCode (`OPENCODE_CONFIG_CONTENT`), or reports `MissingGlobalInstall` for
+///   Antigravity (`agy` does not discover workspace-level `.agents/mcp_config.json`).
 #[allow(clippy::too_many_arguments)]
 pub fn apply_memory_launch_injection(
     agent: LaunchAgent,
     base_agent_args: &[String],
     memory_enabled: bool,
-    dry_run: bool,
+    already_installed: bool,
     monitor_bin: &Path,
     project_dir: &Path,
     vault_dir: Option<&Path>,
     existing_opencode_env: Option<&str>,
-    agy_bundle_root: Option<&Path>,
-) -> Result<MemoryLaunchInjection, String> {
-    if !memory_enabled {
-        return Ok(MemoryLaunchInjection {
+) -> MemoryLaunchInjection {
+    if already_installed && memory_enabled {
+        return MemoryLaunchInjection {
             agent_args: base_agent_args.to_vec(),
             extra_agent_env: Vec::new(),
-            agy_bundle_dir: None,
-        });
+            mode: MemoryInjectionMode::InstalledGlobal,
+        };
+    }
+
+    if !memory_enabled {
+        return MemoryLaunchInjection {
+            agent_args: base_agent_args.to_vec(),
+            extra_agent_env: Vec::new(),
+            mode: MemoryInjectionMode::Disabled,
+        };
     }
 
     match agent {
@@ -127,11 +159,11 @@ pub fn apply_memory_launch_injection(
             agent_args.push("--append-system-prompt".to_owned());
             agent_args.push(memory::MEMORY_ROUTING_INSTRUCTIONS.to_owned());
             agent_args.extend(base_agent_args.iter().cloned());
-            Ok(MemoryLaunchInjection {
+            MemoryLaunchInjection {
                 agent_args,
                 extra_agent_env: Vec::new(),
-                agy_bundle_dir: None,
-            })
+                mode: MemoryInjectionMode::Ephemeral,
+            }
         }
         LaunchAgent::OpenCode => {
             let config_json = memory::build_opencode_config_json(
@@ -140,33 +172,17 @@ pub fn apply_memory_launch_injection(
                 vault_dir,
                 existing_opencode_env,
             );
-            Ok(MemoryLaunchInjection {
+            MemoryLaunchInjection {
                 agent_args: base_agent_args.to_vec(),
                 extra_agent_env: vec![("OPENCODE_CONFIG_CONTENT".to_owned(), config_json)],
-                agy_bundle_dir: None,
-            })
+                mode: MemoryInjectionMode::Ephemeral,
+            }
         }
-        LaunchAgent::Antigravity => {
-            let bundle_root = agy_bundle_root.ok_or_else(|| {
-                "cannot resolve Antigravity memory bundle directory: set HOME or XDG_DATA_HOME"
-                    .to_owned()
-            })?;
-            let project_bundle_root = if dry_run {
-                bundle_root.join(memory::resolve_project_id(project_dir))
-            } else {
-                memory::materialize_agy_bundle(bundle_root, monitor_bin, project_dir, vault_dir)
-                    .map_err(|e| format!("failed to materialize Antigravity memory bundle: {e}"))?
-            };
-            let mut agent_args = Vec::with_capacity(base_agent_args.len() + 2);
-            agent_args.push("--add-dir".to_owned());
-            agent_args.push(project_bundle_root.to_string_lossy().into_owned());
-            agent_args.extend(base_agent_args.iter().cloned());
-            Ok(MemoryLaunchInjection {
-                agent_args,
-                extra_agent_env: Vec::new(),
-                agy_bundle_dir: Some(project_bundle_root),
-            })
-        }
+        LaunchAgent::Antigravity => MemoryLaunchInjection {
+            agent_args: base_agent_args.to_vec(),
+            extra_agent_env: Vec::new(),
+            mode: MemoryInjectionMode::MissingGlobalInstall,
+        },
     }
 }
 
@@ -1280,9 +1296,21 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
 
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg_config_home = std::env::var("XDG_CONFIG_HOME").ok();
+    let xdg_config_path = xdg_config_home
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
     let cfg = config_from_environment(xdg_config_home.as_deref(), home.as_deref());
-    let memory_enabled = opts.memory.unwrap_or(cfg.memory.enabled_by_default);
+    let already_installed = memory::is_agent_memory_installed(
+        to_install_agent(opts.agent),
+        home.as_deref(),
+        xdg_config_path.as_deref(),
+    );
+    let memory_enabled = opts
+        .memory
+        .unwrap_or(cfg.memory.enabled_by_default || already_installed);
     let vault_dir = opts.vault.clone().or(cfg.memory.vault_dir);
 
     let claude_root = home.as_ref().map(|h| h.join(".claude"));
@@ -1320,26 +1348,25 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
     });
 
     let existing_opencode_env = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
-    let agy_bundle_root = if xdg_data_home
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        || home.is_some()
-    {
-        Some(memory::default_agy_bundle_dir())
-    } else {
-        None
-    };
     let memory_injection = apply_memory_launch_injection(
         opts.agent,
         &plan.agent_args,
         memory_enabled,
-        opts.dry_run,
+        already_installed,
         &monitor_bin,
         &opts.current_dir,
         vault_dir.as_deref(),
         existing_opencode_env.as_deref(),
-        agy_bundle_root.as_deref(),
-    )?;
+    );
+    let effective_memory_enabled = matches!(
+        memory_injection.mode,
+        MemoryInjectionMode::InstalledGlobal | MemoryInjectionMode::Ephemeral
+    );
+    if !opts.dry_run && memory_injection.mode == MemoryInjectionMode::MissingGlobalInstall {
+        eprintln!(
+            "warning: Antigravity memory MCP is not installed; run `agent-manager install memory --agent agy` to configure it"
+        );
+    }
     plan.agent_args = memory_injection.agent_args;
     let extra_agent_env = memory_injection.extra_agent_env;
 
@@ -1364,21 +1391,25 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         println!("agent: {}", agent_bin.display());
         println!("monitor: {}", monitor_bin.display());
         println!("cwd: {}", opts.current_dir.display());
-        if memory_enabled {
-            let vault_display = vault_dir
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| memory::default_vault_dir().display().to_string());
-            if let Some(ref bundle) = memory_injection.agy_bundle_dir {
-                println!(
-                    "memory: enabled (vault={vault_display}, agy_bundle={})",
-                    bundle.display()
-                );
-            } else {
-                println!("memory: enabled (vault={vault_display})");
+        let vault_display = vault_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| memory::default_vault_dir().display().to_string());
+        match memory_injection.mode {
+            MemoryInjectionMode::InstalledGlobal => {
+                println!("memory: enabled (installed globally, vault={vault_display})");
             }
-        } else {
-            println!("memory: disabled");
+            MemoryInjectionMode::Ephemeral => {
+                println!("memory: enabled (ephemeral, vault={vault_display})");
+            }
+            MemoryInjectionMode::MissingGlobalInstall => {
+                println!(
+                    "memory: not installed for agy (run `agent-manager install memory --agent agy`)"
+                );
+            }
+            MemoryInjectionMode::Disabled => {
+                println!("memory: disabled");
+            }
         }
         for (key, val) in &extra_agent_env {
             println!("agent_env: {key}={val}");
@@ -1503,7 +1534,7 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         plan: &plan,
         env: &env,
         extra_agent_env: &extra_agent_env,
-        memory_enabled,
+        memory_enabled: effective_memory_enabled,
         vault_dir: vault_dir.as_deref(),
     };
 
@@ -3706,15 +3737,34 @@ mod tests {
                 project_dir,
                 Some(vault_dir),
                 None,
-                None,
-            )
-            .expect("disabled injection never fails");
+            );
             assert_eq!(inj.agent_args, base_args);
             assert!(inj.extra_agent_env.is_empty());
-            assert_eq!(inj.agy_bundle_dir, None);
+            assert_eq!(inj.mode, MemoryInjectionMode::Disabled);
         }
 
-        // Claude enabled -> prepends --mcp-config and --append-system-prompt while preserving --session-id & user args.
+        // Globally installed -> never duplicates MCP config or routing prompt for any agent.
+        for agent in [
+            LaunchAgent::Claude,
+            LaunchAgent::OpenCode,
+            LaunchAgent::Antigravity,
+        ] {
+            let inj = apply_memory_launch_injection(
+                agent,
+                &base_args,
+                true,
+                true,
+                monitor_bin,
+                project_dir,
+                Some(vault_dir),
+                None,
+            );
+            assert_eq!(inj.agent_args, base_args);
+            assert!(inj.extra_agent_env.is_empty());
+            assert_eq!(inj.mode, MemoryInjectionMode::InstalledGlobal);
+        }
+
+        // Claude enabled (not globally installed) -> prepends --mcp-config and --append-system-prompt while preserving --session-id & user args.
         let claude = apply_memory_launch_injection(
             LaunchAgent::Claude,
             &base_args,
@@ -3724,9 +3774,8 @@ mod tests {
             project_dir,
             Some(vault_dir),
             None,
-            None,
-        )
-        .expect("claude injection");
+        );
+        assert_eq!(claude.mode, MemoryInjectionMode::Ephemeral);
         assert_eq!(claude.agent_args[0], "--mcp-config");
         let mcp_json: serde_json::Value =
             serde_json::from_str(&claude.agent_args[1]).expect("valid claude mcp json");
@@ -3741,7 +3790,7 @@ mod tests {
         assert_eq!(&claude.agent_args[4..], base_args.as_slice());
         assert!(claude.extra_agent_env.is_empty());
 
-        // OpenCode enabled -> merges OPENCODE_CONFIG_CONTENT into extra_agent_env without touching args.
+        // OpenCode enabled (not globally installed) -> merges OPENCODE_CONFIG_CONTENT into extra_agent_env without touching args.
         let opencode = apply_memory_launch_injection(
             LaunchAgent::OpenCode,
             &base_args,
@@ -3751,9 +3800,8 @@ mod tests {
             project_dir,
             Some(vault_dir),
             Some(r#"{"theme":"dark","mcp":{"other":{"type":"local"}}}"#),
-            None,
-        )
-        .expect("opencode injection");
+        );
+        assert_eq!(opencode.mode, MemoryInjectionMode::Ephemeral);
         assert_eq!(opencode.agent_args, base_args);
         assert_eq!(opencode.extra_agent_env.len(), 1);
         assert_eq!(opencode.extra_agent_env[0].0, "OPENCODE_CONFIG_CONTENT");
@@ -3793,68 +3841,20 @@ mod tests {
                 .any(|a| a.starts_with("OPENCODE_CONFIG_CONTENT="))
         );
 
-        // Antigravity dry-run -> prepends --add-dir and writes ZERO files to disk.
-        let unique = format!(
-            "am-launch-agy-test-{}-{}",
-            std::process::id(),
-            now_epoch_ms()
-        );
-        let tmp_bundle = std::env::temp_dir().join(unique);
-        let agy_dry = apply_memory_launch_injection(
+        // Antigravity not globally installed -> reports MissingGlobalInstall without writing any agy-bundle.
+        let agy_missing = apply_memory_launch_injection(
             LaunchAgent::Antigravity,
             &["--model".to_owned(), "gemini".to_owned()],
             true,
-            true,
+            false,
             monitor_bin,
             project_dir,
             Some(vault_dir),
             None,
-            Some(&tmp_bundle),
-        )
-        .expect("agy dry-run injection");
-        assert_eq!(agy_dry.agent_args[0], "--add-dir");
-        assert!(agy_dry.agent_args[1].starts_with(&*tmp_bundle.to_string_lossy()));
-        assert_eq!(&agy_dry.agent_args[2..], &["--model", "gemini"]);
-        assert!(
-            !tmp_bundle.exists(),
-            "dry-run must not materialize agy bundle on disk"
         );
-
-        // Antigravity real run -> materializes .agents/mcp_config.json + plugin rules/AGENTS.md.
-        let agy_real = apply_memory_launch_injection(
-            LaunchAgent::Antigravity,
-            &[],
-            true,
-            false,
-            monitor_bin,
-            project_dir,
-            Some(vault_dir),
-            None,
-            Some(&tmp_bundle),
-        )
-        .expect("agy real injection");
-        let root = agy_real.agy_bundle_dir.expect("bundle root");
-        let plugin_dir = root.join(".agents").join("plugins").join("agent-memory");
-        assert!(root.join(".agents").join("mcp_config.json").is_file());
-        assert!(plugin_dir.join("plugin.json").is_file());
-        assert!(!plugin_dir.join("mcp_config.json").exists());
-        assert!(plugin_dir.join("rules").join("AGENTS.md").is_file());
-        let _ = std::fs::remove_dir_all(&tmp_bundle);
-
-        // Antigravity without bundle root -> clear error.
-        let err = apply_memory_launch_injection(
-            LaunchAgent::Antigravity,
-            &[],
-            true,
-            false,
-            monitor_bin,
-            project_dir,
-            None,
-            None,
-            None,
-        )
-        .unwrap_err();
-        assert!(err.contains("Antigravity memory bundle directory"), "{err}");
+        assert_eq!(agy_missing.mode, MemoryInjectionMode::MissingGlobalInstall);
+        assert_eq!(agy_missing.agent_args, vec!["--model", "gemini"]);
+        assert!(agy_missing.extra_agent_env.is_empty());
     }
 
     #[test]

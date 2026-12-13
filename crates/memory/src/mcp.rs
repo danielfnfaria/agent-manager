@@ -12,7 +12,7 @@ use crate::telemetry::{UsageEventInput, UsageSource, normalize_agent_label};
 use serde_json::{Value, json};
 use std::env;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,6 +26,7 @@ static MCP_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone)]
 pub struct McpServerConfig {
     pub project_dir: PathBuf,
+    pub project_explicit: bool,
     pub vault_dir: PathBuf,
     pub require_env: Option<String>,
     pub agent: Option<String>,
@@ -33,6 +34,7 @@ pub struct McpServerConfig {
 
 struct SessionContext {
     project_id: String,
+    project_explicit: bool,
     session_key: String,
     agent: String,
     agent_explicit: bool,
@@ -53,25 +55,113 @@ impl SessionContext {
             .is_some_and(|s| !s.is_empty());
         Self {
             project_id: resolve_project_id(&cfg.project_dir),
+            project_explicit: cfg.project_explicit,
             session_key: format!("mcp-{now_ms}-{pid}-{seq}"),
             agent: normalize_agent_label(cfg.agent.as_deref()),
             agent_explicit,
         }
     }
 
-    fn observe_client_info(&mut self, params: &Value) {
-        if self.agent_explicit {
-            return;
+    fn observe_initialize(&mut self, params: &Value) {
+        if !self.agent_explicit {
+            if let Some(name) = params
+                .get("clientInfo")
+                .and_then(|c| c.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.agent = normalize_agent_label(Some(name));
+            }
         }
-        if let Some(name) = params
-            .get("clientInfo")
-            .and_then(|c| c.get("name"))
+        if !self.project_explicit {
+            if let Some(dir) = extract_initialize_project_dir(params) {
+                self.project_id = resolve_project_id(&dir);
+            }
+        }
+    }
+
+    fn resolve_call_project_id(&mut self, args: &Value) -> String {
+        if let Some(raw_dir) = args
+            .get("project_dir")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            self.agent = normalize_agent_label(Some(name));
+            let resolved = resolve_project_id(Path::new(raw_dir));
+            if !self.project_explicit {
+                self.project_id = resolved.clone();
+            }
+            return resolved;
         }
+        self.project_id.clone()
+    }
+}
+
+fn extract_initialize_project_dir(params: &Value) -> Option<PathBuf> {
+    if let Some(path) = params
+        .get("rootPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(PathBuf::from(path));
+    }
+    if let Some(uri) = params.get("rootUri").and_then(Value::as_str) {
+        if let Some(path) = parse_file_uri(uri) {
+            return Some(path);
+        }
+    }
+    if let Some(folders) = params.get("workspaceFolders").and_then(Value::as_array) {
+        for folder in folders {
+            if let Some(uri) = folder.get("uri").and_then(Value::as_str) {
+                if let Some(path) = parse_file_uri(uri) {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_file_uri(uri: &str) -> Option<PathBuf> {
+    let rest = uri.trim().strip_prefix("file://")?;
+    let path_str = rest.strip_prefix("localhost").unwrap_or(rest);
+    if path_str.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(path_str);
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(decoded))
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -154,7 +244,7 @@ fn handle_request(
 ) -> Value {
     match method {
         "server/discover" | "initialize" => {
-            ctx.observe_client_info(params);
+            ctx.observe_initialize(params);
             rpc_result(
                 id,
                 json!({
@@ -207,8 +297,9 @@ fn handle_request(
                 return rpc_error(id, -32000, "memory store unavailable");
             };
 
+            let effective_project_id = ctx.resolve_call_project_id(&args);
             let started = Instant::now();
-            match dispatch_tool(opened_store, &ctx.project_id, name, &args) {
+            match dispatch_tool(opened_store, &effective_project_id, name, &args) {
                 Ok(outcome) => {
                     let duration_ms = started.elapsed().as_millis() as u64;
                     let _ = opened_store.record_usage(&UsageEventInput {
@@ -216,7 +307,7 @@ fn handle_request(
                         source: UsageSource::Mcp,
                         agent: ctx.agent.clone(),
                         session_key: Some(ctx.session_key.clone()),
-                        project_id: ctx.project_id.clone(),
+                        project_id: effective_project_id,
                         tool: name.to_owned(),
                         action: outcome.action,
                         scope: outcome.scope,
@@ -242,7 +333,7 @@ fn handle_request(
                         source: UsageSource::Mcp,
                         agent: ctx.agent.clone(),
                         session_key: Some(ctx.session_key.clone()),
-                        project_id: ctx.project_id.clone(),
+                        project_id: effective_project_id,
                         tool: name.to_owned(),
                         action: args
                             .get("action")
@@ -554,6 +645,10 @@ fn tool_definitions() -> Value {
                     "max_chars": {
                         "type": "integer",
                         "description": "Optional character budget (clamped to 1500..=20000, default 6000)."
+                    },
+                    "project_dir": {
+                        "type": "string",
+                        "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
                     }
                 },
                 "additionalProperties": false
@@ -577,6 +672,10 @@ fn tool_definitions() -> Value {
                     "limit": {
                         "type": "integer",
                         "description": "Maximum number of hits to return (default: 10, max: 50)."
+                    },
+                    "project_dir": {
+                        "type": "string",
+                        "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
                     }
                 },
                 "required": ["query"],
@@ -592,6 +691,10 @@ fn tool_definitions() -> Value {
                     "ref": {
                         "type": "string",
                         "description": "Canonical or relative page reference."
+                    },
+                    "project_dir": {
+                        "type": "string",
+                        "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
                     }
                 },
                 "required": ["ref"],
@@ -643,6 +746,10 @@ fn tool_definitions() -> Value {
                     "expires_at": {
                         "type": "string",
                         "description": "Optional ISO expiration date (YYYY-MM-DD)."
+                    },
+                    "project_dir": {
+                        "type": "string",
+                        "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
                     }
                 },
                 "required": ["kind", "slug", "title", "summary", "body"],
@@ -685,6 +792,10 @@ fn tool_definitions() -> Value {
                     "from_agent": {
                         "type": "string",
                         "description": "Optional identifier of the agent creating the handoff."
+                    },
+                    "project_dir": {
+                        "type": "string",
+                        "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
                     }
                 },
                 "required": ["action"],

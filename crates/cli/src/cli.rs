@@ -2,8 +2,12 @@
 //! function: does not read the environment nor touch disk, so the unit tests
 //! cover everything without spawning a process.
 
-use crate::memory_cli::{HandoffCommand, McpOptions, MemoryCommand};
-use memory::{DEFAULT_ANALYTICS_DAYS, DEFAULT_BRIEF_MAX_CHARS, Kind, Scope, SearchScope};
+use crate::memory_cli::{
+    HandoffCommand, InstallMemoryCliOptions, McpOptions, MemoryCommand, UninstallMemoryCliOptions,
+};
+use memory::{
+    DEFAULT_ANALYTICS_DAYS, DEFAULT_BRIEF_MAX_CHARS, InstallAgent, Kind, Scope, SearchScope,
+};
 use memory_web::DEFAULT_WEB_PORT;
 use monitor::discovery::{Request, SourceChoice};
 use monitor::headless;
@@ -14,7 +18,11 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+
+pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--dry-run]";
+
+pub const UNINSTALL_USAGE: &str = "usage: agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--dry-run]";
 
 pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
@@ -179,12 +187,18 @@ pub struct PanelOptions {
 #[derive(Debug, Clone)]
 pub enum Command {
     Help,
+    InstallHelp,
+    UninstallHelp,
     LaunchHelp,
     McpHelp,
     MemoryHelp,
     TmuxPopupHelp,
     TmuxStatusHelp,
     Version,
+    /// Installs global stdio MCP memory config and routing rules into agent config files.
+    InstallMemory(InstallMemoryCliOptions),
+    /// Removes global stdio MCP memory config and managed routing rules from agent config files.
+    UninstallMemory(UninstallMemoryCliOptions),
     /// Opens the panel (the main command).
     Panel(Target, PanelOptions),
     /// Mode without a panel: prints a summary per round.
@@ -223,6 +237,11 @@ pub fn help_text() -> String {
          {USAGE}\n\
          \n\
          Subcommands:\n\
+         \x20 install memory [OPTS]  register the stdio `agent-memory` MCP server and routing rules in\n\
+         \x20                        Claude Code, Antigravity CLI, and OpenCode user config files\n\
+         \x20                        (run `agent-manager install --help` for options)\n\
+         \x20 uninstall memory [OPTS] remove the `agent-memory` MCP entry and managed routing rules\n\
+         \x20                        from user agent config files (preserving all other settings)\n\
          \x20 launch <agent>         launch claude, agy (antigravity), or opencode in tmux with a\n\
          \x20                        footer split running agent-manager attached to that session\n\
          \x20                        (run `agent-manager launch --help` for launch options)\n\
@@ -315,6 +334,55 @@ pub fn help_text() -> String {
         max = MAX_FRAME_RATE,
         default = DEFAULT_FRAME_RATE,
         launch_log_lines = DEFAULT_LAUNCH_LOG_LINES,
+    )
+}
+
+pub fn install_help_text() -> String {
+    format!(
+        "agent-manager install memory: register the local stdio `agent-memory` MCP server\n\
+         and managed routing instructions in user-level agent configuration files.\n\
+         \n\
+         {INSTALL_USAGE}\n\
+         \n\
+         Target files (merged safely without overwriting unrelated settings):\n\
+         \x20 claude    ~/.claude.json (mcpServers.agent-memory) + ~/.claude/CLAUDE.md\n\
+         \x20 agy       ~/.gemini/config/mcp_config.json (mcpServers.agent-memory)\n\
+         \x20           + ~/.gemini/config/plugins/agent-memory/{{plugin.json,rules/AGENTS.md}}\n\
+         \x20 opencode  $XDG_CONFIG_HOME/opencode/opencode.json (mcp.agent-memory) + AGENTS.md\n\
+         \n\
+         Options:\n\
+         \x20 --agent LIST   target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20                (repeatable or comma-separated)\n\
+         \x20 --vault DIR    bake an explicit `--vault DIR` into the MCP command arguments\n\
+         \x20 --bin PATH     explicit path to the `agent-manager` binary (default: current exe)\n\
+         \x20 --no-rules     install only the MCP JSON entries; do not write routing rules\n\
+         \x20 --dry-run      preview planned file changes without modifying any files\n\
+         \x20 -h, --help     show this help\n\
+         \n\
+         Examples:\n\
+         \x20 agent-manager install memory\n\
+         \x20 agent-manager install memory --agent agy\n\
+         \x20 agent-manager install memory --agent claude,opencode --dry-run\n"
+    )
+}
+
+pub fn uninstall_help_text() -> String {
+    format!(
+        "agent-manager uninstall memory: remove the `agent-memory` stdio MCP entry and\n\
+         managed routing rules from user-level agent configuration files.\n\
+         \n\
+         {UNINSTALL_USAGE}\n\
+         \n\
+         Options:\n\
+         \x20 --agent LIST   target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20                (repeatable or comma-separated)\n\
+         \x20 --no-rules     remove only the MCP JSON entries; leave routing rules untouched\n\
+         \x20 --dry-run      preview planned file changes without modifying any files\n\
+         \x20 -h, --help     show this help\n\
+         \n\
+         Examples:\n\
+         \x20 agent-manager uninstall memory\n\
+         \x20 agent-manager uninstall memory --agent agy --dry-run\n"
     )
 }
 
@@ -493,6 +561,14 @@ pub fn parse(
     current_dir: PathBuf,
 ) -> Result<Command, String> {
     let mut args = args.into_iter().peekable();
+    if args.peek().map(String::as_str) == Some("install") {
+        let _ = args.next();
+        return parse_install(args);
+    }
+    if args.peek().map(String::as_str) == Some("uninstall") {
+        let _ = args.next();
+        return parse_uninstall(args);
+    }
     if args.peek().map(String::as_str) == Some("launch") {
         let _ = args.next();
         return parse_launch(args, current_dir);
@@ -1084,11 +1160,174 @@ fn parse_mcp(args: impl Iterator<Item = String>, current_dir: PathBuf) -> Result
     }
 }
 
+fn parse_install_agents(raw: &str, usage: &str) -> Result<Vec<InstallAgent>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("all") {
+            for agent in InstallAgent::ALL {
+                if !out.contains(&agent) {
+                    out.push(agent);
+                }
+            }
+            continue;
+        }
+        let Some(agent) = InstallAgent::parse(trimmed) else {
+            return Err(format!(
+                "invalid --agent '{trimmed}': expected all, claude, agy, antigravity, or opencode\n{usage}"
+            ));
+        };
+        if !out.contains(&agent) {
+            out.push(agent);
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("--agent cannot be empty\n{usage}"));
+    }
+    Ok(out)
+}
+
+fn parse_install(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let Some(target) = args.next() else {
+        return Err(format!(
+            "missing install target (expected 'memory')\n{INSTALL_USAGE}"
+        ));
+    };
+    match target.as_str() {
+        "-h" | "--help" | "help" => return Ok(Command::InstallHelp),
+        "memory" => {}
+        other => {
+            return Err(format!(
+                "unknown install target '{other}' (expected 'memory')\n{INSTALL_USAGE}"
+            ));
+        }
+    }
+
+    let mut agents: Vec<InstallAgent> = Vec::new();
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut bin_path: Option<PathBuf> = None;
+    let mut include_rules = true;
+    let mut dry_run = false;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{INSTALL_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::InstallHelp),
+            "--agent" => {
+                for agent in parse_install_agents(&value()?, INSTALL_USAGE)? {
+                    if !agents.contains(&agent) {
+                        agents.push(agent);
+                    }
+                }
+            }
+            "--vault" => {
+                let dir = value()?;
+                if dir.trim().is_empty() {
+                    return Err(format!("--vault cannot be empty\n{INSTALL_USAGE}"));
+                }
+                vault_dir = Some(PathBuf::from(dir));
+            }
+            "--bin" => {
+                let path = value()?;
+                if path.trim().is_empty() {
+                    return Err(format!("--bin cannot be empty\n{INSTALL_USAGE}"));
+                }
+                bin_path = Some(PathBuf::from(path));
+            }
+            "--no-rules" => include_rules = false,
+            "--dry-run" => dry_run = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown install option: {other}\n{INSTALL_USAGE}"));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{INSTALL_USAGE}"));
+            }
+        }
+    }
+
+    if agents.is_empty() {
+        agents = InstallAgent::ALL.to_vec();
+    }
+
+    Ok(Command::InstallMemory(InstallMemoryCliOptions {
+        agents,
+        vault_dir,
+        bin_path,
+        include_rules,
+        dry_run,
+    }))
+}
+
+fn parse_uninstall(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let Some(target) = args.next() else {
+        return Err(format!(
+            "missing uninstall target (expected 'memory')\n{UNINSTALL_USAGE}"
+        ));
+    };
+    match target.as_str() {
+        "-h" | "--help" | "help" => return Ok(Command::UninstallHelp),
+        "memory" => {}
+        other => {
+            return Err(format!(
+                "unknown uninstall target '{other}' (expected 'memory')\n{UNINSTALL_USAGE}"
+            ));
+        }
+    }
+
+    let mut agents: Vec<InstallAgent> = Vec::new();
+    let mut include_rules = true;
+    let mut dry_run = false;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{UNINSTALL_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::UninstallHelp),
+            "--agent" => {
+                for agent in parse_install_agents(&value()?, UNINSTALL_USAGE)? {
+                    if !agents.contains(&agent) {
+                        agents.push(agent);
+                    }
+                }
+            }
+            "--no-rules" => include_rules = false,
+            "--dry-run" => dry_run = true,
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown uninstall option: {other}\n{UNINSTALL_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{UNINSTALL_USAGE}"));
+            }
+        }
+    }
+
+    if agents.is_empty() {
+        agents = InstallAgent::ALL.to_vec();
+    }
+
+    Ok(Command::UninstallMemory(UninstallMemoryCliOptions {
+        agents,
+        include_rules,
+        dry_run,
+    }))
+}
+
 fn parse_mcp_options(
     mut args: impl Iterator<Item = String>,
     current_dir: PathBuf,
 ) -> Result<Option<McpOptions>, String> {
     let mut project_dir = current_dir;
+    let mut project_explicit = false;
     let mut vault_dir: Option<PathBuf> = None;
     let mut require_env: Option<String> = None;
     let mut agent: Option<String> = None;
@@ -1106,6 +1345,7 @@ fn parse_mcp_options(
                     return Err(format!("--project cannot be empty\n{MCP_USAGE}"));
                 }
                 project_dir = PathBuf::from(dir);
+                project_explicit = true;
             }
             "--vault" => {
                 let dir = value()?;
@@ -1139,6 +1379,7 @@ fn parse_mcp_options(
 
     Ok(Some(McpOptions {
         project_dir,
+        project_explicit,
         vault_dir,
         require_env,
         agent,
@@ -2902,12 +3143,87 @@ mod tests {
         let err = parse_args(&["memory", "delete"]).unwrap_err();
         assert!(err.contains("missing page reference"), "{err}");
 
+        assert!(help_text().contains("install memory"));
+        assert!(help_text().contains("uninstall memory"));
         assert!(help_text().contains("mcp [OPTIONS]"));
         assert!(help_text().contains("memory <subcommand>"));
+        assert!(install_help_text().contains("--agent"));
+        assert!(uninstall_help_text().contains("--dry-run"));
         assert!(launch_help_text().contains("--memory"));
         assert!(launch_help_text().contains("--no-memory"));
         assert!(launch_help_text().contains("--vault"));
         assert!(mcp_help_text().contains("memory_brief"));
         assert!(memory_help_text().contains("handoff create"));
+    }
+
+    #[test]
+    fn install_and_uninstall_memory_cli_parsing() {
+        let Ok(Command::InstallMemory(opts)) = parse_args(&["install", "memory"]) else {
+            panic!("expected InstallMemory");
+        };
+        assert_eq!(opts.agents, InstallAgent::ALL.to_vec());
+        assert_eq!(opts.vault_dir, None);
+        assert_eq!(opts.bin_path, None);
+        assert!(opts.include_rules);
+        assert!(!opts.dry_run);
+
+        let Ok(Command::InstallMemory(opts)) = parse_args(&[
+            "install",
+            "memory",
+            "--agent",
+            "agy,claude",
+            "--agent",
+            "claude",
+            "--vault",
+            "/tmp/v",
+            "--bin",
+            "/usr/local/bin/agent-manager",
+            "--no-rules",
+            "--dry-run",
+        ]) else {
+            panic!("expected InstallMemory with options");
+        };
+        assert_eq!(
+            opts.agents,
+            vec![InstallAgent::Antigravity, InstallAgent::Claude]
+        );
+        assert_eq!(opts.vault_dir, Some(PathBuf::from("/tmp/v")));
+        assert_eq!(
+            opts.bin_path,
+            Some(PathBuf::from("/usr/local/bin/agent-manager"))
+        );
+        assert!(!opts.include_rules);
+        assert!(opts.dry_run);
+
+        assert!(matches!(
+            parse_args(&["install", "--help"]),
+            Ok(Command::InstallHelp)
+        ));
+        assert!(matches!(
+            parse_args(&["install", "memory", "-h"]),
+            Ok(Command::InstallHelp)
+        ));
+        assert!(matches!(
+            parse_args(&["uninstall", "--help"]),
+            Ok(Command::UninstallHelp)
+        ));
+
+        let Ok(Command::UninstallMemory(opts)) =
+            parse_args(&["uninstall", "memory", "--agent", "opencode", "--dry-run"])
+        else {
+            panic!("expected UninstallMemory");
+        };
+        assert_eq!(opts.agents, vec![InstallAgent::OpenCode]);
+        assert!(opts.include_rules);
+        assert!(opts.dry_run);
+
+        let err = parse_args(&["install"]).unwrap_err();
+        assert!(err.contains("missing install target"), "{err}");
+        let err = parse_args(&["install", "unknown"]).unwrap_err();
+        assert!(err.contains("unknown install target"), "{err}");
+        let err = parse_args(&["install", "memory", "--agent", "bogus"]).unwrap_err();
+        assert!(err.contains("invalid --agent"), "{err}");
+        let err = parse_args(&["uninstall", "unknown"]).unwrap_err();
+        assert!(err.contains("unknown uninstall target"), "{err}");
     }
 }

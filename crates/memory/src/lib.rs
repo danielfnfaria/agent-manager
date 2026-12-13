@@ -2,13 +2,14 @@
 //! deterministic session briefing compiler, agent bundle generators, and
 //! stdio MCP server for AI coding agents.
 //!
-//! Zero network dependencies; all writes stay strictly within the configured
-//! vault directory and isolated Antigravity bundle directory.
+//! Zero network dependencies; writes stay strictly within the configured
+//! vault directory except when the user explicitly runs `install`/`uninstall`.
 
 pub mod analytics;
 pub mod brief;
 pub mod bundle;
 pub mod db;
+pub mod install;
 pub mod mcp;
 pub mod model;
 pub mod project;
@@ -26,11 +27,14 @@ pub use brief::{
     BriefStats, Briefing, DEFAULT_BRIEF_MAX_CHARS, MAX_BRIEF_MAX_CHARS, MIN_BRIEF_MAX_CHARS,
     build_brief,
 };
-pub use bundle::{
-    MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_opencode_config_json,
-    materialize_agy_bundle,
-};
+pub use bundle::{MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_opencode_config_json};
 pub use db::{IndexDb, SearchHit, SyncStats};
+pub use install::{
+    FileChange, FileChangeKind, InstallAgent, InstallMemoryOptions, MANAGED_RULES_END,
+    MANAGED_RULES_START, MCP_SERVER_KEY, UninstallMemoryOptions, agent_mcp_config_path,
+    agent_rules_path, install_memory, is_agent_memory_installed, remove_managed_markdown_block,
+    uninstall_memory, upsert_managed_markdown_block,
+};
 pub use mcp::{McpServerConfig, run_stdio};
 pub use model::{
     CreateHandoffInput, EXCERPT_L0_MAX_CHARS, EXCERPT_L1_MAX_CHARS, Handoff, HandoffStatus, Kind,
@@ -40,8 +44,7 @@ pub use model::{
     render_markdown, rrf_fuse, sqlite_page_key,
 };
 pub use project::{
-    agy_bundle_dir_from_env, default_agy_bundle_dir, default_vault_dir, normalize_git_remote_url,
-    resolve_project_id, vault_dir_from_env,
+    default_vault_dir, normalize_git_remote_url, resolve_project_id, vault_dir_from_env,
 };
 pub use telemetry::{UsageDb, UsageEvent, UsageEventInput, UsageSource, normalize_agent_label};
 pub use vault::{DiskFile, ProjectVaultSummary, Vault};

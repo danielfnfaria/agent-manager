@@ -736,7 +736,7 @@ fn launch_dry_run_memory_injection_for_all_agents_and_config_defaults() {
         "footer must not receive agent env: {footer_line}"
     );
 
-    // --- Antigravity: --add-dir only with --memory, and --dry-run writes ZERO files ---
+    // --- Antigravity: without global install, `--memory` warns cleanly and never writes agy-bundle ---
     let agy_plain = binary()
         .args(["launch", "--dry-run", "agy"])
         .current_dir(&proj_dir)
@@ -770,11 +770,14 @@ fn launch_dry_run_memory_injection_for_all_agents_and_config_defaults() {
         .unwrap();
     assert_eq!(agy_mem.status.code(), Some(0));
     let agy_mem_out = String::from_utf8_lossy(&agy_mem.stdout);
-    assert!(agy_mem_out.contains("memory: enabled"), "{agy_mem_out}");
-    assert!(agy_mem_out.contains("--add-dir"), "{agy_mem_out}");
+    assert!(
+        agy_mem_out.contains("agent-manager install memory --agent agy"),
+        "{agy_mem_out}"
+    );
+    assert!(!agy_mem_out.contains("--add-dir"), "{agy_mem_out}");
     assert!(
         !agy_bundle_base.exists(),
-        "launch --dry-run --memory agy must NOT write any files to disk"
+        "launch --dry-run --memory agy must NOT materialize agy-bundle on disk"
     );
 
     // --- config.toml `[memory] enabled_by_default = true` enables memory by default; `--no-memory` overrides ---
@@ -955,5 +958,111 @@ fn memory_cli_and_mcp_record_usage_telemetry() {
             .by_agent
             .iter()
             .any(|a| a.agent == "cli" && a.writes == 1 && a.searches == 1)
+    );
+}
+
+#[test]
+fn install_and_uninstall_memory_binary_end_to_end_and_launch_dedup() {
+    let tmp = TempDir::new();
+    let home = tmp.path().join("home");
+    let xdg_cfg = tmp.path().join("xdg-config");
+    let proj_dir = tmp.path().join("proj");
+    let bin_dir = setup_fake_bins(tmp.path());
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&xdg_cfg).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // 1. Dry-run writes nothing.
+    let dry = binary()
+        .args(["install", "memory", "--dry-run"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0));
+    let dry_out = String::from_utf8_lossy(&dry.stdout);
+    assert!(dry_out.contains("dry-run"), "{dry_out}");
+    assert!(!home.join(".claude.json").exists());
+    assert!(!home.join(".gemini/config/mcp_config.json").exists());
+    assert!(!xdg_cfg.join("opencode/opencode.json").exists());
+
+    // 2. Real install registers all 3 agents cleanly.
+    let install = binary()
+        .args([
+            "install",
+            "memory",
+            "--bin",
+            "/Users/dev/.cargo/bin/agent-manager",
+        ])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .output()
+        .unwrap();
+    assert_eq!(
+        install.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert!(home.join(".claude.json").is_file());
+    assert!(home.join(".claude/CLAUDE.md").is_file());
+    assert!(home.join(".gemini/config/mcp_config.json").is_file());
+    assert!(
+        home.join(".gemini/config/plugins/agent-memory/rules/AGENTS.md")
+            .is_file()
+    );
+    assert!(xdg_cfg.join("opencode/opencode.json").is_file());
+    assert!(xdg_cfg.join("opencode/AGENTS.md").is_file());
+
+    // 3. After install, `launch --dry-run` detects global install and skips duplicate MCP injection.
+    for agent in ["claude", "agy", "opencode"] {
+        let out = binary()
+            .args(["launch", "--dry-run", "--memory", agent])
+            .current_dir(&proj_dir)
+            .env("PATH", &bin_dir)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg_cfg)
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("memory: enabled (installed globally"),
+            "agent={agent}\n{text}"
+        );
+        assert!(!text.contains("--mcp-config"), "agent={agent}\n{text}");
+        assert!(
+            !text.contains("OPENCODE_CONFIG_CONTENT"),
+            "agent={agent}\n{text}"
+        );
+        assert!(!text.contains("--add-dir"), "agent={agent}\n{text}");
+    }
+
+    // 4. Uninstall cleanly removes the entries and managed files.
+    let uninstall = binary()
+        .args(["uninstall", "memory"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .output()
+        .unwrap();
+    assert_eq!(
+        uninstall.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&uninstall.stderr)
+    );
+    let claude_json: Value =
+        serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+    assert!(claude_json["mcpServers"].get("agent-memory").is_none());
+    let agy_json: Value = serde_json::from_str(
+        &fs::read_to_string(home.join(".gemini/config/mcp_config.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(agy_json["mcpServers"].get("agent-memory").is_none());
+    assert!(
+        !home
+            .join(".gemini/config/plugins/agent-memory/rules/AGENTS.md")
+            .exists()
     );
 }
