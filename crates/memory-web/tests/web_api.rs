@@ -173,13 +173,22 @@ fn loopback_web_server_serves_dashboard_and_read_only_apis() {
     .expect("start loopback server");
     let port = handle.port();
 
-    // 1. Root SPA HTML + security headers.
+    // 1. Root SPA HTML + security headers + offline sidebar UI structure.
     let (status, head, body) = http_request(port, "GET", "/");
     assert_eq!(status, 200);
     assert!(head.contains("Content-Security-Policy:"));
     assert!(head.contains("Cache-Control: no-store"));
     assert!(body.contains("agent-manager"));
     assert!(body.contains("Daily Memory Activity"));
+    assert!(body.contains("data-tab=\"dashboard\""));
+    assert!(body.contains("data-tab=\"memories\""));
+    assert!(body.contains("data-tab=\"graph\""));
+    assert!(body.contains("data-tab=\"sessions\""));
+    assert!(body.contains("graphDrawer"));
+    assert!(
+        !body.contains("https://") && !body.contains("http://"),
+        "embedded SPA must remain 100% offline with zero external URLs"
+    );
 
     // 2. Write methods are rejected (read-only guarantee).
     let (status, _, _) = http_request(port, "POST", "/api/overview");
