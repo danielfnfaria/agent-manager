@@ -360,7 +360,6 @@ fn build_follow_tracker(
 ///
 /// Defers switching whenever `current_is_idle` is `false` so a sibling terminal
 /// starting a new session in the same directory never hijacks an actively working session.
-#[allow(dead_code)]
 fn make_follow_probe(
     tracker: Option<Rc<RefCell<FollowTracker>>>,
 ) -> impl FnMut(bool) -> io::Result<Option<(Poller, Observer)>> {
@@ -468,20 +467,26 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
         let cpu_start = process_cpu_time();
         let start = Instant::now();
         let loop_result = match attached.as_mut() {
-            Some((poller, observer)) => event_loop::run_with_options(
-                &mut terminal,
-                &mut environment,
-                poller,
-                observer,
-                &mut meter,
-                &parameters,
-                &runtime_options,
-                Some(&mut gfx),
-            ),
+            Some((poller, observer)) => {
+                let follow_probe = make_follow_probe(follow_tracker);
+                event_loop::run_with_options_and_follow(
+                    &mut terminal,
+                    &mut environment,
+                    poller,
+                    observer,
+                    &mut meter,
+                    &parameters,
+                    &runtime_options,
+                    Some(&mut gfx),
+                    opts.follow,
+                    follow_probe,
+                )
+            }
             None => {
                 let waiting = build_waiting_info(target, opts);
                 let filter = wait_filter.as_ref().expect("waiting_mode implies filter");
                 let wait_tracker = follow_tracker.clone();
+                let follow_probe = make_follow_probe(follow_tracker);
                 let probe = move || -> io::Result<Option<(Poller, Observer)>> {
                     let chosen = match try_choose_waiting(target, filter) {
                         Ok(Some(chosen)) => chosen,
@@ -508,7 +513,7 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
                         Err(e) => Err(io::Error::new(e.kind(), read_error(&chosen, &e))),
                     }
                 };
-                event_loop::run_waiting(
+                event_loop::run_waiting_with_follow(
                     &mut terminal,
                     &mut environment,
                     waiting,
@@ -517,6 +522,8 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
                     &parameters,
                     &runtime_options,
                     Some(&mut gfx),
+                    opts.follow,
+                    follow_probe,
                 )
             }
         };

@@ -420,3 +420,384 @@ fn follow_auto_source_pins_to_attached_platform_and_supports_record_attached_and
     assert_eq!(retried.session.as_str(), sess_b);
     assert_eq!(tracker.poll_next().unwrap(), None);
 }
+
+#[test]
+fn end_to_end_waiting_follow_hot_swap_and_console_toggle_preserves_view() {
+    use app::discovery::{Request, WaitFilter, try_resolve_waiting_with_root};
+    use app::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL};
+    use app::polling::POLL_INTERVAL;
+    use app::tui::cpu_meter::Meter;
+    use app::tui::event_loop::{
+        Environment, Parameters, RuntimeOptions, WaitingInfo, run_waiting_with_follow,
+    };
+    use app::tui::keys::{Input as KeyInput, Key};
+    use app::tui::layout::View;
+    use app::tui::theme::Theme;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::io;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    let tmp = TempDir::new();
+    let claude_root = tmp.path().join("claude");
+    let project = tmp.path().join("e2e-repo");
+    fs::create_dir_all(&project).unwrap();
+    let proj_dir = claude_root
+        .join("projects")
+        .join(project_dir_name(&project.to_string_lossy()));
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let base_utc = DateTime::<Utc>::from(SystemTime::now());
+    let ts = base_utc.to_rfc3339();
+    let write_idle_claude_session = |session_id: &str, title: &str, prompt: &str| {
+        let path = proj_dir.join(format!("{session_id}.jsonl"));
+        let content = format!(
+            concat!(
+                "{{\"type\":\"user\",\"sessionId\":\"{sid}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\",\"message\":{{\"role\":\"user\",\"content\":\"{prompt}\"}}}}\n",
+                "{{\"type\":\"custom-title\",\"sessionId\":\"{sid}\",\"customTitle\":\"{title}\"}}\n",
+                "{{\"type\":\"system\",\"subtype\":\"turn_duration\",\"sessionId\":\"{sid}\",\"timestamp\":\"{ts}\",\"durationMs\":42}}\n"
+            ),
+            sid = session_id,
+            cwd = project.to_string_lossy(),
+            ts = ts,
+            prompt = prompt,
+            title = title,
+        );
+        fs::write(&path, content).unwrap();
+        path
+    };
+
+    // Pre-existing sibling session must never be attached.
+    let sibling_id = "00000000-0000-4000-8000-000000000000";
+    write_idle_claude_session(sibling_id, "Sibling Old", "sibling prompt");
+
+    let sess_a = "aaaaaaaa-0000-4000-8000-000000000101";
+    let sess_b = "bbbbbbbb-0000-4000-8000-000000000102";
+    let sess_c = "cccccccc-0000-4000-8000-000000000103";
+
+    let tracker = Rc::new(RefCell::new(FollowTracker::new(
+        Some(claude_root.clone()),
+        None,
+        None,
+        SourceChoice::Auto,
+        project.clone(),
+        &[],
+        Some(sess_a),
+        now_ms(),
+    )));
+
+    type Hook = Box<dyn FnMut()>;
+    struct E2eEnv {
+        now: Duration,
+        base: DateTime<Utc>,
+        events: VecDeque<(Duration, KeyInput)>,
+        hooks: VecDeque<(Duration, Hook)>,
+    }
+
+    impl E2eEnv {
+        fn run_due_hooks(&mut self) {
+            while let Some((when, _)) = self.hooks.front() {
+                if *when <= self.now {
+                    let (_, mut hook) = self.hooks.pop_front().unwrap();
+                    hook();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    impl Environment for E2eEnv {
+        fn now(&self) -> Duration {
+            self.now
+        }
+
+        fn now_utc(&self) -> DateTime<Utc> {
+            self.base + self.now
+        }
+
+        fn wait(&mut self, limit: Duration) -> io::Result<Option<KeyInput>> {
+            assert!(
+                self.now < Duration::from_secs(60),
+                "e2e scripted loop did not terminate"
+            );
+            let mut deadline = self.now + limit;
+            if let Some((when, _)) = self.hooks.front() {
+                if *when < deadline {
+                    deadline = *when;
+                }
+            }
+            match self.events.front() {
+                Some((when, _)) if *when <= deadline => {
+                    let (when, input) = self.events.pop_front().unwrap();
+                    self.now = self.now.max(when);
+                    self.run_due_hooks();
+                    Ok(Some(input))
+                }
+                _ => {
+                    self.now = deadline;
+                    self.run_due_hooks();
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    fn push_console_cmd(events: &mut Vec<(Duration, KeyInput)>, start_ms: u64, cmd: &str) {
+        let mut t = start_ms;
+        events.push((Duration::from_millis(t), KeyInput::character('/')));
+        for ch in cmd.chars() {
+            t += 10;
+            events.push((Duration::from_millis(t), KeyInput::character(ch)));
+        }
+        t += 10;
+        events.push((
+            Duration::from_millis(t),
+            KeyInput::Key {
+                key: Key::Enter,
+                ctrl: false,
+            },
+        ));
+    }
+
+    let mut events: Vec<(Duration, KeyInput)> = Vec::new();
+    // Toggle boxes-only view after session A attaches, before session B appears.
+    events.push((Duration::from_millis(900), KeyInput::character('b')));
+    // Disable follow before session C appears.
+    push_console_cmd(&mut events, 2_800, "follow off");
+    // Re-enable follow after session C has been sitting on disk for >2 seconds.
+    push_console_cmd(&mut events, 5_500, "follow on");
+    // Quit after session C hot-swaps and renders.
+    events.push((Duration::from_millis(6_200), KeyInput::character('q')));
+
+    let proj_dir_a = proj_dir.clone();
+    let proj_a = project.clone();
+    let ts_a = ts.clone();
+    let proj_dir_b = proj_dir.clone();
+    let proj_b = project.clone();
+    let ts_b = ts.clone();
+    let proj_dir_c = proj_dir.clone();
+    let proj_c = project.clone();
+    let ts_c = ts.clone();
+
+    let transitions: Rc<RefCell<Vec<(&'static str, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let transitions_check = transitions.clone();
+
+    let hooks: VecDeque<(Duration, Hook)> = VecDeque::from([
+        (
+            Duration::from_millis(300),
+            Box::new(move || {
+                let path = proj_dir_a.join(format!("{sess_a}.jsonl"));
+                let content = format!(
+                    concat!(
+                        "{{\"type\":\"user\",\"sessionId\":\"{sid}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\",\"message\":{{\"role\":\"user\",\"content\":\"hello A\"}}}}\n",
+                        "{{\"type\":\"custom-title\",\"sessionId\":\"{sid}\",\"customTitle\":\"Session Alpha\"}}\n",
+                        "{{\"type\":\"system\",\"subtype\":\"turn_duration\",\"sessionId\":\"{sid}\",\"timestamp\":\"{ts}\",\"durationMs\":42}}\n"
+                    ),
+                    sid = sess_a,
+                    cwd = proj_a.to_string_lossy(),
+                    ts = ts_a,
+                );
+                fs::write(&path, content).unwrap();
+            }) as Hook,
+        ),
+        (
+            Duration::from_millis(1_200),
+            Box::new(move || {
+                let path = proj_dir_b.join(format!("{sess_b}.jsonl"));
+                let content = format!(
+                    concat!(
+                        "{{\"type\":\"user\",\"sessionId\":\"{sid}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\",\"message\":{{\"role\":\"user\",\"content\":\"after clear B\"}}}}\n",
+                        "{{\"type\":\"custom-title\",\"sessionId\":\"{sid}\",\"customTitle\":\"Session Beta\"}}\n",
+                        "{{\"type\":\"system\",\"subtype\":\"turn_duration\",\"sessionId\":\"{sid}\",\"timestamp\":\"{ts}\",\"durationMs\":42}}\n"
+                    ),
+                    sid = sess_b,
+                    cwd = proj_b.to_string_lossy(),
+                    ts = ts_b,
+                );
+                fs::write(&path, content).unwrap();
+            }) as Hook,
+        ),
+        (
+            Duration::from_millis(3_100),
+            Box::new(move || {
+                let path = proj_dir_c.join(format!("{sess_c}.jsonl"));
+                let content = format!(
+                    concat!(
+                        "{{\"type\":\"user\",\"sessionId\":\"{sid}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\",\"message\":{{\"role\":\"user\",\"content\":\"after clear C\"}}}}\n",
+                        "{{\"type\":\"custom-title\",\"sessionId\":\"{sid}\",\"customTitle\":\"Session Gamma\"}}\n",
+                        "{{\"type\":\"system\",\"subtype\":\"turn_duration\",\"sessionId\":\"{sid}\",\"timestamp\":\"{ts}\",\"durationMs\":42}}\n"
+                    ),
+                    sid = sess_c,
+                    cwd = proj_c.to_string_lossy(),
+                    ts = ts_c,
+                );
+                fs::write(&path, content).unwrap();
+            }) as Hook,
+        ),
+        (
+            Duration::from_millis(5_400),
+            Box::new(move || {
+                // Session C has existed since 3_100ms (>2x FOLLOW_POLL_INTERVAL),
+                // yet `/follow off` must have kept us on session B.
+                assert_eq!(
+                    transitions_check.borrow().len(),
+                    2,
+                    "session C must be ignored while `/follow off` is active: {:?}",
+                    transitions_check.borrow()
+                );
+            }) as Hook,
+        ),
+    ]);
+
+    let mut env = E2eEnv {
+        now: Duration::ZERO,
+        base: base_utc,
+        events: VecDeque::from(events),
+        hooks,
+    };
+
+    let wait_transitions = transitions.clone();
+    let follow_transitions = transitions.clone();
+    let wait_tracker = tracker.clone();
+    let follow_tracker = tracker.clone();
+    let wait_root = claude_root.clone();
+    let wait_req = Request {
+        session: Some(sess_a.to_owned()),
+        project: Some(project.clone()),
+        current_dir: project.clone(),
+        ..Request::default()
+    };
+    let wait_filter = WaitFilter::default();
+
+    let wait_probe = move || -> io::Result<Option<(app::polling::Poller, Observer)>> {
+        let Some(chosen) = try_resolve_waiting_with_root(
+            &wait_root,
+            SourceChoice::Claude,
+            &wait_req,
+            &wait_filter,
+        )
+        .map_err(|e| io::Error::other(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let pair = Observer::start_for_session(
+            &chosen,
+            POLL_INTERVAL,
+            STALENESS_INTERVAL,
+            DEFAULT_LOG_CAP,
+        )?;
+        {
+            let mut guard = wait_tracker.borrow_mut();
+            guard.pin_source_from_kind(chosen.source);
+            guard.record_attached(chosen.session.as_str(), now_ms());
+        }
+        wait_transitions
+            .borrow_mut()
+            .push(("wait", chosen.session.as_str().to_owned()));
+        Ok(Some(pair))
+    };
+
+    let follow_probe =
+        move |current_is_idle: bool| -> io::Result<Option<(app::polling::Poller, Observer)>> {
+            if !current_is_idle {
+                return Ok(None);
+            }
+            let chosen = {
+                let mut guard = follow_tracker.borrow_mut();
+                match guard.poll_next() {
+                    Ok(Some(chosen)) => chosen,
+                    Ok(None) => return Ok(None),
+                    Err(msg) => return Err(io::Error::other(msg)),
+                }
+            };
+            let pair = Observer::start_for_session(
+                &chosen,
+                POLL_INTERVAL,
+                STALENESS_INTERVAL,
+                DEFAULT_LOG_CAP,
+            )?;
+            follow_transitions
+                .borrow_mut()
+                .push(("follow", chosen.session.as_str().to_owned()));
+            Ok(Some(pair))
+        };
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 14)).expect("terminal");
+    let mut meter = Meter::new(|| None, Duration::from_secs(1));
+    let params = Parameters {
+        frame_rate: 4,
+        theme: Theme::default(),
+        config_warnings: Vec::new(),
+        initial_view: View {
+            boxes_only: false,
+            hide_bars: true,
+            border_info: true,
+            ..View::default()
+        },
+    };
+
+    let outcome = run_waiting_with_follow::<_, _, _, io::Sink, _, _>(
+        &mut terminal,
+        &mut env,
+        WaitingInfo::new(
+            "claude",
+            Some(SessionPlatform::ClaudeCode),
+            "waiting for claude session...",
+        ),
+        wait_probe,
+        &mut meter,
+        &params,
+        &RuntimeOptions::default(),
+        None,
+        true,
+        follow_probe,
+    )
+    .expect("run_waiting_with_follow");
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(
+        tracker.borrow().source(),
+        SourceChoice::Claude,
+        "Auto tracker should pin to Claude upon wait attach"
+    );
+    assert_eq!(
+        *transitions.borrow(),
+        vec![
+            ("wait", sess_a.to_owned()),
+            ("follow", sess_b.to_owned()),
+            ("follow", sess_c.to_owned()),
+        ],
+        "expected waiting -> A -> B (/clear) -> C (after /follow on) without sibling"
+    );
+
+    let buf = terminal.backend().buffer();
+    let w = buf.area.width as usize;
+    let screen = buf
+        .content()
+        .chunks(w.max(1))
+        .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        screen.contains("Session Gamma"),
+        "top border should display session C title:\n{screen}"
+    );
+    assert!(
+        !screen.contains("waiting for claude session...")
+            && !screen.contains("Session Alpha")
+            && !screen.contains("Session Beta"),
+        "older session titles and waiting text should be gone:\n{screen}"
+    );
+    assert!(
+        !screen.contains('┈'),
+        "boxes_only view toggled via `b` must be preserved across hot-swaps:\n{screen}"
+    );
+    assert!(
+        screen.contains('╭') && screen.contains('╯'),
+        "border frame must stay intact across hot-swaps:\n{screen}"
+    );
+}
