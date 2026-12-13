@@ -23,6 +23,6 @@ and follow the project workflow skill:
    - `cargo build --release --locked`
    - `cargo install --path crates/cli --locked --force`
    - Verify `~/.cargo/bin/agent-manager` was updated.
-5. **Commit cleanly at the end**: short lowercase English commit message,
-   staging only task-related files, no AI attribution trailers, and no `git push`
-   unless requested.
+5. **Commit and push cleanly at the end**: short lowercase English commit
+   message, staging only task-related files, no AI attribution trailers, and run
+   `git push` after committing.

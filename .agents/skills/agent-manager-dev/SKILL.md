@@ -5,7 +5,8 @@ description: >-
   agent-manager Rust repository. Use this skill whenever implementing features,
   fixing bugs, refactoring, or changing code in this workspace so every change
   respects crate invariants, passes fmt/clippy/tests, updates README.md when
-  needed, installs the updated binary via cargo, and ends with a clean commit.
+  needed, installs the updated binary via cargo, and ends with a clean commit
+  and push.
 ---
 
 # agent-manager Development Workflow
@@ -96,9 +97,9 @@ agent-manager --help
 If you added or modified a CLI flag or subcommand, smoke-test that specific
 flag/subcommand against the installed binary (not just `target/debug/`).
 
-## 5. Git Commit
+## 5. Git Commit and Push
 
-Once validation and installation succeed, commit the changes cleanly:
+Once validation and installation succeed, commit and push the changes cleanly:
 
 1. Inspect `git status` and `git diff` to ensure only files belonging to the
    current task are staged (never sweep unrelated working-tree changes into the
@@ -107,7 +108,7 @@ Once validation and installation succeed, commit the changes cleanly:
    message matching the repository history (e.g., `add tmux-status subcommand`,
    `fix popup border sizing`, `wire follow option into launch`).
 3. Never add AI co-author trailers or attribution lines to commit messages.
-4. Do **not** run `git push` unless the user explicitly asks to push.
+4. Push the committed changes to the remote with `git push`.
 
 ## Done Checklist
 
@@ -116,4 +117,4 @@ Once validation and installation succeed, commit the changes cleanly:
 - [ ] `cargo fmt --all --check` and `./scripts/lint.sh` pass with zero warnings
 - [ ] `README.md` updated if CLI, keybindings, or visible behavior changed
 - [ ] `cargo install --path crates/cli --locked --force` succeeded and `~/.cargo/bin/agent-manager` verified
-- [ ] Changes committed with a short lowercase English message
+- [ ] Changes committed with a short lowercase English message and pushed with `git push`
