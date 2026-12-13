@@ -6,69 +6,69 @@
 <title>agent-manager · Memory</title>
 <style>
 :root {
-  --bg: #0b0d11;
-  --sidebar-bg: #0f1218;
-  --surface: #131720;
-  --surface-2: #191f2b;
-  --surface-hover: #1f2636;
-  --border: #232a38;
-  --border-strong: #313b4f;
-  --text: #e6ebf4;
-  --text-muted: #8b97ab;
-  --text-dim: #5e6a7e;
-  --accent: #63a4ff;
-  --accent-soft: rgba(99, 164, 255, 0.12);
-  --green: #38c172;
-  --green-soft: rgba(56, 193, 114, 0.12);
-  --amber: #e0a82e;
-  --amber-soft: rgba(224, 168, 46, 0.13);
-  --red: #f16262;
-  --red-soft: rgba(241, 98, 98, 0.13);
-  --purple: #b58cff;
-  --purple-soft: rgba(181, 140, 255, 0.13);
-  --cyan: #3ac6d0;
-  --cyan-soft: rgba(58, 198, 208, 0.13);
-  --radius: 10px;
-  --radius-sm: 7px;
-  --sidebar-w: 244px;
+  --bg: #141414;
+  --sidebar-bg: #181818;
+  --surface: #1d1d1d;
+  --surface-2: #242424;
+  --surface-hover: #2c2c2c;
+  --border: #2b2b2b;
+  --border-strong: #3d3d3d;
+  --text: #eaeaea;
+  --text-muted: #9a9a9a;
+  --text-dim: #666666;
+  --accent: #f0f0f0;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --accent-border: rgba(255, 255, 255, 0.16);
+  --green: #6bc48c;
+  --green-soft: rgba(107, 196, 140, 0.12);
+  --amber: #d4a64a;
+  --amber-soft: rgba(212, 166, 74, 0.13);
+  --red: #d96b6b;
+  --red-soft: rgba(217, 107, 107, 0.13);
+  --bar-1: #d4d4d4;
+  --bar-2: #a0a0a0;
+  --bar-3: #707070;
+  --radius: 8px;
+  --radius-sm: 6px;
+  --sidebar-w: 216px;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
 }
 
 html[data-theme="light"] {
-  --bg: #f6f7f9;
-  --sidebar-bg: #ffffff;
+  --bg: #f4f4f4;
+  --sidebar-bg: #ececec;
   --surface: #ffffff;
-  --surface-2: #f4f6f9;
-  --surface-hover: #eaeef4;
-  --border: #e1e6ee;
-  --border-strong: #c8d1de;
-  --text: #151b26;
-  --text-muted: #526075;
-  --text-dim: #7b889c;
-  --accent: #1d6fe2;
-  --accent-soft: rgba(29, 111, 226, 0.09);
-  --green: #1b8a4b;
-  --green-soft: rgba(27, 138, 75, 0.1);
-  --amber: #a86c00;
-  --amber-soft: rgba(168, 108, 0, 0.11);
-  --red: #d0343a;
-  --red-soft: rgba(208, 52, 58, 0.1);
-  --purple: #7a4ce0;
-  --purple-soft: rgba(122, 76, 224, 0.1);
-  --cyan: #0d828d;
-  --cyan-soft: rgba(13, 130, 141, 0.1);
+  --surface-2: #f1f1f1;
+  --surface-hover: #e6e6e6;
+  --border: #e0e0e0;
+  --border-strong: #c6c6c6;
+  --text: #181818;
+  --text-muted: #616161;
+  --text-dim: #8c8c8c;
+  --accent: #181818;
+  --accent-soft: rgba(0, 0, 0, 0.06);
+  --accent-border: rgba(0, 0, 0, 0.16);
+  --green: #267a48;
+  --green-soft: rgba(38, 122, 72, 0.1);
+  --amber: #9b6b08;
+  --amber-soft: rgba(155, 107, 8, 0.11);
+  --red: #b8383b;
+  --red-soft: rgba(184, 56, 59, 0.1);
+  --bar-1: #262626;
+  --bar-2: #5c5c5c;
+  --bar-3: #8c8c8c;
 }
 
 * { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; height: 100%;
   background: var(--bg); color: var(--text);
-  font-family: var(--sans); font-size: 14px; line-height: 1.5;
+  font-family: var(--sans); font-size: 13.5px; line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
+a { color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
+a:hover { text-decoration-color: var(--text); }
 button, select, input { font-family: inherit; font-size: 13px; color: var(--text); }
 code, pre, .mono { font-family: var(--mono); }
 
@@ -85,52 +85,39 @@ code, pre, .mono { font-family: var(--mono); }
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
   display: flex; flex-direction: column;
-  padding: 16px 12px; gap: 16px;
+  padding: 14px 10px; gap: 14px;
   overflow-y: auto;
 }
 .brand {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 9px;
   padding: 4px 6px;
 }
 .brand-mark {
-  width: 28px; height: 28px; border-radius: 8px;
+  width: 24px; height: 24px; border-radius: 6px;
   display: grid; place-items: center; flex-shrink: 0;
-  background: var(--accent-soft); border: 1px solid var(--accent);
-  color: var(--accent); font-family: var(--mono); font-weight: 700; font-size: 13px;
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  color: var(--text); font-family: var(--mono); font-weight: 700; font-size: 11px;
 }
-.brand-name { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; line-height: 1.2; }
-.brand-sub {
-  font-size: 11px; color: var(--text-dim);
-  display: flex; align-items: center; gap: 5px; margin-top: 1px;
-}
+.brand-name { font-weight: 600; font-size: 13.5px; letter-spacing: -0.01em; }
 .status-dot {
-  width: 6px; height: 6px; border-radius: 50%; background: var(--green); display: inline-block;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--green); margin-left: auto; flex-shrink: 0;
 }
 
 .scope-box {
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 0 4px;
-}
-.scope-label {
-  font-size: 11px; font-weight: 600; text-transform: uppercase;
-  letter-spacing: 0.05em; color: var(--text-dim); padding-left: 2px;
+  display: flex; flex-direction: column; gap: 6px; padding: 0 2px;
 }
 .select {
-  width: 100%; background: var(--surface-2); color: var(--text);
+  width: 100%; background: var(--surface); color: var(--text);
   border: 1px solid var(--border); border-radius: var(--radius-sm);
-  padding: 6px 8px; font-size: 12px; outline: none; cursor: pointer;
+  padding: 5px 8px; font-size: 12px; outline: none; cursor: pointer;
 }
-.select:focus { border-color: var(--accent); }
+.select:focus { border-color: var(--border-strong); }
 
 .nav-group { display: flex; flex-direction: column; gap: 2px; }
-.nav-group-label {
-  font-size: 11px; font-weight: 600; text-transform: uppercase;
-  letter-spacing: 0.06em; color: var(--text-dim);
-  padding: 6px 10px 4px;
-}
 .nav-item {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 10px; border-radius: var(--radius-sm);
+  padding: 7px 9px; border-radius: var(--radius-sm);
   border: 1px solid transparent; background: transparent;
   color: var(--text-muted); font-weight: 500; font-size: 13px;
   cursor: pointer; text-align: left; transition: background 0.12s, color 0.12s;
@@ -138,341 +125,301 @@ code, pre, .mono { font-family: var(--mono); }
 .nav-item:hover { background: var(--surface-2); color: var(--text); }
 .nav-item.active {
   background: var(--accent-soft); color: var(--accent);
-  border-color: rgba(99, 164, 255, 0.25); font-weight: 600;
+  border-color: var(--accent-border); font-weight: 600;
 }
-.nav-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.nav-icon { width: 15px; height: 15px; flex-shrink: 0; opacity: 0.85; }
+.nav-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.nav-icon { width: 14px; height: 14px; flex-shrink: 0; opacity: 0.78; }
 .nav-count {
   font-size: 11px; font-family: var(--mono);
   padding: 1px 6px; border-radius: 999px;
   background: var(--surface-2); color: var(--text-muted);
 }
-.nav-item.active .nav-count { background: rgba(99, 164, 255, 0.2); color: var(--accent); }
+.nav-count.alert { background: var(--amber-soft); color: var(--amber); }
 
 .sidebar-footer {
-  margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
+  margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border);
   display: flex; flex-direction: column; gap: 8px;
 }
 .vault-chip {
-  font-family: var(--mono); font-size: 11px; color: var(--text-dim);
+  font-family: var(--mono); font-size: 10.5px; color: var(--text-dim);
   padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .footer-actions { display: flex; gap: 6px; }
-.footer-actions .btn { flex: 1; justify-content: center; padding: 5px 6px; font-size: 12px; }
+.footer-actions .btn { flex: 1; justify-content: center; padding: 5px 6px; font-size: 11.5px; }
 
-/* ---- Workspace Main ---- */
-.workspace {
-  display: flex; flex-direction: column; min-width: 0;
-}
+/* ---- Workspace ---- */
+.workspace { display: flex; flex-direction: column; min-width: 0; }
 .page-header {
   position: sticky; top: 0; z-index: 20;
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  padding: 14px 28px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 24px;
+  background: var(--bg); border-bottom: 1px solid var(--border);
 }
-.page-title-wrap { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.page-title { font-size: 17px; font-weight: 700; margin: 0; letter-spacing: -0.015em; }
-.page-sub { font-size: 12px; color: var(--text-muted); }
-.header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.page-title { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+.header-right { display: flex; align-items: center; gap: 8px; }
+.muted-meta { font-size: 11.5px; color: var(--text-dim); }
 
 .content {
-  width: 100%; max-width: 1360px; margin: 0 auto;
-  padding: 24px 28px 40px;
+  width: 100%; max-width: 1280px; margin: 0 auto;
+  padding: 20px 24px 36px;
 }
 .view { display: none; }
 .view.active { display: block; }
 
-/* ---- Controls & Buttons ---- */
+/* ---- Controls ---- */
 .btn {
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: 6px 11px;
-  cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-  font-weight: 500; font-size: 12.5px; color: var(--text);
-  transition: background 0.12s, border-color 0.12s;
+  border-radius: var(--radius-sm); padding: 5px 10px;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  font-weight: 500; font-size: 12px; color: var(--text-muted);
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
-.btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
-.btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.btn-sm { padding: 4px 9px; font-size: 12px; }
-.btn-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
-.btn-ghost:hover { background: var(--surface-2); color: var(--text); border-color: transparent; }
+.btn:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text); }
+.btn.active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
 
 .input {
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: 8px 12px; outline: none;
+  border-radius: var(--radius-sm); padding: 7px 10px; outline: none;
   font-size: 13px; color: var(--text); width: 100%;
   transition: border-color 0.12s;
 }
-.input:focus { border-color: var(--accent); }
+.input:focus { border-color: var(--border-strong); }
 .input::placeholder { color: var(--text-dim); }
 
-/* ---- Filter Chips ---- */
-.chip-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.chip {
-  border: 1px solid var(--border); background: transparent; color: var(--text-muted);
-  border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 500;
-  cursor: pointer; transition: all 0.12s;
+.segmented {
+  display: inline-flex; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 2px; gap: 2px;
 }
-.chip:hover { border-color: var(--border-strong); color: var(--text); }
-.chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.seg-btn {
+  border: none; background: transparent; color: var(--text-muted);
+  padding: 5px 11px; border-radius: 4px; font-size: 12px; font-weight: 500;
+  cursor: pointer; transition: background 0.12s, color 0.12s;
+}
+.seg-btn:hover { color: var(--text); }
+.seg-btn.active { background: var(--surface-hover); color: var(--text); font-weight: 600; }
 
 /* ---- Cards & Grids ---- */
 .stats-grid {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px; margin-bottom: 20px;
+  gap: 12px; margin-bottom: 16px;
 }
 .stat-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 16px 18px; text-align: left; cursor: pointer; width: 100%;
-  display: flex; flex-direction: column; gap: 6px;
-  transition: border-color 0.14s, transform 0.14s;
+  padding: 14px 16px; text-align: left; cursor: pointer; width: 100%;
+  display: flex; flex-direction: column; gap: 4px;
+  transition: border-color 0.12s;
 }
-.stat-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
-.stat-label { font-size: 12px; font-weight: 500; color: var(--text-muted); }
-.stat-val { font-size: 26px; font-weight: 700; font-family: var(--mono); letter-spacing: -0.025em; line-height: 1.1; }
-.stat-meta { font-size: 12px; color: var(--text-dim); }
+.stat-card:hover { border-color: var(--border-strong); }
+.stat-label { font-size: 11.5px; font-weight: 500; color: var(--text-muted); }
+.stat-val { font-size: 24px; font-weight: 600; font-family: var(--mono); letter-spacing: -0.025em; line-height: 1.15; }
+.stat-meta { font-size: 11.5px; color: var(--text-dim); }
 
-.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 .card {
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 18px; margin-bottom: 16px; min-width: 0;
+  border-radius: var(--radius); padding: 16px; margin-bottom: 14px; min-width: 0;
 }
 .grid-2 .card { margin-bottom: 0; }
 .card-head {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; margin-bottom: 14px; flex-wrap: wrap;
+  gap: 10px; margin-bottom: 12px; flex-wrap: wrap;
 }
-.card-title { font-size: 14px; font-weight: 600; margin: 0; }
-.card-hint { font-size: 12px; color: var(--text-muted); }
+.card-title { font-size: 13px; font-weight: 600; margin: 0; color: var(--text); }
+.card-hint { font-size: 11.5px; color: var(--text-dim); }
 
-/* ---- Health Pills Strip ---- */
+/* ---- Health Strip ---- */
 .health-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .health-pill {
-  display: inline-flex; align-items: center; gap: 8px;
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px;
-  padding: 6px 13px; cursor: pointer; font-size: 12.5px; color: var(--text-muted);
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 6px 11px; display: inline-flex; align-items: center; gap: 7px;
+  cursor: pointer; font-size: 12px; color: var(--text-muted);
   transition: border-color 0.12s, background 0.12s;
 }
-.health-pill:hover { border-color: var(--accent); background: var(--surface-hover); color: var(--text); }
+.health-pill:hover { border-color: var(--border-strong); background: var(--surface-hover); color: var(--text); }
 .health-pill strong { font-family: var(--mono); font-size: 13px; }
-
-/* ---- Badges ---- */
-.badge {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-size: 11px; font-weight: 600; font-family: var(--mono);
-  padding: 2px 7px; border-radius: 999px;
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-muted);
-  white-space: nowrap;
-}
-.badge-project { border-color: rgba(99,164,255,0.4); background: var(--accent-soft); color: var(--accent); }
-.badge-global { border-color: rgba(181,140,255,0.4); background: var(--purple-soft); color: var(--purple); }
-.badge-rule { border-color: rgba(224,168,46,0.4); background: var(--amber-soft); color: var(--amber); }
-.badge-decision { border-color: rgba(99,164,255,0.4); background: var(--accent-soft); color: var(--accent); }
-.badge-gotcha { border-color: rgba(241,98,98,0.4); background: var(--red-soft); color: var(--red); }
-.badge-note { border-color: rgba(58,198,208,0.4); background: var(--cyan-soft); color: var(--cyan); }
-.badge-pattern { border-color: rgba(181,140,255,0.4); background: var(--purple-soft); color: var(--purple); }
-.badge-tool { border-color: rgba(56,193,114,0.4); background: var(--green-soft); color: var(--green); }
-.badge-ok { border-color: rgba(56,193,114,0.4); background: var(--green-soft); color: var(--green); }
-.badge-warn { border-color: rgba(224,168,46,0.4); background: var(--amber-soft); color: var(--amber); }
-.badge-err { border-color: rgba(241,98,98,0.4); background: var(--red-soft); color: var(--red); }
 
 /* ---- Tables ---- */
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); font-weight: 600; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th {
+  text-align: left; font-size: 11px; font-weight: 600;
+  color: var(--text-dim); padding: 6px 8px; border-bottom: 1px solid var(--border);
+}
+td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 tbody tr:last-child td { border-bottom: none; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: var(--surface-2); }
 .num { text-align: right; font-family: var(--mono); }
 
-/* ---- Two-Pane Explorer (Memories & Sessions) ---- */
+/* ---- Badges ---- */
+.badge {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 500; font-family: var(--mono);
+  background: var(--surface-2); color: var(--text-muted); border: 1px solid var(--border);
+}
+.badge-ok { background: var(--green-soft); color: var(--green); border-color: transparent; }
+.badge-warn { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+.badge-err { background: var(--red-soft); color: var(--red); border-color: transparent; }
+
+.pill-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.legend-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; font-size: 11.5px; color: var(--text-dim); }
+.legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.legend-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+/* ---- Two-Pane Split ---- */
 .split-pane {
-  display: grid;
-  grid-template-columns: minmax(320px, 410px) minmax(0, 1fr);
-  gap: 18px;
-  align-items: start;
+  display: grid; grid-template-columns: 350px minmax(0, 1fr);
+  gap: 14px; align-items: start;
 }
 .list-panel {
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 14px;
-  display: flex; flex-direction: column; gap: 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  max-height: calc(100vh - 108px); position: sticky; top: 68px;
 }
-.search-wrap { position: relative; display: flex; align-items: center; }
-.search-wrap .input { padding-left: 34px; padding-right: 54px; }
+.search-wrap { position: relative; }
+.search-wrap .input { padding-left: 30px; padding-right: 44px; }
 .search-icon {
-  position: absolute; left: 10px; width: 15px; height: 15px;
-  color: var(--text-dim); pointer-events: none;
+  position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
+  width: 14px; height: 14px; color: var(--text-dim); pointer-events: none;
 }
-.search-kbd {
-  position: absolute; right: 10px; font-family: var(--mono); font-size: 11px;
-  color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px;
-  padding: 0 5px; pointer-events: none;
+.search-kbd, .search-clear {
+  position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+  font-size: 10.5px; font-family: var(--mono); color: var(--text-dim);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 4px; padding: 1px 5px;
 }
-.search-clear {
-  position: absolute; right: 8px; background: var(--surface-2); border: 1px solid var(--border);
-  border-radius: 4px; padding: 1px 6px; font-size: 11px; color: var(--text-muted);
-  cursor: pointer; display: none;
-}
+.search-clear { display: none; cursor: pointer; }
 .search-clear.visible { display: inline-block; }
+
+.filter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .list-meta {
-  display: flex; align-items: center; justify-content: space-between;
-  font-size: 11.5px; color: var(--text-dim); padding: 0 2px;
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11.5px; color: var(--text-dim); padding: 2px 2px 0;
 }
 .item-list {
-  max-height: calc(100vh - 285px); overflow-y: auto;
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 4px;
+  overflow-y: auto; min-height: 160px; padding-right: 2px;
 }
 .list-card {
-  width: 100%; text-align: left; cursor: pointer;
-  background: transparent; border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: 11px 12px;
-  transition: background 0.12s, border-color 0.12s;
+  width: 100%; text-align: left; background: transparent;
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  padding: 9px 10px; cursor: pointer;
+  display: flex; flex-direction: column; gap: 4px;
+  transition: background 0.1s, border-color 0.1s;
 }
-.list-card:hover { background: var(--surface-2); border-color: var(--border-strong); }
-.list-card.selected { background: var(--accent-soft); border-color: var(--accent); }
-.list-card-top {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
-}
-.list-card-title { font-weight: 600; font-size: 13.5px; color: var(--text); line-height: 1.35; }
-.list-card-stat { font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+.list-card:hover { background: var(--surface-2); }
+.list-card.selected { background: var(--accent-soft); border-color: var(--accent-border); }
+.list-card-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.list-card-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-card-stat { font-size: 11px; font-family: var(--mono); color: var(--text-dim); flex-shrink: 0; }
 .list-card-sum {
-  font-size: 12.5px; color: var(--text-muted); margin-top: 4px;
+  font-size: 12px; color: var(--text-muted);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.list-card-foot {
-  display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 8px;
-}
+.list-card-foot { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 2px; }
 
 .detail-panel {
-  position: sticky; top: 76px;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 22px 24px;
-  min-height: 420px; max-height: calc(100vh - 104px); overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 22px 24px; min-height: 460px;
 }
 .empty-pane {
-  min-height: 360px; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; text-align: center;
-  color: var(--text-muted); gap: 8px; padding: 24px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; min-height: 360px; color: var(--text-dim); gap: 6px;
 }
-.empty-pane-title { font-weight: 600; color: var(--text); font-size: 14px; }
-.empty-state { padding: 26px 12px; text-align: center; color: var(--text-muted); font-size: 13px; }
+.empty-pane-title { font-size: 14px; font-weight: 600; color: var(--text-muted); }
+.empty-state { padding: 22px 10px; text-align: center; color: var(--text-dim); font-size: 12.5px; }
 
-/* ---- Markdown Viewer ---- */
 .summary-callout {
-  padding: 10px 14px; margin: 14px 0 18px;
-  background: var(--surface-2); border-left: 3px solid var(--accent);
+  background: var(--surface-2); border-left: 2px solid var(--border-strong);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  font-size: 13.5px; color: var(--text);
+  padding: 9px 12px; margin: 12px 0 16px; color: var(--text-muted); font-size: 13px;
 }
-.md-body { line-height: 1.68; font-size: 14px; word-break: break-word; }
-.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 18px 0 8px; line-height: 1.3; letter-spacing: -0.01em; }
-.md-body h1 { font-size: 19px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-.md-body h2 { font-size: 16px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
-.md-body h3 { font-size: 14.5px; }
+.divider { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
+.section-label { font-size: 11px; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
+
+/* ---- Markdown ---- */
+.md-body { line-height: 1.65; color: var(--text); }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 16px 0 8px; letter-spacing: -0.01em; }
+.md-body h1 { font-size: 18px; }
+.md-body h2 { font-size: 15px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.md-body h3 { font-size: 14px; }
 .md-body p { margin: 8px 0; }
+.md-body ul { margin: 8px 0; padding-left: 20px; }
+.md-body li { margin: 3px 0; }
+.md-body code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 .md-body pre {
-  background: var(--surface-2); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: 12px 14px; overflow-x: auto; font-size: 12.5px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 12px; overflow-x: auto; font-size: 12px; line-height: 1.5;
 }
-.md-body code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
 .md-body pre code { background: transparent; padding: 0; }
 .md-body blockquote {
-  margin: 10px 0; padding: 6px 14px; border-left: 3px solid var(--border-strong);
-  color: var(--text-muted); background: var(--surface-2); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  margin: 10px 0; padding: 4px 12px; border-left: 2px solid var(--border-strong); color: var(--text-muted);
 }
-.md-body ul { padding-left: 20px; margin: 8px 0; }
-.md-body li { margin: 3px 0; }
 .md-raw {
-  background: var(--surface-2); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: 14px; overflow-x: auto;
-  font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; margin: 0;
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 14px; overflow-x: auto; font-size: 12px; line-height: 1.55; white-space: pre-wrap; margin: 0;
 }
-
-/* ---- Graph ---- */
-.graph-shell {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;
-}
-.graph-shell.with-drawer {
-  grid-template-columns: minmax(0, 1fr) 370px;
-}
-.graph-box {
-  width: 100%; height: calc(100vh - 230px); min-height: 460px;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); overflow: hidden; position: relative;
-}
-.graph-box svg { width: 100%; height: 100%; display: block; }
-.graph-tooltip {
-  position: absolute; pointer-events: none;
-  background: var(--surface); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm); padding: 8px 11px; font-size: 12px; max-width: 260px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35); display: none; z-index: 10;
-}
-.graph-drawer {
-  display: none; background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 18px;
-  height: calc(100vh - 230px); min-height: 460px; overflow-y: auto;
-}
-.graph-shell.with-drawer .graph-drawer { display: block; }
-.legend-row {
-  display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-muted);
-  margin-top: 10px; align-items: center;
-}
-.legend-item { display: inline-flex; align-items: center; gap: 6px; }
-.legend-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 
 /* ---- Progress Bar ---- */
-.progress-bar {
-  height: 8px; background: var(--surface-2); border-radius: 999px;
-  overflow: hidden; border: 1px solid var(--border);
-}
-.progress-fill { height: 100%; background: var(--accent); transition: width 0.2s; }
+.progress-bar { height: 5px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
+.progress-fill { height: 100%; background: var(--text-muted); border-radius: 999px; }
 .progress-fill.warn { background: var(--amber); }
 .progress-fill.danger { background: var(--red); }
 
-/* ---- Misc ---- */
-.pill-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.divider { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+/* ---- Graph ---- */
+.graph-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.graph-shell.with-drawer { grid-template-columns: minmax(0, 1fr) 360px; }
+.graph-box {
+  position: relative; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); height: 560px; overflow: hidden;
+}
+.graph-box svg { width: 100%; height: 100%; display: block; }
+.graph-tooltip {
+  position: absolute; display: none; pointer-events: none; z-index: 10;
+  background: var(--sidebar-bg); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  padding: 8px 10px; max-width: 240px; font-size: 12px;
+}
+.graph-drawer {
+  display: none; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 16px; height: 560px; overflow-y: auto;
+}
+.graph-shell.with-drawer .graph-drawer { display: block; }
+
+/* ---- Toast ---- */
 .toast {
   position: fixed; bottom: 20px; right: 20px; z-index: 100;
-  background: var(--surface); border: 1px solid var(--accent); color: var(--text);
-  padding: 8px 14px; border-radius: var(--radius-sm); font-size: 12px; font-family: var(--mono);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
-  opacity: 0; pointer-events: none; transition: opacity 0.16s;
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  color: var(--text); padding: 7px 12px; border-radius: var(--radius-sm);
+  font-size: 12px; opacity: 0; transform: translateY(6px);
+  pointer-events: none; transition: opacity 0.16s, transform 0.16s;
 }
-.toast.show { opacity: 1; }
+.toast.show { opacity: 1; transform: translateY(0); }
 
 /* ---- Responsive ---- */
-@media (max-width: 1120px) {
-  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .grid-2 { grid-template-columns: 1fr; }
-  .split-pane, .graph-shell.with-drawer { grid-template-columns: 1fr; }
-  .detail-panel { position: static; max-height: none; }
-}
-@media (max-width: 780px) {
+@media (max-width: 960px) {
   .app { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
-  .page-header, .content { padding-left: 16px; padding-right: 16px; }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-2, .split-pane, .graph-shell.with-drawer { grid-template-columns: 1fr; }
+  .list-panel { position: static; max-height: 420px; }
 }
 </style>
 </head>
 <body>
-
 <div class="app">
-  <!-- LEFT SIDEBAR -->
+  <!-- SIDEBAR -->
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark">M</div>
-      <div style="min-width:0">
-        <div class="brand-name">agent-manager</div>
-        <div class="brand-sub"><span class="status-dot"></span><span>Memory · local</span></div>
-      </div>
+      <div class="brand-mark">am</div>
+      <div class="brand-name">agent-manager</div>
+      <span class="status-dot" title="Local read-only server"></span>
     </div>
 
     <div class="scope-box">
-      <span class="scope-label">Project</span>
-      <select id="projectSelect" class="select" title="Filter by project"></select>
-      <select id="daysSelect" class="select" title="Analytics window">
+      <select id="projectSelect" class="select" aria-label="Project scope">
+        <option value="">All projects</option>
+      </select>
+      <select id="daysSelect" class="select" aria-label="Time window">
         <option value="7">Last 7 days</option>
         <option value="14">Last 14 days</option>
         <option value="30" selected>Last 30 days</option>
@@ -480,8 +427,7 @@ tr.clickable:hover td { background: var(--surface-2); }
       </select>
     </div>
 
-    <nav class="nav-group" aria-label="Workspace">
-      <div class="nav-group-label">Workspace</div>
+    <nav class="nav-group" aria-label="Navigation">
       <button class="nav-item active" data-tab="dashboard" type="button">
         <span class="nav-left">
           <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
@@ -501,37 +447,20 @@ tr.clickable:hover td { background: var(--surface-2); }
           <span>Graph</span>
         </span>
       </button>
-    </nav>
-
-    <nav class="nav-group" aria-label="Insights">
-      <div class="nav-group-label">Insights</div>
-      <button class="nav-item" data-tab="brief" type="button">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3h10M3 6.5h10M3 10h6M3 13h8"/></svg>
-          <span>Briefing</span>
-        </span>
-      </button>
       <button class="nav-item" data-tab="sessions" type="button">
         <span class="nav-left">
           <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7l2 1.5L5 10M8.5 10H11"/></svg>
           <span>Sessions</span>
         </span>
-        <span class="nav-count" id="navHandoffsCount">0</span>
-      </button>
-      <button class="nav-item" data-tab="activity" type="button">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 8h2.5l2-4.5 3 9 2-4.5H14"/></svg>
-          <span>Activity</span>
-        </span>
-        <span class="nav-count" id="navEventsCount">0</span>
+        <span class="nav-count" id="navHandoffsCount" style="display:none">0</span>
       </button>
     </nav>
 
     <div class="sidebar-footer">
-      <div class="vault-chip" id="vaultPathLabel" title="Vault path">loading vault...</div>
+      <div class="vault-chip" id="vaultPathLabel" title="Vault path">loading...</div>
       <div class="footer-actions">
         <button id="autoRefreshBtn" class="btn" type="button" title="Auto-refresh every 10s">Live: off</button>
-        <button id="themeBtn" class="btn" type="button" title="Switch light / dark theme">Theme</button>
+        <button id="themeBtn" class="btn" type="button" title="Toggle light / dark gray">Light</button>
       </div>
     </div>
   </aside>
@@ -539,13 +468,10 @@ tr.clickable:hover td { background: var(--surface-2); }
   <!-- MAIN WORKSPACE -->
   <div class="workspace">
     <header class="page-header">
-      <div class="page-title-wrap">
-        <h1 class="page-title" id="viewTitle">Dashboard</h1>
-        <span class="page-sub" id="viewSub">Vault overview &amp; effective usage</span>
-      </div>
+      <h1 class="page-title" id="viewTitle">Dashboard</h1>
       <div class="header-right">
-        <span class="page-sub mono" id="lastUpdatedLabel">Ready</span>
-        <button id="refreshBtn" class="btn btn-sm" type="button" title="Refresh (r)">Refresh</button>
+        <span class="muted-meta mono" id="lastUpdatedLabel">Ready</span>
+        <button id="refreshBtn" class="btn" type="button" title="Refresh (r)">Refresh</button>
       </div>
     </header>
 
@@ -558,22 +484,22 @@ tr.clickable:hover td { background: var(--surface-2); }
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">Daily Memory Activity</h2>
-              <span class="card-hint" id="activitySummary"></span>
+              <span class="card-hint mono" id="activitySummary"></span>
             </div>
             <div id="dailyChart" style="overflow-x:auto"></div>
             <div class="legend-row">
-              <span class="legend-item"><span class="legend-dot" style="background:var(--accent)"></span>Brief</span>
-              <span class="legend-item"><span class="legend-dot" style="background:var(--cyan)"></span>Search</span>
-              <span class="legend-item"><span class="legend-dot" style="background:var(--green)"></span>Read</span>
-              <span class="legend-item"><span class="legend-dot" style="background:var(--purple)"></span>Write</span>
+              <span class="legend-item"><span class="legend-dot" style="background:var(--bar-1)"></span>Brief</span>
+              <span class="legend-item"><span class="legend-dot" style="background:var(--bar-2)"></span>Search</span>
+              <span class="legend-item"><span class="legend-dot" style="background:var(--bar-3)"></span>Read</span>
+              <span class="legend-item"><span class="legend-dot" style="background:var(--green)"></span>Write</span>
               <span class="legend-item"><span class="legend-dot" style="background:var(--amber)"></span>Handoff</span>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h2 class="card-title">Agents &amp; Channels</h2>
-              <span class="card-hint" id="channelSplit"></span>
+              <h2 class="card-title">Agents</h2>
+              <span class="card-hint mono" id="channelSplit"></span>
             </div>
             <div class="table-wrap" id="agentTable"></div>
           </div>
@@ -582,16 +508,16 @@ tr.clickable:hover td { background: var(--surface-2); }
         <div class="card">
           <div class="card-head">
             <h2 class="card-title">Vault Health</h2>
-            <span class="card-hint">Click any signal to filter in Memories</span>
+            <span class="card-hint">Click to filter</span>
           </div>
           <div class="health-row" id="healthRow"></div>
         </div>
 
-        <div class="grid-2">
+        <div class="grid-2" id="insightsGrid">
           <div class="card">
             <div class="card-head">
-              <h2 class="card-title">Most Referenced Memories</h2>
-              <span class="card-hint">Click to inspect</span>
+              <h2 class="card-title">Top Memories</h2>
+              <span class="card-hint">Most read or matched</span>
             </div>
             <div class="table-wrap" id="topPagesTable"></div>
           </div>
@@ -599,68 +525,66 @@ tr.clickable:hover td { background: var(--surface-2); }
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">Knowledge Gaps</h2>
-              <span class="card-hint">Queries that returned 0 hits</span>
+              <span class="card-hint">Zero-hit searches</span>
             </div>
             <div class="table-wrap" id="zeroQueriesTable"></div>
           </div>
         </div>
 
-        <div class="card" id="projectsCard">
+        <div class="card" id="projectsCard" style="display:none">
           <div class="card-head">
             <h2 class="card-title">Projects</h2>
-            <span class="card-hint">Click a project to focus the workspace</span>
+            <span class="card-hint">Click to focus</span>
           </div>
           <div class="table-wrap" id="projectsTable"></div>
         </div>
       </section>
 
-      <!-- MEMORIES (UNIFIED SEARCH + TWO-PANE EXPLORER) -->
+      <!-- MEMORIES -->
       <section id="view-memories" class="view">
         <div class="split-pane">
           <div class="list-panel">
             <div class="search-wrap">
               <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-              <input id="memSearchInput" class="input" placeholder="Search memories (hybrid RRF)..." autocomplete="off" />
+              <input id="memSearchInput" class="input" placeholder="Search memories..." autocomplete="off" />
               <span class="search-kbd" id="searchKbd">/</span>
               <button id="memSearchClear" class="search-clear" type="button">Esc</button>
             </div>
 
-            <div class="chip-row" id="scopeChips">
-              <button class="chip active" data-scope="all" type="button">All</button>
-              <button class="chip" data-scope="project" type="button">Project</button>
-              <button class="chip" data-scope="global" type="button">Global</button>
-            </div>
-
-            <div class="chip-row" id="kindChips">
-              <button class="chip active" data-kind="all" type="button">Any kind</button>
-              <button class="chip" data-kind="rule" type="button">rule</button>
-              <button class="chip" data-kind="decision" type="button">decision</button>
-              <button class="chip" data-kind="gotcha" type="button">gotcha</button>
-              <button class="chip" data-kind="note" type="button">note</button>
-              <button class="chip" data-kind="pattern" type="button">pattern</button>
-              <button class="chip" data-kind="tool" type="button">tool</button>
-            </div>
-
-            <div style="display:flex;gap:6px">
-              <select id="filterHealth" class="select" title="Health filter">
+            <div class="filter-grid">
+              <select id="filterScope" class="select" aria-label="Scope">
+                <option value="all">Scope: All</option>
+                <option value="project">Project</option>
+                <option value="global">Global</option>
+              </select>
+              <select id="filterKind" class="select" aria-label="Kind">
+                <option value="all">Kind: All</option>
+                <option value="rule">rule</option>
+                <option value="decision">decision</option>
+                <option value="gotcha">gotcha</option>
+                <option value="note">note</option>
+                <option value="pattern">pattern</option>
+                <option value="tool">tool</option>
+              </select>
+              <select id="filterHealth" class="select" aria-label="Health">
                 <option value="all">Health: All</option>
-                <option value="read">Read (&gt;=1)</option>
+                <option value="read">Read</option>
                 <option value="unread">Never read</option>
                 <option value="expired">Expired</option>
-                <option value="orphan">Orphan (0 links)</option>
+                <option value="orphan">Orphan</option>
                 <option value="broken">Broken links</option>
               </select>
-              <select id="sortPages" class="select" title="Sort order">
+              <select id="sortPages" class="select" aria-label="Sort">
                 <option value="updated">Sort: Updated</option>
                 <option value="reads">Sort: Reads</option>
-                <option value="hits">Sort: Search hits</option>
+                <option value="hits">Sort: Hits</option>
                 <option value="title">Sort: Title</option>
               </select>
             </div>
 
             <div class="list-meta">
-              <span id="explorerCount">0 memories</span>
-              <span id="searchModeTag" class="mono"></span>
+              <span id="explorerCount">0 notes</span>
+              <button id="previewBriefBtn" class="btn" type="button" style="padding:2px 7px;font-size:11px">Briefing</button>
             </div>
 
             <div class="item-list" id="pageList"></div>
@@ -668,29 +592,29 @@ tr.clickable:hover td { background: var(--surface-2); }
 
           <div class="detail-panel" id="pageInspector">
             <div class="empty-pane">
-              <div class="empty-pane-title">Select a memory to read</div>
-              <div>Browse pages on the left or press <code class="mono">/</code> to run live hybrid RRF search without recording usage telemetry.</div>
+              <div class="empty-pane-title">Select a memory</div>
+              <div>Choose a note on the left or press <code class="mono">/</code> to search.</div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- KNOWLEDGE GRAPH -->
+      <!-- GRAPH -->
       <section id="view-graph" class="view">
         <div class="card-head" style="margin-bottom:10px">
-          <div class="chip-row" id="graphKindChips">
-            <button class="chip active" data-gkind="all" type="button">All kinds</button>
-            <button class="chip" data-gkind="rule" type="button">rule</button>
-            <button class="chip" data-gkind="decision" type="button">decision</button>
-            <button class="chip" data-gkind="gotcha" type="button">gotcha</button>
-            <button class="chip" data-gkind="note" type="button">note</button>
-            <button class="chip" data-gkind="pattern" type="button">pattern</button>
-            <button class="chip" data-gkind="tool" type="button">tool</button>
-          </div>
           <div style="display:flex;align-items:center;gap:8px">
+            <select id="graphKindFilter" class="select" style="width:140px" aria-label="Filter graph by kind">
+              <option value="all">Kind: All</option>
+              <option value="rule">rule</option>
+              <option value="decision">decision</option>
+              <option value="gotcha">gotcha</option>
+              <option value="note">note</option>
+              <option value="pattern">pattern</option>
+              <option value="tool">tool</option>
+            </select>
             <span class="card-hint mono" id="graphStats"></span>
-            <button id="graphRelayoutBtn" class="btn btn-sm" type="button">Re-layout</button>
           </div>
+          <button id="graphRelayoutBtn" class="btn" type="button">Re-layout</button>
         </div>
 
         <div class="graph-shell" id="graphShell">
@@ -704,95 +628,72 @@ tr.clickable:hover td { background: var(--surface-2); }
         <div class="legend-row">
           <span class="legend-item">● Project</span>
           <span class="legend-item">◆ Global</span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--amber)"></span>rule</span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--accent)"></span>decision</span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--red)"></span>gotcha</span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--cyan)"></span>note</span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--purple)"></span>pattern</span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--green)"></span>tool</span>
-          <span style="margin-left:auto;color:var(--text-dim)">Click a node to preview · Double-click to open in Memories</span>
+          <span style="margin-left:auto">Click to preview · Double-click to open</span>
         </div>
       </section>
 
-      <!-- BRIEFING -->
-      <section id="view-brief" class="view">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">Compiled Session Briefing</h2>
-              <span class="card-hint">Exact payload returned by <code class="mono">memory_brief</code></span>
-            </div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <label class="card-hint" for="briefBudgetRange">Budget: <strong class="mono" id="briefBudgetVal">6000</strong> chars</label>
-              <input id="briefBudgetRange" type="range" min="1500" max="20000" step="500" value="6000">
-              <button id="briefModeBtn" class="btn btn-sm" type="button">Raw</button>
-              <button id="briefCopyBtn" class="btn btn-sm" type="button">Copy</button>
-            </div>
-          </div>
-          <div id="briefMeta" style="margin-bottom:16px"></div>
-          <div id="briefBody"></div>
-        </div>
-      </section>
-
-      <!-- SESSIONS & HANDOFFS (TWO-PANE) -->
+      <!-- SESSIONS (SESSIONS + HANDOFFS + ACTIVITY) -->
       <section id="view-sessions" class="view">
-        <div class="stats-grid" id="platformAdoptionCards" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div>
-
-        <div class="split-pane">
-          <div class="list-panel">
-            <div class="chip-row" id="sessionModeChips">
-              <button class="chip active" data-smode="sessions" type="button">Observed Sessions</button>
-              <button class="chip" data-smode="handoffs" type="button">Handoffs</button>
-            </div>
-            <div id="sessionFilters" style="display:flex;gap:6px">
-              <select id="adoptionPlatformFilter" class="select">
-                <option value="all">All platforms</option>
-                <option value="claude">Claude Code</option>
-                <option value="agy">Antigravity CLI</option>
-                <option value="opencode">OpenCode</option>
-              </select>
-              <select id="adoptionUsedFilter" class="select">
-                <option value="all">All sessions</option>
-                <option value="used">Used memory</option>
-                <option value="unused">No memory</option>
-              </select>
-            </div>
-            <div class="list-meta">
-              <span id="sessionListCount">0 items</span>
-              <span id="handoffsSummary" class="mono"></span>
-            </div>
-            <div class="item-list" id="sessionList"></div>
+        <div class="card-head" style="margin-bottom:14px">
+          <div class="segmented" id="sessionModeSwitch">
+            <button class="seg-btn active" data-smode="sessions" type="button">Sessions</button>
+            <button class="seg-btn" data-smode="handoffs" type="button">Handoffs</button>
+            <button class="seg-btn" data-smode="activity" type="button">Activity</button>
           </div>
+          <span class="card-hint mono" id="sessionsSubMeta"></span>
+        </div>
 
-          <div class="detail-panel" id="sessionInspector">
-            <div class="empty-pane">
-              <div class="empty-pane-title">Select a session or handoff</div>
-              <div>Inspect per-session memory tool usage and inter-agent handoffs scanned read-only from your local agent history.</div>
+        <div id="sessionsSplitWrap">
+          <div class="stats-grid" id="platformAdoptionCards" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div>
+
+          <div class="split-pane">
+            <div class="list-panel">
+              <div id="sessionFilters" class="filter-grid">
+                <select id="adoptionPlatformFilter" class="select" aria-label="Platform">
+                  <option value="all">All platforms</option>
+                  <option value="claude">Claude Code</option>
+                  <option value="agy">Antigravity CLI</option>
+                  <option value="opencode">OpenCode</option>
+                </select>
+                <select id="adoptionUsedFilter" class="select" aria-label="Memory usage">
+                  <option value="all">All sessions</option>
+                  <option value="used">Used memory</option>
+                  <option value="unused">No memory</option>
+                </select>
+              </div>
+              <div class="list-meta">
+                <span id="sessionListCount">0 items</span>
+              </div>
+              <div class="item-list" id="sessionList"></div>
+            </div>
+
+            <div class="detail-panel" id="sessionInspector">
+              <div class="empty-pane">
+                <div class="empty-pane-title">Select a session or handoff</div>
+                <div>Read-only view of local agent history and inter-agent handoffs.</div>
+              </div>
             </div>
           </div>
         </div>
-      </section>
 
-      <!-- ACTIVITY LOG -->
-      <section id="view-activity" class="view">
-        <div class="card">
+        <div id="activityWrap" class="card" style="display:none">
           <div class="card-head">
-            <div class="chip-row" id="eventToolChips">
-              <button class="chip active" data-tool="all" type="button">All</button>
-              <button class="chip" data-tool="memory_brief" type="button">brief</button>
-              <button class="chip" data-tool="memory_search" type="button">search</button>
-              <button class="chip" data-tool="memory_read" type="button">read</button>
-              <button class="chip" data-tool="memory_write" type="button">write</button>
-              <button class="chip" data-tool="memory_handoff" type="button">handoff</button>
-            </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <input id="eventFilterText" class="input" style="width:220px;padding:6px 10px" placeholder="Filter query, ref, agent..." />
-              <select id="eventFilterSource" class="select" style="width:120px">
+              <select id="eventToolFilter" class="select" style="width:130px" aria-label="Tool">
+                <option value="all">Tool: All</option>
+                <option value="memory_brief">brief</option>
+                <option value="memory_search">search</option>
+                <option value="memory_read">read</option>
+                <option value="memory_write">write</option>
+                <option value="memory_handoff">handoff</option>
+              </select>
+              <select id="eventFilterSource" class="select" style="width:110px" aria-label="Source">
                 <option value="all">MCP + CLI</option>
                 <option value="mcp">MCP only</option>
                 <option value="cli">CLI only</option>
               </select>
             </div>
+            <input id="eventFilterText" class="input" style="width:220px;padding:5px 9px" placeholder="Filter query, ref, agent..." />
           </div>
           <div class="table-wrap" id="eventsTable"></div>
         </div>
@@ -807,13 +708,11 @@ tr.clickable:hover td { background: var(--surface-2); }
 (function() {
   'use strict';
 
-  const VIEW_META = {
-    dashboard: { title: 'Dashboard', sub: 'Vault overview & effective usage' },
-    memories:  { title: 'Memories',  sub: 'Hybrid RRF search & curated Markdown pages' },
-    graph:     { title: 'Graph',     sub: 'Knowledge links across project and global memories' },
-    brief:     { title: 'Briefing',  sub: 'Deterministic session briefing compiler' },
-    sessions:  { title: 'Sessions',  sub: 'Read-only session adoption & inter-agent handoffs' },
-    activity:  { title: 'Activity',  sub: 'Recent MCP and CLI memory tool calls' },
+  const VIEW_TITLES = {
+    dashboard: 'Dashboard',
+    memories: 'Memories',
+    graph: 'Graph',
+    sessions: 'Sessions',
   };
 
   const state = {
@@ -826,24 +725,20 @@ tr.clickable:hover td { background: var(--surface-2); }
     adoption: null,
     graph: null,
     brief: null,
+    briefBudget: 6000,
     briefRaw: false,
-    // Memories filter & search state
+    showingBrief: false,
     memQuery: '',
     memScope: 'all',
     memKind: 'all',
     memHealth: 'all',
     memSort: 'updated',
-    searchHits: null, // null = browsing vault pages, array = RRF search results
+    searchHits: null,
     selectedPage: null,
     pageRaw: false,
-    // Graph state
     graphKind: 'all',
-    // Sessions state
-    sessionMode: 'sessions', // 'sessions' | 'handoffs'
+    sessionMode: 'sessions',
     selectedSessionKey: null,
-    // Activity state
-    eventTool: 'all',
-    // Polling
     autoRefresh: false,
     autoTimer: null,
     searchTimer: null,
@@ -868,16 +763,13 @@ tr.clickable:hover td { background: var(--surface-2); }
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
     return `${(n / (1024 * 1024)).toFixed(2)} MB`;
   }
-  function fmtTs(ts) {
-    if (!ts) return 'never';
-    return ts.replace('T', ' ').replace('Z', '');
-  }
+  function fmtTs(ts) { return ts ? ts.replace('T', ' ').replace('Z', '') : 'never'; }
   function fmtRel(ts) {
     if (!ts) return 'never';
     const ms = Date.now() - Date.parse(ts);
     if (!Number.isFinite(ms) || ms < 0) return fmtTs(ts);
     const mins = Math.floor(ms / 60000);
-    if (mins < 1) return 'just now';
+    if (mins < 1) return 'now';
     if (mins < 60) return `${mins}m ago`;
     const hrs = Math.floor(mins / 60);
     if (hrs < 24) return `${hrs}h ago`;
@@ -887,20 +779,19 @@ tr.clickable:hover td { background: var(--surface-2); }
   }
   function fmtDurationMins(mins) {
     if (mins === null || mins === undefined) return '—';
-    if (mins < 60) return `${mins.toFixed(1)}m`;
-    return `${(mins / 60).toFixed(1)}h`;
+    return mins < 60 ? `${mins.toFixed(1)}m` : `${(mins / 60).toFixed(1)}h`;
   }
   function showToast(msg) {
     const el = $('toast');
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.remove('show'), 2200);
+    el._t = setTimeout(() => el.classList.remove('show'), 2000);
   }
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
-      showToast('Copied to clipboard');
+      showToast('Copied');
     } catch {
       showToast('Copy failed');
     }
@@ -919,37 +810,22 @@ tr.clickable:hover td { background: var(--surface-2); }
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   }
-  function kindBadge(kind) {
-    const k = String(kind || 'note').toLowerCase();
-    return `<span class="badge badge-${esc(k)}">${esc(k)}</span>`;
-  }
-  function scopeBadge(scope) {
-    const s = String(scope || 'project').toLowerCase();
-    return `<span class="badge badge-${esc(s)}">${esc(s)}</span>`;
-  }
 
-  // Safe lightweight Markdown renderer (escapes HTML before formatting).
   function renderMarkdown(md) {
     const src = String(md || '').replace(/\r\n/g, '\n');
     const lines = src.split('\n');
-    let html = '';
-    let inCode = false;
-    let codeBuf = [];
-    let inList = false;
-
+    let html = '', inCode = false, codeBuf = [], inList = false;
     const flushList = () => { if (inList) { html += '</ul>'; inList = false; } };
     const inline = (line) => {
       let s = esc(line);
       s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
       s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-      s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => {
-        const label = alias || target;
-        return `<a href="#" class="wiki-link mono" data-ref="${esc(target)}">[[${label}]]</a>`;
-      });
+      s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) =>
+        `<a href="#" class="wiki-link mono" data-ref="${esc(target)}">[[${alias || target}]]</a>`
+      );
       return s;
     };
-
     for (const line of lines) {
       if (line.trim().startsWith('```')) {
         flushList();
@@ -960,17 +836,8 @@ tr.clickable:hover td { background: var(--surface-2); }
       if (inCode) { codeBuf.push(line); continue; }
       if (line.trim() === '') { flushList(); continue; }
       const h = line.match(/^(#{1,4})\s+(.*)$/);
-      if (h) {
-        flushList();
-        const lvl = h[1].length;
-        html += `<h${lvl}>${inline(h[2])}</h${lvl}>`;
-        continue;
-      }
-      if (line.trim().startsWith('> ')) {
-        flushList();
-        html += `<blockquote>${inline(line.trim().slice(2))}</blockquote>`;
-        continue;
-      }
+      if (h) { flushList(); html += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`; continue; }
+      if (line.trim().startsWith('> ')) { flushList(); html += `<blockquote>${inline(line.trim().slice(2))}</blockquote>`; continue; }
       const li = line.match(/^\s*[-*]\s+(.*)$/);
       if (li) {
         if (!inList) { html += '<ul>'; inList = true; }
@@ -982,7 +849,7 @@ tr.clickable:hover td { background: var(--surface-2); }
     }
     flushList();
     if (inCode) html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`;
-    return html || '<div class="empty-state">Empty document body.</div>';
+    return html || '<div class="empty-state">Empty note.</div>';
   }
 
   // ---- Data Loading ----
@@ -1009,11 +876,10 @@ tr.clickable:hover td { background: var(--surface-2); }
       renderDashboard();
       if (state.memQuery) await runLiveSearch();
       else renderMemoriesList();
+      if (state.showingBrief && state.activeTab === 'memories') await loadBriefInInspector();
       renderSessionsView();
-      renderEvents();
       if (state.activeTab === 'graph') await loadGraph();
-      if (state.activeTab === 'brief') await loadBrief();
-      $('lastUpdatedLabel').textContent = `Updated ${fmtRel(state.overview.generated_at)}`;
+      $('lastUpdatedLabel').textContent = fmtRel(state.overview.generated_at);
     } catch (err) {
       showToast(`Load error: ${err.message}`);
     }
@@ -1025,15 +891,23 @@ tr.clickable:hover td { background: var(--surface-2); }
     $('vaultPathLabel').textContent = a.vault_path;
     $('vaultPathLabel').title = a.vault_path;
     $('navPagesCount').textContent = a.inventory.total_pages;
-    $('navHandoffsCount').textContent = a.handoffs.pending;
-    $('navEventsCount').textContent = a.effective_usage.total_ops;
+
+    const badge = $('navHandoffsCount');
+    if (a.handoffs.pending > 0) {
+      badge.textContent = a.handoffs.pending;
+      badge.style.display = 'inline-block';
+      badge.classList.add('alert');
+    } else {
+      badge.style.display = 'none';
+      badge.classList.remove('alert');
+    }
 
     const sel = $('projectSelect');
     const prev = state.project;
     let opts = `<option value="">All projects (${a.projects.length})</option>`;
     for (const p of a.projects) {
-      const defMark = p.project_id === state.defaultProject ? ' · cwd' : '';
-      opts += `<option value="${esc(p.project_id)}">${esc(p.project_id)}${defMark} (${p.total_pages})</option>`;
+      const mark = p.project_id === state.defaultProject ? ' · cwd' : '';
+      opts += `<option value="${esc(p.project_id)}">${esc(p.project_id)}${mark} (${p.total_pages})</option>`;
     }
     sel.innerHTML = opts;
     sel.value = prev;
@@ -1053,27 +927,27 @@ tr.clickable:hover td { background: var(--surface-2); }
         tab: 'memories',
         label: 'Memories',
         value: fmtNum(inv.total_pages),
-        meta: `${inv.project_pages} project · ${inv.global_pages} global · ${fmtBytes(inv.total_bytes)}`,
+        meta: `${inv.project_pages} project · ${inv.global_pages} global`,
       },
       {
         tab: 'memories',
-        label: 'Effective Coverage',
+        label: 'Coverage',
         value: fmtPct(u.effective_coverage_pct),
-        meta: `${h.read_pages}/${h.active_pages} active pages read · ${fmtPct(u.search_hit_rate_pct)} search hits`,
+        meta: `${h.read_pages}/${h.active_pages} read · ${fmtPct(u.search_hit_rate_pct)} hits`,
       },
       {
         tab: 'sessions',
-        label: 'Session Adoption',
+        label: 'Adoption',
         value: ad ? fmtPct(ad.adoption_rate_pct) : '—',
         meta: ad && ad.sessions_scanned > 0
-          ? `${ad.sessions_using_memory}/${ad.sessions_scanned} sessions · ${a.handoffs.pending} pending handoffs`
+          ? `${ad.sessions_using_memory}/${ad.sessions_scanned} sessions · ${a.handoffs.pending} handoffs`
           : `${a.handoffs.pending} pending handoffs`,
       },
       {
-        tab: 'activity',
+        tab: 'sessions',
         label: 'Tool Calls',
         value: fmtNum(u.total_ops),
-        meta: `MCP ${u.mcp_ops} · CLI ${u.cli_ops} · funnel ${fmtPct(u.search_to_read_rate_pct)}`,
+        meta: `MCP ${u.mcp_ops} · CLI ${u.cli_ops}`,
       },
     ];
 
@@ -1090,21 +964,19 @@ tr.clickable:hover td { background: var(--surface-2); }
 
     renderDailyChart(a.daily_activity);
 
-    $('channelSplit').textContent = `${u.distinct_mcp_sessions} MCP sessions · ${u.error_ops} errors`;
+    $('channelSplit').textContent = `${u.distinct_mcp_sessions} sessions${u.error_ops ? ` · ${u.error_ops} err` : ''}`;
     if (!u.by_agent.length) {
-      $('agentTable').innerHTML = '<div class="empty-state">No tool calls recorded in this window yet.</div>';
+      $('agentTable').innerHTML = '<div class="empty-state">No calls in this window.</div>';
     } else {
       $('agentTable').innerHTML = `<table>
-        <thead><tr><th>Agent</th><th class="num">Total</th><th class="num">Brief</th><th class="num">Search</th><th class="num">Read</th><th class="num">Write</th><th>Last</th></tr></thead>
+        <thead><tr><th>Agent</th><th class="num">Brief</th><th class="num">Reads</th><th class="num">Writes</th><th>Last</th></tr></thead>
         <tbody>${u.by_agent.map((ag) => `
           <tr>
             <td><span class="badge">${esc(ag.agent)}</span></td>
-            <td class="num"><strong>${ag.total_ops}</strong></td>
             <td class="num">${ag.briefs}</td>
-            <td class="num">${ag.searches}</td>
-            <td class="num">${ag.reads}</td>
-            <td class="num">${ag.writes}</td>
-            <td class="mono" style="font-size:11.5px;color:var(--text-muted)">${esc(fmtRel(ag.last_seen))}</td>
+            <td class="num">${ag.searches + ag.reads}</td>
+            <td class="num"><strong>${ag.writes}</strong></td>
+            <td class="mono muted-meta">${esc(fmtRel(ag.last_seen))}</td>
           </tr>
         `).join('')}</tbody>
       </table>`;
@@ -1112,10 +984,10 @@ tr.clickable:hover td { background: var(--surface-2); }
 
     const healthSignals = [
       { key: 'read',    num: h.read_pages,       label: 'Read',         color: 'var(--green)' },
-      { key: 'unread',  num: h.never_read_pages, label: 'Never read',   color: h.never_read_pages > 0 ? 'var(--amber)' : 'var(--text-muted)' },
-      { key: 'orphan',  num: h.orphan_pages,     label: 'Orphans',      color: h.orphan_pages > 0 ? 'var(--amber)' : 'var(--text-muted)' },
-      { key: 'expired', num: h.expired_pages,    label: 'Expired',      color: h.expired_pages > 0 ? 'var(--red)' : 'var(--text-muted)' },
-      { key: 'broken',  num: h.broken_link_count,label: 'Broken links', color: h.broken_link_count > 0 ? 'var(--red)' : 'var(--text-muted)' },
+      { key: 'unread',  num: h.never_read_pages, label: 'Unread',       color: h.never_read_pages > 0 ? 'var(--amber)' : 'var(--text-dim)' },
+      { key: 'orphan',  num: h.orphan_pages,     label: 'Orphans',      color: h.orphan_pages > 0 ? 'var(--amber)' : 'var(--text-dim)' },
+      { key: 'expired', num: h.expired_pages,    label: 'Expired',      color: h.expired_pages > 0 ? 'var(--red)' : 'var(--text-dim)' },
+      { key: 'broken',  num: h.broken_link_count,label: 'Broken links', color: h.broken_link_count > 0 ? 'var(--red)' : 'var(--text-dim)' },
     ];
     $('healthRow').innerHTML = healthSignals.map((t) => `
       <button class="health-pill" data-health="${esc(t.key)}" type="button">
@@ -1127,24 +999,24 @@ tr.clickable:hover td { background: var(--surface-2); }
       btn.addEventListener('click', () => {
         state.memHealth = btn.dataset.health;
         $('filterHealth').value = state.memHealth;
+        state.showingBrief = false;
         switchTab('memories');
         renderMemoriesList();
       });
     });
 
-    const topPages = a.pages.filter((p) => p.read_count > 0 || p.search_hit_count > 0).slice(0, 8);
+    const topPages = a.pages.filter((p) => p.read_count > 0 || p.search_hit_count > 0).slice(0, 6);
     if (!topPages.length) {
-      $('topPagesTable').innerHTML = '<div class="empty-state">No page reads or search hits recorded yet.</div>';
+      $('topPagesTable').innerHTML = '<div class="empty-state">No reads or search hits yet.</div>';
     } else {
       $('topPagesTable').innerHTML = `<table>
-        <thead><tr><th>Memory</th><th>Kind</th><th class="num">Reads</th><th class="num">Hits</th></tr></thead>
+        <thead><tr><th>Note</th><th class="num">Reads</th><th class="num">Hits</th></tr></thead>
         <tbody>${topPages.map((p) => `
           <tr class="clickable" data-ref="${esc(p.page_ref)}" data-proj="${esc(p.project_id || '')}">
             <td>
-              <div style="font-weight:600">${esc(p.title)}</div>
-              <div class="mono" style="font-size:11px;color:var(--text-dim)">${esc(p.page_ref)}</div>
+              <div style="font-weight:500">${esc(p.title)}</div>
+              <div class="mono muted-meta">${esc(p.page_ref)}</div>
             </td>
-            <td>${kindBadge(p.kind)}</td>
             <td class="num"><strong>${p.read_count}</strong></td>
             <td class="num">${p.search_hit_count}</td>
           </tr>
@@ -1156,34 +1028,29 @@ tr.clickable:hover td { background: var(--surface-2); }
     }
 
     if (!a.zero_result_queries.length) {
-      $('zeroQueriesTable').innerHTML = '<div class="empty-state">No zero-result queries in this window.</div>';
+      $('zeroQueriesTable').innerHTML = '<div class="empty-state">No zero-hit queries.</div>';
     } else {
       $('zeroQueriesTable').innerHTML = `<table>
-        <thead><tr><th>Query</th><th class="num">Misses</th><th>Agent</th><th>Last</th></tr></thead>
-        <tbody>${a.zero_result_queries.slice(0, 8).map((q) => `
+        <thead><tr><th>Query</th><th class="num">Misses</th><th>Last</th></tr></thead>
+        <tbody>${a.zero_result_queries.slice(0, 6).map((q) => `
           <tr>
-            <td class="mono" style="font-size:12.5px">${esc(q.query)}</td>
+            <td class="mono" style="font-size:12px">${esc(q.query)}</td>
             <td class="num"><span class="badge badge-err">${q.zero_hit_count}</span></td>
-            <td>${q.agents.map((ag) => `<span class="badge">${esc(ag)}</span>`).join(' ')}</td>
-            <td class="mono" style="font-size:11.5px;color:var(--text-muted)">${esc(fmtRel(q.last_seen))}</td>
+            <td class="mono muted-meta">${esc(fmtRel(q.last_seen))}</td>
           </tr>
         `).join('')}</tbody>
       </table>`;
     }
 
-    if (!a.projects.length) {
-      $('projectsCard').style.display = 'none';
-    } else {
-      $('projectsCard').style.display = 'block';
+    const showProjects = state.project === '' && a.projects.length > 1;
+    $('projectsCard').style.display = showProjects ? 'block' : 'none';
+    if (showProjects) {
       $('projectsTable').innerHTML = `<table>
-        <thead><tr><th>Project</th><th class="num">Pages</th><th class="num">Rules</th><th class="num">Decisions</th><th class="num">Gotchas</th><th class="num">Handoffs</th><th class="num">Ops</th></tr></thead>
+        <thead><tr><th>Project</th><th class="num">Notes</th><th class="num">Handoffs</th><th class="num">Calls</th></tr></thead>
         <tbody>${a.projects.map((p) => `
           <tr class="clickable" data-pid="${esc(p.project_id)}">
-            <td class="mono" style="font-size:12.5px"><strong>${esc(p.project_id)}</strong>${p.project_id === state.defaultProject ? ' <span class="badge badge-project">cwd</span>' : ''}</td>
+            <td class="mono" style="font-size:12px">${esc(p.project_id)}${p.project_id === state.defaultProject ? ' <span class="badge">cwd</span>' : ''}</td>
             <td class="num">${p.total_pages}</td>
-            <td class="num">${p.rules}</td>
-            <td class="num">${p.decisions}</td>
-            <td class="num">${p.gotchas}</td>
             <td class="num">${p.pending_handoffs > 0 ? `<span class="badge badge-warn">${p.pending_handoffs}</span>` : '0'}</td>
             <td class="num"><strong>${p.usage_ops}</strong></td>
           </tr>
@@ -1206,18 +1073,18 @@ tr.clickable:hover td { background: var(--surface-2); }
       return;
     }
     const maxVal = Math.max(1, ...daily.map((d) => d.brief + d.search + d.read + d.write + d.handoff));
-    const W = Math.max(480, daily.length * 20 + 44);
-    const H = 165;
-    const padL = 30, padR = 10, padT = 10, padB = 24;
+    const W = Math.max(460, daily.length * 18 + 40);
+    const H = 152;
+    const padL = 28, padR = 8, padT = 10, padB = 22;
     const chartW = W - padL - padR;
     const chartH = H - padT - padB;
     const step = chartW / daily.length;
-    const barW = Math.max(5, Math.min(16, step - 4));
+    const barW = Math.max(5, Math.min(14, step - 4));
     const series = [
-      { key: 'brief', color: 'var(--accent)' },
-      { key: 'search', color: 'var(--cyan)' },
-      { key: 'read', color: 'var(--green)' },
-      { key: 'write', color: 'var(--purple)' },
+      { key: 'brief', color: 'var(--bar-1)' },
+      { key: 'search', color: 'var(--bar-2)' },
+      { key: 'read', color: 'var(--bar-3)' },
+      { key: 'write', color: 'var(--green)' },
       { key: 'handoff', color: 'var(--amber)' },
     ];
 
@@ -1226,7 +1093,7 @@ tr.clickable:hover td { background: var(--surface-2); }
       const y = padT + (chartH * i) / 2;
       const val = Math.round(maxVal * (1 - i / 2));
       svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="2,3" />`;
-      svg += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="var(--text-dim)" font-size="10" font-family="var(--mono)">${val}</text>`;
+      svg += `<text x="${padL - 6}" y="${y + 3}" text-anchor="end" fill="var(--text-dim)" font-size="10" font-family="var(--mono)">${val}</text>`;
     }
 
     const labelEvery = Math.max(1, Math.ceil(daily.length / 7));
@@ -1244,7 +1111,7 @@ tr.clickable:hover td { background: var(--surface-2); }
         }
       }
       if (idx % labelEvery === 0 || idx === daily.length - 1) {
-        svg += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--text-dim)" font-size="10" font-family="var(--mono)">${esc(d.day.slice(5))}</text>`;
+        svg += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="var(--text-dim)" font-size="10" font-family="var(--mono)">${esc(d.day.slice(5))}</text>`;
       }
       svg += '</g>';
     });
@@ -1252,7 +1119,7 @@ tr.clickable:hover td { background: var(--surface-2); }
     $('dailyChart').innerHTML = svg;
   }
 
-  // ---- Memories (Unified RRF Search + Two-Pane Browser) ----
+  // ---- Memories ----
   async function runLiveSearch() {
     const q = state.memQuery.trim();
     if (!q) {
@@ -1276,20 +1143,19 @@ tr.clickable:hover td { background: var(--surface-2); }
 
   function renderMemoriesList() {
     if (!state.overview) return;
+    $('previewBriefBtn').classList.toggle('active', state.showingBrief);
 
     const isSearch = state.memQuery.trim().length > 0 && Array.isArray(state.searchHits);
-    $('searchModeTag').textContent = isSearch ? 'RRF search (read-only)' : '';
-
     if (isSearch) {
       let hits = state.searchHits.slice();
       if (state.memKind !== 'all') hits = hits.filter((h) => h.kind === state.memKind);
       $('explorerCount').textContent = `${hits.length} matches`;
       if (!hits.length) {
-        $('pageList').innerHTML = '<div class="empty-state">No memories match this search query.</div>';
+        $('pageList').innerHTML = '<div class="empty-state">No matches.</div>';
         return;
       }
       $('pageList').innerHTML = hits.map((h) => {
-        const sel = state.selectedPage && state.selectedPage.ref === h.page_ref && (state.selectedPage.project || '') === (h.project_id || '');
+        const sel = !state.showingBrief && state.selectedPage && state.selectedPage.ref === h.page_ref && (state.selectedPage.project || '') === (h.project_id || '');
         return `
           <button class="list-card ${sel ? 'selected' : ''}" data-ref="${esc(h.page_ref)}" data-proj="${esc(h.project_id || '')}" type="button">
             <div class="list-card-top">
@@ -1298,8 +1164,8 @@ tr.clickable:hover td { background: var(--surface-2); }
             </div>
             <div class="list-card-sum">${esc(h.snippet)}</div>
             <div class="list-card-foot">
-              ${scopeBadge(h.scope)} ${kindBadge(h.kind)}
-              <span class="mono" style="font-size:11px;color:var(--text-dim)">${esc(h.page_ref)}</span>
+              <span class="badge">${esc(h.scope)}</span>
+              <span class="badge">${esc(h.kind)}</span>
             </div>
           </button>
         `;
@@ -1324,20 +1190,19 @@ tr.clickable:hover td { background: var(--surface-2); }
       return b.updated_at.localeCompare(a.updated_at);
     });
 
-    $('explorerCount').textContent = `${pages.length} of ${state.overview.pages.length} memories`;
+    $('explorerCount').textContent = `${pages.length} of ${state.overview.pages.length} notes`;
     if (!pages.length) {
-      $('pageList').innerHTML = '<div class="empty-state">No memories match the current filters.</div>';
+      $('pageList').innerHTML = '<div class="empty-state">No notes match filters.</div>';
       return;
     }
 
-    // Auto-select first memory if nothing selected yet on Memories tab
-    if (state.activeTab === 'memories' && !state.selectedPage && pages.length) {
+    if (state.activeTab === 'memories' && !state.showingBrief && !state.selectedPage && pages.length) {
       inspectPage(pages[0].project_id || '', pages[0].page_ref);
       return;
     }
 
     $('pageList').innerHTML = pages.map((p) => {
-      const sel = state.selectedPage && state.selectedPage.ref === p.page_ref && (state.selectedPage.project || '') === (p.project_id || '');
+      const sel = !state.showingBrief && state.selectedPage && state.selectedPage.ref === p.page_ref && (state.selectedPage.project || '') === (p.project_id || '');
       return `
         <button class="list-card ${sel ? 'selected' : ''}" data-ref="${esc(p.page_ref)}" data-proj="${esc(p.project_id || '')}" type="button">
           <div class="list-card-top">
@@ -1346,7 +1211,8 @@ tr.clickable:hover td { background: var(--surface-2); }
           </div>
           <div class="list-card-sum">${esc(p.summary)}</div>
           <div class="list-card-foot">
-            ${scopeBadge(p.scope)} ${kindBadge(p.kind)}
+            <span class="badge">${esc(p.scope)}</span>
+            <span class="badge">${esc(p.kind)}</span>
             ${p.is_expired ? '<span class="badge badge-err">expired</span>' : ''}
             ${p.broken_links.length ? `<span class="badge badge-err">${p.broken_links.length} broken</span>` : ''}
           </div>
@@ -1363,70 +1229,117 @@ tr.clickable:hover td { background: var(--surface-2); }
   }
 
   async function inspectPage(projectId, pageRef) {
+    state.showingBrief = false;
     state.selectedPage = { project: projectId || state.project || state.defaultProject, ref: pageRef };
     renderMemoriesList();
     try {
       const data = await apiGet('/api/page' + qs({ project: state.selectedPage.project, ref: pageRef }));
       renderPageDetail($('pageInspector'), data, false);
     } catch (err) {
-      $('pageInspector').innerHTML = `<div class="empty-pane"><div class="empty-pane-title">Failed to load memory</div><div>${esc(err.message)}</div></div>`;
+      $('pageInspector').innerHTML = `<div class="empty-pane"><div class="empty-pane-title">Failed to load note</div><div>${esc(err.message)}</div></div>`;
     }
+  }
+
+  async function loadBriefInInspector() {
+    state.showingBrief = true;
+    renderMemoriesList();
+    const pid = state.project || state.defaultProject;
+    try {
+      state.brief = await apiGet('/api/brief' + qs({ project: pid, max_chars: state.briefBudget }));
+      renderBriefInInspector();
+    } catch (err) {
+      $('pageInspector').innerHTML = `<div class="empty-pane"><div class="empty-pane-title">Briefing error</div><div>${esc(err.message)}</div></div>`;
+    }
+  }
+
+  function renderBriefInInspector() {
+    const b = state.brief;
+    if (!b) return;
+    const st = b.briefing.stats;
+    const fillCls = b.utilization_pct >= 95 ? 'danger' : (b.utilization_pct >= 80 ? 'warn' : '');
+    const bodyHtml = state.briefRaw
+      ? `<pre class="md-raw">${esc(b.briefing.rendered)}</pre>`
+      : `<div class="md-body">${renderMarkdown(b.briefing.rendered)}</div>`;
+
+    $('pageInspector').innerHTML = `
+      <div class="card-head" style="margin-bottom:10px">
+        <div>
+          <h2 style="margin:0;font-size:17px">Session Briefing</h2>
+          <div class="mono muted-meta" style="margin-top:2px">${esc(b.briefing.project_id)} · ${fmtNum(st.chars)} / ${fmtNum(st.max_chars)} chars (${b.utilization_pct.toFixed(1)}%) · ~${fmtNum(b.estimated_tokens)} tok</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <input id="briefBudgetRange" type="range" min="1500" max="20000" step="500" value="${state.briefBudget}" style="width:90px">
+          <button id="briefModeBtn" class="btn" type="button">${state.briefRaw ? 'Rendered' : 'Raw'}</button>
+          <button id="briefCopyBtn" class="btn" type="button">Copy</button>
+        </div>
+      </div>
+      <div class="progress-bar" style="margin-bottom:14px"><div class="progress-fill ${fillCls}" style="width:${Math.min(100, b.utilization_pct)}%"></div></div>
+      ${bodyHtml}
+    `;
+
+    $('briefBudgetRange').addEventListener('change', (e) => {
+      state.briefBudget = Number(e.target.value) || 6000;
+      loadBriefInInspector();
+    });
+    $('briefModeBtn').addEventListener('click', () => {
+      state.briefRaw = !state.briefRaw;
+      renderBriefInInspector();
+    });
+    $('briefCopyBtn').addEventListener('click', () => copyText(b.briefing.rendered));
   }
 
   function renderPageDetail(container, d, compact) {
     const p = d.page;
     const outLinks = d.outgoing_links.length
       ? d.outgoing_links.map((l) => l.exists
-          ? `<button class="btn btn-sm link-jump" data-ref="${esc(l.resolved_ref)}" data-proj="${esc(l.resolved_project_id || '')}" type="button">→ ${esc(l.resolved_title || l.resolved_ref)}</button>`
+          ? `<button class="btn link-jump" data-ref="${esc(l.resolved_ref)}" data-proj="${esc(l.resolved_project_id || '')}" type="button">→ ${esc(l.resolved_title || l.resolved_ref)}</button>`
           : `<span class="badge badge-err">broken: ${esc(l.raw)}</span>`
         ).join('')
-      : '<span class="card-hint">None</span>';
+      : '<span class="muted-meta">None</span>';
 
     const backlinks = d.backlinks.length
-      ? d.backlinks.map((b) => `<button class="btn btn-sm link-jump" data-ref="${esc(b.page_ref)}" data-proj="${esc(b.project_id || '')}" type="button">← ${esc(b.title)}</button>`).join('')
-      : '<span class="card-hint">None</span>';
+      ? d.backlinks.map((b) => `<button class="btn link-jump" data-ref="${esc(b.page_ref)}" data-proj="${esc(b.project_id || '')}" type="button">← ${esc(b.title)}</button>`).join('')
+      : '<span class="muted-meta">None</span>';
 
     const bodyHtml = state.pageRaw && !compact
       ? `<pre class="md-raw">${esc(p.body)}</pre>`
       : `<div class="md-body">${renderMarkdown(p.body)}</div>`;
 
     container.innerHTML = `
-      <div class="card-head" style="margin-bottom:10px">
+      <div class="card-head" style="margin-bottom:8px">
         <div style="min-width:0">
           <h2 style="margin:0;font-size:${compact ? '15px' : '18px'};line-height:1.3">${esc(p.title)}</h2>
-          <div class="mono" style="font-size:11.5px;color:var(--text-dim);margin-top:3px;word-break:break-all">${esc(p.page_ref)}${p.project_id ? ` · ${esc(p.project_id)}` : ''}</div>
+          <div class="mono muted-meta" style="margin-top:3px;word-break:break-all">${esc(p.page_ref)}${p.project_id ? ` · ${esc(p.project_id)}` : ''}</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
           ${compact
-            ? `<button class="btn btn-sm open-in-mem" type="button">Open</button><button class="btn btn-sm close-drawer" type="button">✕</button>`
-            : `<button class="btn btn-sm copy-ref-btn" type="button">Copy Ref</button><button class="btn btn-sm toggle-raw-btn" type="button">${state.pageRaw ? 'Rendered' : 'Raw'}</button>`
+            ? `<button class="btn open-in-mem" type="button">Open</button><button class="btn close-drawer" type="button">✕</button>`
+            : `<button class="btn copy-ref-btn" type="button">Copy ref</button><button class="btn toggle-raw-btn" type="button">${state.pageRaw ? 'Rendered' : 'Raw'}</button>`
           }
         </div>
       </div>
 
       <div class="pill-list" style="margin-bottom:10px">
-        ${scopeBadge(p.scope)} ${kindBadge(p.kind)}
+        <span class="badge">${esc(p.scope)}</span>
+        <span class="badge">${esc(p.kind)}</span>
         <span class="badge">${d.read_count} reads</span>
-        <span class="badge">${d.search_hit_count} hits</span>
         <span class="badge">${fmtBytes(d.size_bytes)}</span>
-        <span class="badge">updated ${esc(fmtRel(p.updated_at))}</span>
-        ${p.expires_at ? `<span class="badge ${d.is_expired ? 'badge-err' : 'badge-warn'}">expires ${esc(p.expires_at)}</span>` : ''}
+        <span class="badge">${esc(fmtRel(p.updated_at))}</span>
+        ${p.expires_at ? `<span class="badge ${d.is_expired ? 'badge-err' : 'badge-warn'}">exp ${esc(p.expires_at)}</span>` : ''}
+        ${(p.tags || []).map((t) => `<span class="badge">#${esc(t)}</span>`).join('')}
       </div>
 
-      ${(p.tags && p.tags.length) ? `<div class="pill-list" style="margin-bottom:10px">${p.tags.map((t) => `<span class="badge">#${esc(t)}</span>`).join('')}</div>` : ''}
-
       <div class="summary-callout">${esc(p.summary)}</div>
-
       ${bodyHtml}
 
       <hr class="divider">
       <div style="display:grid;gap:12px">
         <div>
-          <div class="scope-label" style="margin-bottom:6px">Outgoing Links (${d.outgoing_links.length})</div>
+          <div class="section-label">Links (${d.outgoing_links.length})</div>
           <div class="pill-list">${outLinks}</div>
         </div>
         <div>
-          <div class="scope-label" style="margin-bottom:6px">Backlinks (${d.backlinks.length})</div>
+          <div class="section-label">Backlinks (${d.backlinks.length})</div>
           <div class="pill-list">${backlinks}</div>
         </div>
       </div>
@@ -1434,16 +1347,10 @@ tr.clickable:hover td { background: var(--surface-2); }
 
     const copyBtn = container.querySelector('.copy-ref-btn');
     if (copyBtn) copyBtn.addEventListener('click', () => copyText(p.page_ref));
-
     const rawBtn = container.querySelector('.toggle-raw-btn');
-    if (rawBtn) rawBtn.addEventListener('click', () => {
-      state.pageRaw = !state.pageRaw;
-      renderPageDetail(container, d, compact);
-    });
-
+    if (rawBtn) rawBtn.addEventListener('click', () => { state.pageRaw = !state.pageRaw; renderPageDetail(container, d, compact); });
     const openBtn = container.querySelector('.open-in-mem');
     if (openBtn) openBtn.addEventListener('click', () => openPageInMemories(p.project_id || state.project, p.page_ref));
-
     const closeBtn = container.querySelector('.close-drawer');
     if (closeBtn) closeBtn.addEventListener('click', closeGraphDrawer);
 
@@ -1462,7 +1369,7 @@ tr.clickable:hover td { background: var(--surface-2); }
     inspectPage(projectId, pageRef);
   }
 
-  // ---- Knowledge Graph ----
+  // ---- Graph ----
   async function loadGraph() {
     try {
       state.graph = await apiGet('/api/graph' + qs({ project: state.project }));
@@ -1479,7 +1386,7 @@ tr.clickable:hover td { background: var(--surface-2); }
 
   async function previewGraphNode(projectId, pageRef) {
     $('graphShell').classList.add('with-drawer');
-    $('graphDrawer').innerHTML = '<div class="empty-state">Loading memory...</div>';
+    $('graphDrawer').innerHTML = '<div class="empty-state">Loading...</div>';
     try {
       const data = await apiGet('/api/page' + qs({ project: projectId || state.project || state.defaultProject, ref: pageRef }));
       renderPageDetail($('graphDrawer'), data, true);
@@ -1494,20 +1401,18 @@ tr.clickable:hover td { background: var(--surface-2); }
     const tip = $('graphTooltip');
     if (!g || !g.nodes.length) {
       $('graphStats').textContent = '0 nodes';
-      svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="var(--text-muted)" font-size="14">No memories to visualize in this scope.</text>';
+      svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="var(--text-dim)" font-size="13">No notes in this scope.</text>';
       return;
     }
 
-    const filteredNodes = state.graphKind === 'all'
-      ? g.nodes
-      : g.nodes.filter((n) => n.kind === state.graphKind);
+    const filteredNodes = state.graphKind === 'all' ? g.nodes : g.nodes.filter((n) => n.kind === state.graphKind);
     const keepIds = new Set(filteredNodes.map((n) => n.id));
     const resolvedEdges = g.edges.filter((e) => e.resolved && keepIds.has(e.from) && keepIds.has(e.to));
     const brokenEdges = g.edges.filter((e) => !e.resolved && keepIds.has(e.from));
     $('graphStats').textContent = `${filteredNodes.length} nodes · ${resolvedEdges.length} links${brokenEdges.length ? ` · ${brokenEdges.length} broken` : ''}`;
 
     if (!filteredNodes.length) {
-      svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="var(--text-muted)" font-size="14">No nodes match this filter.</text>';
+      svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="var(--text-dim)" font-size="13">No nodes match filter.</text>';
       return;
     }
 
@@ -1517,19 +1422,19 @@ tr.clickable:hover td { background: var(--surface-2); }
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const kindColor = {
-      rule: 'var(--amber)', decision: 'var(--accent)', gotcha: 'var(--red)',
-      note: 'var(--cyan)', pattern: 'var(--purple)', tool: 'var(--green)',
+      rule: 'var(--amber)', decision: 'var(--bar-1)', gotcha: 'var(--red)',
+      note: 'var(--bar-2)', pattern: 'var(--bar-3)', tool: 'var(--green)',
     };
 
     const nodes = filteredNodes.map((n, idx) => {
       const angle = (2 * Math.PI * idx) / filteredNodes.length;
-      const rad = Math.min(W, H) * 0.33;
+      const rad = Math.min(W, H) * 0.32;
       return {
         ...n,
         x: W / 2 + Math.cos(angle) * rad,
         y: H / 2 + Math.sin(angle) * rad,
         vx: 0, vy: 0,
-        r: Math.min(20, 8 + Math.sqrt(n.reads + n.in_degree + n.out_degree) * 2.3),
+        r: Math.min(18, 8 + Math.sqrt(n.reads + n.in_degree + n.out_degree) * 2.2),
       };
     });
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -1537,28 +1442,24 @@ tr.clickable:hover td { background: var(--surface-2); }
       .map((e) => ({ source: byId.get(e.from), target: byId.get(e.to) }))
       .filter((e) => e.source && e.target);
 
-    for (let iter = 0; iter < 140; iter++) {
+    for (let iter = 0; iter < 130; iter++) {
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
           const a = nodes[i], b = nodes[j];
-          const dx = b.x - a.x || 0.1;
-          const dy = b.y - a.y || 0.1;
+          const dx = b.x - a.x || 0.1, dy = b.y - a.y || 0.1;
           const dist2 = dx * dx + dy * dy + 25;
-          const force = 2600 / dist2;
           const d = Math.sqrt(dist2);
-          const fx = (dx / d) * force, fy = (dy / d) * force;
-          a.vx -= fx; a.vy -= fy;
-          b.vx += fx; b.vy += fy;
+          const f = 2400 / dist2;
+          const fx = (dx / d) * f, fy = (dy / d) * f;
+          a.vx -= fx; a.vy -= fy; b.vx += fx; b.vy += fy;
         }
       }
       for (const l of links) {
-        const dx = l.target.x - l.source.x;
-        const dy = l.target.y - l.source.y;
+        const dx = l.target.x - l.source.x, dy = l.target.y - l.source.y;
         const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        const f = (d - 115) * 0.04;
+        const f = (d - 110) * 0.04;
         const fx = (dx / d) * f, fy = (dy / d) * f;
-        l.source.vx += fx; l.source.vy += fy;
-        l.target.vx -= fx; l.target.vy -= fy;
+        l.source.vx += fx; l.source.vy += fy; l.target.vx -= fx; l.target.vy -= fy;
       }
       for (const n of nodes) {
         n.vx += (W / 2 - n.x) * 0.008;
@@ -1571,10 +1472,10 @@ tr.clickable:hover td { background: var(--surface-2); }
 
     let out = `<defs><marker id="arrow" viewBox="0 0 10 10" refX="18" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)"/></marker></defs>`;
     for (const l of links) {
-      out += `<line class="g-edge" data-from="${esc(l.source.id)}" data-to="${esc(l.target.id)}" x1="${l.source.x.toFixed(1)}" y1="${l.source.y.toFixed(1)}" x2="${l.target.x.toFixed(1)}" y2="${l.target.y.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#arrow)" opacity="0.65" />`;
+      out += `<line class="g-edge" data-from="${esc(l.source.id)}" data-to="${esc(l.target.id)}" x1="${l.source.x.toFixed(1)}" y1="${l.source.y.toFixed(1)}" x2="${l.target.x.toFixed(1)}" y2="${l.target.y.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#arrow)" opacity="0.65" />`;
     }
     for (const n of nodes) {
-      const col = kindColor[n.kind] || 'var(--accent)';
+      const col = kindColor[n.kind] || 'var(--bar-2)';
       const stroke = n.expired ? 'var(--red)' : 'var(--bg)';
       out += `<g class="g-node" data-id="${esc(n.id)}" data-ref="${esc(n.page_ref)}" data-proj="${esc(n.project_id || '')}" style="cursor:pointer">`;
       if (n.scope === 'global') {
@@ -1592,11 +1493,11 @@ tr.clickable:hover td { background: var(--surface-2); }
     svg.querySelectorAll('.g-node').forEach((el) => {
       const node = byId.get(el.dataset.id);
       el.addEventListener('mouseenter', (e) => {
-        tip.innerHTML = `<strong>${esc(node.title)}</strong><div class="mono" style="font-size:11px;color:var(--text-dim)">${esc(node.page_ref)}</div><div style="margin-top:5px">${scopeBadge(node.scope)} ${kindBadge(node.kind)}</div><div style="margin-top:5px;font-size:11px;color:var(--text-muted)">${node.reads} reads · ${node.in_degree} in · ${node.out_degree} out</div>`;
+        tip.innerHTML = `<strong>${esc(node.title)}</strong><div class="mono muted-meta">${esc(node.page_ref)}</div><div style="margin-top:4px"><span class="badge">${esc(node.scope)}</span> <span class="badge">${esc(node.kind)}</span></div><div class="muted-meta" style="margin-top:4px">${node.reads} reads · ${node.in_degree} in · ${node.out_degree} out</div>`;
         tip.style.display = 'block';
         const box = $('graphBox').getBoundingClientRect();
-        tip.style.left = Math.min(box.width - 250, Math.max(10, e.clientX - box.left + 12)) + 'px';
-        tip.style.top = Math.min(box.height - 100, Math.max(10, e.clientY - box.top + 12)) + 'px';
+        tip.style.left = Math.min(box.width - 245, Math.max(10, e.clientX - box.left + 12)) + 'px';
+        tip.style.top = Math.min(box.height - 95, Math.max(10, e.clientY - box.top + 12)) + 'px';
         svg.querySelectorAll('.g-edge').forEach((edge) => {
           const hit = edge.dataset.from === node.id || edge.dataset.to === node.id;
           edge.setAttribute('opacity', hit ? '1' : '0.12');
@@ -1615,64 +1516,36 @@ tr.clickable:hover td { background: var(--surface-2); }
     });
   }
 
-  // ---- Briefing ----
-  async function loadBrief() {
-    const maxChars = $('briefBudgetRange').value;
-    const pid = state.project || state.defaultProject;
-    try {
-      state.brief = await apiGet('/api/brief' + qs({ project: pid, max_chars: maxChars }));
-      renderBrief();
-    } catch (err) {
-      $('briefBody').innerHTML = `<div class="empty-state">Failed to compile briefing: ${esc(err.message)}</div>`;
-    }
-  }
-
-  function renderBrief() {
-    const b = state.brief;
-    if (!b) return;
-    const st = b.briefing.stats;
-    const fillCls = b.utilization_pct >= 95 ? 'danger' : (b.utilization_pct >= 80 ? 'warn' : '');
-    $('briefMeta').innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:12.5px">
-        <span class="mono"><strong>${esc(b.briefing.project_id)}</strong></span>
-        <span class="mono" style="color:var(--text-muted)">${fmtNum(st.chars)} / ${fmtNum(st.max_chars)} chars (${b.utilization_pct.toFixed(1)}%) · ~${fmtNum(b.estimated_tokens)} tokens</span>
-      </div>
-      <div class="progress-bar"><div class="progress-fill ${fillCls}" style="width:${Math.min(100, b.utilization_pct)}%"></div></div>
-      <div class="pill-list" style="margin-top:10px">
-        <span class="badge">${st.project_pages} project pages</span>
-        <span class="badge">${st.global_rules} global rules</span>
-        <span class="badge">${st.pending_handoffs} pending handoffs</span>
-        ${b.sections.map((s) => `<span class="badge">${esc(s.name)}: ${fmtNum(s.chars)}c</span>`).join('')}
-      </div>
-    `;
-    $('briefModeBtn').textContent = state.briefRaw ? 'Rendered' : 'Raw';
-    $('briefBody').innerHTML = state.briefRaw
-      ? `<pre class="md-raw">${esc(b.briefing.rendered)}</pre>`
-      : `<div class="md-body">${renderMarkdown(b.briefing.rendered)}</div>`;
-  }
-
-  // ---- Sessions & Handoffs (Two-Pane) ----
+  // ---- Sessions / Handoffs / Activity ----
   function renderSessionsView() {
     const ad = state.adoption;
     const ho = state.overview && state.overview.handoffs;
 
-    if (ad) {
+    const isActivity = state.sessionMode === 'activity';
+    $('sessionsSplitWrap').style.display = isActivity ? 'none' : 'block';
+    $('activityWrap').style.display = isActivity ? 'block' : 'none';
+
+    if (isActivity) {
+      const total = state.overview ? state.overview.effective_usage.total_ops : 0;
+      $('sessionsSubMeta').textContent = `${fmtNum(total)} calls`;
+      renderEvents();
+      return;
+    }
+
+    $('platformAdoptionCards').style.display = state.sessionMode === 'sessions' ? 'grid' : 'none';
+    $('sessionFilters').style.display = state.sessionMode === 'sessions' ? 'grid' : 'none';
+
+    if (state.sessionMode === 'sessions') {
+      if (!ad) return;
+      $('sessionsSubMeta').textContent = `${ad.sessions_using_memory}/${ad.sessions_scanned} used memory`;
       $('platformAdoptionCards').innerHTML = ad.by_platform.map((p) => `
-        <div class="stat-card" style="cursor:default;transform:none">
-          <div class="stat-label">${esc(p.platform)} adoption (${ad.window_days}d)</div>
+        <div class="stat-card" style="cursor:default">
+          <div class="stat-label">${esc(p.platform)}</div>
           <div class="stat-val">${esc(fmtPct(p.adoption_rate_pct))}</div>
           <div class="stat-meta">${p.sessions_using_memory}/${p.sessions_scanned} sessions · ${p.total_memory_calls} calls</div>
         </div>
       `).join('');
-    }
 
-    $('sessionFilters').style.display = state.sessionMode === 'sessions' ? 'flex' : 'none';
-    if (ho) {
-      $('handoffsSummary').textContent = `${ho.pending} pending · ${ho.accepted} accepted`;
-    }
-
-    if (state.sessionMode === 'sessions') {
-      if (!ad) return;
       const pf = $('adoptionPlatformFilter').value;
       const uf = $('adoptionUsedFilter').value;
       let list = ad.sessions.slice();
@@ -1682,7 +1555,7 @@ tr.clickable:hover td { background: var(--surface-2); }
       $('sessionListCount').textContent = `${list.length} of ${ad.sessions.length} sessions`;
 
       if (!list.length) {
-        $('sessionList').innerHTML = '<div class="empty-state">No observed sessions match the current filters.</div>';
+        $('sessionList').innerHTML = '<div class="empty-state">No sessions match filter.</div>';
         return;
       }
 
@@ -1692,13 +1565,13 @@ tr.clickable:hover td { background: var(--surface-2); }
         return `
           <button class="list-card ${sel ? 'selected' : ''}" data-idx="${idx}" data-key="${esc(key)}" type="button">
             <div class="list-card-top">
-              <div class="list-card-title mono" style="font-size:12.5px">${esc(s.session_id.slice(0, 22))}</div>
+              <div class="list-card-title mono" style="font-size:12px">${esc(s.session_id.slice(0, 22))}</div>
               <div class="list-card-stat">${fmtRel(s.modified_at)}</div>
             </div>
-            <div class="list-card-sum mono" style="font-size:11.5px">${esc(s.project_id || s.workspace || 'unknown workspace')}</div>
+            <div class="list-card-sum mono" style="font-size:11px">${esc(s.project_id || s.workspace || 'unknown')}</div>
             <div class="list-card-foot">
               <span class="badge">${esc(s.platform)}</span>
-              ${s.used_memory ? `<span class="badge badge-ok">${s.memory_calls.total} calls</span>` : '<span class="badge">no memory</span>'}
+              ${s.used_memory ? `<span class="badge badge-ok">${s.memory_calls.total} calls</span>` : '<span class="badge">none</span>'}
             </div>
           </button>
         `;
@@ -1720,10 +1593,11 @@ tr.clickable:hover td { background: var(--surface-2); }
       return;
     }
 
-    // Handoffs mode
+    // Handoffs
+    $('sessionsSubMeta').textContent = ho ? `${ho.pending} pending · ${ho.accepted} accepted` : '';
     if (!ho || !ho.items.length) {
       $('sessionListCount').textContent = '0 handoffs';
-      $('sessionList').innerHTML = '<div class="empty-state">No inter-agent handoffs in this scope.</div>';
+      $('sessionList').innerHTML = '<div class="empty-state">No handoffs in this scope.</div>';
       return;
     }
     $('sessionListCount').textContent = `${ho.items.length} handoffs`;
@@ -1741,7 +1615,6 @@ tr.clickable:hover td { background: var(--surface-2); }
           <div class="list-card-foot">
             <span class="badge ${stCls}">${esc(h.status)}</span>
             ${h.from_agent ? `<span class="badge">${esc(h.from_agent)}</span>` : ''}
-            <span class="mono" style="font-size:11px;color:var(--text-dim)">${esc(h.project_id)}</span>
           </div>
         </button>
       `;
@@ -1755,6 +1628,11 @@ tr.clickable:hover td { background: var(--surface-2); }
         renderHandoffDetail(h);
       });
     });
+
+    if (!state.selectedSessionKey && state.activeTab === 'sessions' && ho.items.length) {
+      state.selectedSessionKey = `h:${ho.items[0].id}`;
+      renderHandoffDetail(ho.items[0]);
+    }
   }
 
   function renderSessionDetail(s) {
@@ -1762,17 +1640,17 @@ tr.clickable:hover td { background: var(--surface-2); }
     $('sessionInspector').innerHTML = `
       <div class="card-head">
         <div>
-          <h2 style="margin:0;font-size:16px" class="mono">${esc(s.session_id)}</h2>
-          <div class="card-hint" style="margin-top:3px">Last active ${esc(fmtTs(s.modified_at))}</div>
+          <h2 style="margin:0;font-size:15px" class="mono">${esc(s.session_id)}</h2>
+          <div class="muted-meta" style="margin-top:3px">${esc(fmtTs(s.modified_at))}</div>
         </div>
-        <span class="badge ${s.used_memory ? 'badge-ok' : ''}">${s.used_memory ? `MEMORY USED (${c.total})` : 'NO MEMORY CALLS'}</span>
+        <span class="badge ${s.used_memory ? 'badge-ok' : ''}">${s.used_memory ? `${c.total} calls` : 'no memory'}</span>
       </div>
-      <div class="pill-list" style="margin-bottom:16px">
+      <div class="pill-list" style="margin-bottom:14px">
         <span class="badge">${esc(s.platform)}</span>
-        <span class="badge badge-project">${esc(s.project_id || 'unknown project')}</span>
+        <span class="badge">${esc(s.project_id || 'unknown')}</span>
       </div>
-      ${s.workspace ? `<div style="margin-bottom:16px"><div class="scope-label" style="margin-bottom:4px">Workspace</div><div class="mono" style="font-size:12.5px;color:var(--text-muted);word-break:break-all">${esc(s.workspace)}</div></div>` : ''}
-      <div class="scope-label" style="margin-bottom:8px">Memory Tool Breakdown</div>
+      ${s.workspace ? `<div style="margin-bottom:14px"><div class="section-label">Workspace</div><div class="mono muted-meta" style="word-break:break-all">${esc(s.workspace)}</div></div>` : ''}
+      <div class="section-label">Tool Breakdown</div>
       <table>
         <thead><tr><th>Tool</th><th class="num">Calls</th></tr></thead>
         <tbody>
@@ -1789,8 +1667,8 @@ tr.clickable:hover td { background: var(--surface-2); }
   function renderHandoffDetail(h) {
     const stCls = h.status === 'pending' ? 'badge-warn' : (h.status === 'accepted' ? 'badge-ok' : 'badge-err');
     const stepsHtml = (h.next_steps && h.next_steps.length)
-      ? `<ul style="padding-left:18px;margin:6px 0">${h.next_steps.map((s) => `<li style="margin:4px 0">${esc(s)}</li>`).join('')}</ul>`
-      : '<div class="card-hint">No next steps listed.</div>';
+      ? `<ul style="padding-left:18px;margin:6px 0">${h.next_steps.map((s) => `<li style="margin:3px 0">${esc(s)}</li>`).join('')}</ul>`
+      : '<div class="muted-meta">None</div>';
     const filesHtml = (h.files && h.files.length)
       ? `<div class="pill-list">${h.files.map((f) => `<span class="badge mono">${esc(f)}</span>`).join('')}</div>`
       : '';
@@ -1798,30 +1676,30 @@ tr.clickable:hover td { background: var(--surface-2); }
     $('sessionInspector').innerHTML = `
       <div class="card-head">
         <div>
-          <h2 style="margin:0;font-size:17px">${esc(h.title)}</h2>
-          <div class="mono" style="font-size:11.5px;color:var(--text-dim);margin-top:3px">${esc(h.id)} · ${esc(h.project_id)}</div>
+          <h2 style="margin:0;font-size:16px">${esc(h.title)}</h2>
+          <div class="mono muted-meta" style="margin-top:3px">${esc(h.id)} · ${esc(h.project_id)}</div>
         </div>
-        <span class="badge ${stCls}">${esc(h.status.toUpperCase())}</span>
+        <span class="badge ${stCls}">${esc(h.status)}</span>
       </div>
-      <div class="pill-list" style="margin-bottom:14px">
+      <div class="pill-list" style="margin-bottom:12px">
         ${h.from_agent ? `<span class="badge">from: ${esc(h.from_agent)}</span>` : ''}
-        <span class="badge">updated ${esc(fmtRel(h.updated_at))}</span>
+        <span class="badge">${esc(fmtRel(h.updated_at))}</span>
         <span class="badge">cycle ${esc(fmtDurationMins(h.cycle_minutes))}</span>
       </div>
       <div class="summary-callout">${esc(h.summary)}</div>
-      <div class="scope-label" style="margin-bottom:4px">Next Steps</div>
+      <div class="section-label">Next Steps</div>
       ${stepsHtml}
-      ${filesHtml ? `<hr class="divider"><div class="scope-label" style="margin-bottom:6px">Files</div>${filesHtml}` : ''}
+      ${filesHtml ? `<hr class="divider"><div class="section-label">Files</div>${filesHtml}` : ''}
     `;
   }
 
-  // ---- Activity Log ----
   function renderEvents() {
     if (!state.overview) return;
-    const text = $('eventFilterText').value.trim().toLowerCase();
+    const tool = $('eventToolFilter').value;
     const src = $('eventFilterSource').value;
+    const text = $('eventFilterText').value.trim().toLowerCase();
     let evs = state.overview.recent_events.slice();
-    if (state.eventTool !== 'all') evs = evs.filter((e) => e.tool === state.eventTool);
+    if (tool !== 'all') evs = evs.filter((e) => e.tool === tool);
     if (src !== 'all') evs = evs.filter((e) => e.source === src);
     if (text) {
       evs = evs.filter((e) =>
@@ -1832,36 +1710,35 @@ tr.clickable:hover td { background: var(--surface-2); }
       );
     }
     if (!evs.length) {
-      $('eventsTable').innerHTML = '<div class="empty-state">No memory events match the current filter.</div>';
+      $('eventsTable').innerHTML = '<div class="empty-state">No events match filter.</div>';
       return;
     }
     $('eventsTable').innerHTML = `<table>
-      <thead><tr><th>When</th><th>Agent</th><th>Tool</th><th>Target / Query</th><th class="num">Result</th><th class="num">ms</th><th>Status</th></tr></thead>
+      <thead><tr><th>When</th><th>Agent</th><th>Tool</th><th>Target</th><th class="num">Result</th><th class="num">ms</th><th>Status</th></tr></thead>
       <tbody>${evs.map((e) => {
-        const target = e.query ? `"${e.query}"` : (e.page_ref || (e.action ? e.action : '—'));
+        const target = e.query ? `"${e.query}"` : (e.page_ref || e.action || '—');
         const resInfo = e.hit_count !== null && e.hit_count !== undefined
           ? `${e.hit_count} hits`
           : (e.chars_returned !== null && e.chars_returned !== undefined ? `${fmtNum(e.chars_returned)}c` : '—');
         const toolLabel = e.action ? `${e.tool.replace('memory_', '')}:${e.action}` : e.tool.replace('memory_', '');
         return `<tr>
-          <td class="mono" style="font-size:11.5px;color:var(--text-muted)" title="${esc(fmtTs(e.ts))}">${esc(fmtRel(e.ts))}</td>
-          <td><span class="badge">${esc(e.agent)}</span> <span class="badge">${esc(e.source)}</span></td>
+          <td class="mono muted-meta" title="${esc(fmtTs(e.ts))}">${esc(fmtRel(e.ts))}</td>
+          <td><span class="badge">${esc(e.agent)}</span></td>
           <td class="mono" style="font-size:12px"><strong>${esc(toolLabel)}</strong></td>
-          <td class="mono" style="font-size:12px;color:var(--text-muted)">${esc(target)}</td>
+          <td class="mono muted-meta" style="font-size:12px">${esc(target)}</td>
           <td class="num" style="font-size:12px">${esc(resInfo)}</td>
-          <td class="num" style="font-size:12px;color:var(--text-dim)">${e.duration_ms ?? '—'}</td>
-          <td>${e.ok ? '<span class="badge badge-ok">OK</span>' : '<span class="badge badge-err">ERR</span>'}</td>
+          <td class="num muted-meta" style="font-size:12px">${e.duration_ms ?? '—'}</td>
+          <td>${e.ok ? '<span class="badge badge-ok">ok</span>' : '<span class="badge badge-err">err</span>'}</td>
         </tr>`;
       }).join('')}</tbody>
     </table>`;
   }
 
-  // ---- Navigation & Hash Deep Linking ----
+  // ---- Navigation ----
   function switchTab(tab, updateHash = true) {
-    if (!VIEW_META[tab]) tab = 'dashboard';
+    if (!VIEW_TITLES[tab]) tab = 'dashboard';
     state.activeTab = tab;
-    $('viewTitle').textContent = VIEW_META[tab].title;
-    $('viewSub').textContent = VIEW_META[tab].sub;
+    $('viewTitle').textContent = VIEW_TITLES[tab];
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === `view-${tab}`));
     if (updateHash && location.hash !== `#${tab}`) {
@@ -1869,20 +1746,18 @@ tr.clickable:hover td { background: var(--surface-2); }
     }
     if (tab === 'memories') renderMemoriesList();
     if (tab === 'graph') loadGraph();
-    if (tab === 'brief') loadBrief();
     if (tab === 'sessions') renderSessionsView();
   }
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
-
   window.addEventListener('hashchange', () => {
     const h = location.hash.replace(/^#/, '').split('/')[0];
-    if (VIEW_META[h]) switchTab(h, false);
+    if (VIEW_TITLES[h]) switchTab(h, false);
   });
 
-  // ---- Control Bindings ----
+  // ---- Bindings ----
   $('projectSelect').addEventListener('change', (e) => {
     state.project = e.target.value;
     state.selectedPage = null;
@@ -1892,7 +1767,7 @@ tr.clickable:hover td { background: var(--surface-2); }
     state.days = Number(e.target.value) || 30;
     loadAll();
   });
-  $('refreshBtn').addEventListener('click', () => loadAll());
+  $('refreshBtn').addEventListener('click', loadAll);
 
   $('autoRefreshBtn').addEventListener('click', () => {
     state.autoRefresh = !state.autoRefresh;
@@ -1902,15 +1777,18 @@ tr.clickable:hover td { background: var(--surface-2); }
     if (state.autoRefresh) state.autoTimer = setInterval(loadAll, 10000);
   });
 
-  const savedTheme = localStorage.getItem('am-web-theme') || 'dark';
-  document.documentElement.setAttribute('data-theme', savedTheme);
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    $('themeBtn').textContent = theme === 'dark' ? 'Light' : 'Dark';
+  }
+  applyTheme(localStorage.getItem('am-web-theme') || 'dark');
   $('themeBtn').addEventListener('click', () => {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
+    applyTheme(next);
     localStorage.setItem('am-web-theme', next);
   });
 
-  // Memories search & filter chips
+  // Memories controls
   $('memSearchInput').addEventListener('input', (e) => {
     state.memQuery = e.target.value;
     const hasText = state.memQuery.trim().length > 0;
@@ -1932,67 +1810,37 @@ tr.clickable:hover td { background: var(--surface-2); }
     $('searchKbd').style.display = 'inline-block';
     renderMemoriesList();
   });
-
-  $('scopeChips').querySelectorAll('.chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.memScope = btn.dataset.scope;
-      $('scopeChips').querySelectorAll('.chip').forEach((b) => b.classList.toggle('active', b === btn));
-      if (state.memQuery.trim()) runLiveSearch();
-      else renderMemoriesList();
-    });
+  $('filterScope').addEventListener('change', (e) => {
+    state.memScope = e.target.value;
+    if (state.memQuery.trim()) runLiveSearch(); else renderMemoriesList();
   });
-  $('kindChips').querySelectorAll('.chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.memKind = btn.dataset.kind;
-      $('kindChips').querySelectorAll('.chip').forEach((b) => b.classList.toggle('active', b === btn));
-      renderMemoriesList();
-    });
-  });
+  $('filterKind').addEventListener('change', (e) => { state.memKind = e.target.value; renderMemoriesList(); });
   $('filterHealth').addEventListener('change', (e) => { state.memHealth = e.target.value; renderMemoriesList(); });
   $('sortPages').addEventListener('change', (e) => { state.memSort = e.target.value; renderMemoriesList(); });
+  $('previewBriefBtn').addEventListener('click', () => {
+    if (state.showingBrief && state.selectedPage) inspectPage(state.selectedPage.project, state.selectedPage.ref);
+    else loadBriefInInspector();
+  });
 
   // Graph controls
-  $('graphKindChips').querySelectorAll('.chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.graphKind = btn.dataset.gkind;
-      $('graphKindChips').querySelectorAll('.chip').forEach((b) => b.classList.toggle('active', b === btn));
-      renderGraph();
-    });
-  });
+  $('graphKindFilter').addEventListener('change', (e) => { state.graphKind = e.target.value; renderGraph(); });
   $('graphRelayoutBtn').addEventListener('click', renderGraph);
 
-  // Brief controls
-  $('briefBudgetRange').addEventListener('input', (e) => { $('briefBudgetVal').textContent = e.target.value; });
-  $('briefBudgetRange').addEventListener('change', loadBrief);
-  $('briefModeBtn').addEventListener('click', () => { state.briefRaw = !state.briefRaw; renderBrief(); });
-  $('briefCopyBtn').addEventListener('click', () => { if (state.brief) copyText(state.brief.briefing.rendered); });
-
-  // Sessions & Handoffs controls
-  $('sessionModeChips').querySelectorAll('.chip').forEach((btn) => {
+  // Sessions controls
+  $('sessionModeSwitch').querySelectorAll('.seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.sessionMode = btn.dataset.smode;
       state.selectedSessionKey = null;
-      $('sessionModeChips').querySelectorAll('.chip').forEach((b) => b.classList.toggle('active', b === btn));
+      $('sessionModeSwitch').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
       renderSessionsView();
     });
   });
-  ['adoptionPlatformFilter', 'adoptionUsedFilter'].forEach((id) => {
-    $(id).addEventListener('change', renderSessionsView);
-  });
-
-  // Activity controls
-  $('eventToolChips').querySelectorAll('.chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.eventTool = btn.dataset.tool;
-      $('eventToolChips').querySelectorAll('.chip').forEach((b) => b.classList.toggle('active', b === btn));
-      renderEvents();
-    });
-  });
+  ['adoptionPlatformFilter', 'adoptionUsedFilter'].forEach((id) => $(id).addEventListener('change', renderSessionsView));
+  ['eventToolFilter', 'eventFilterSource'].forEach((id) => $(id).addEventListener('change', renderEvents));
   $('eventFilterText').addEventListener('input', renderEvents);
-  $('eventFilterSource').addEventListener('change', renderEvents);
 
   // Keyboard shortcuts
-  const TAB_KEYS = ['dashboard', 'memories', 'graph', 'brief', 'sessions', 'activity'];
+  const TAB_KEYS = ['dashboard', 'memories', 'graph', 'sessions'];
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     const inInput = tag === 'input' || tag === 'textarea' || tag === 'select';
@@ -2008,14 +1856,13 @@ tr.clickable:hover td { background: var(--surface-2); }
       $('memSearchInput').focus();
     } else if (e.key === 'r') {
       loadAll();
-    } else if (e.key >= '1' && e.key <= '6') {
+    } else if (e.key >= '1' && e.key <= '4') {
       switchTab(TAB_KEYS[Number(e.key) - 1]);
     }
   });
 
-  // Initial route from URL hash
   const initialHash = location.hash.replace(/^#/, '').split('/')[0];
-  if (VIEW_META[initialHash]) switchTab(initialHash, false);
+  if (VIEW_TITLES[initialHash]) switchTab(initialHash, false);
   loadAll();
 })();
 </script>
