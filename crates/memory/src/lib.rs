@@ -5,14 +5,23 @@
 //! Zero network dependencies; all writes stay strictly within the configured
 //! vault directory and isolated Antigravity bundle directory.
 
+pub mod analytics;
 pub mod brief;
 pub mod bundle;
 pub mod db;
 pub mod mcp;
 pub mod model;
 pub mod project;
+pub mod telemetry;
 pub mod vault;
 
+pub use analytics::{
+    AgentUsage, BacklinkRef, BriefInspection, BriefSectionStat, DEFAULT_ANALYTICS_DAYS,
+    DailyActivity, EffectiveUsageSummary, GraphData, GraphEdge, GraphNode, HandoffInsight,
+    HandoffsAnalytics, HealthSummary, InventorySummary, KindCounts, PageDetail, PageInsight,
+    ProjectSummary, QueryStat, ResolvedLink, TagCount, ToolCounts, VaultAnalytics,
+    build_analytics_snapshot, build_graph, build_handoffs_analytics, inspect_brief, inspect_page,
+};
 pub use brief::{
     BriefStats, Briefing, DEFAULT_BRIEF_MAX_CHARS, MAX_BRIEF_MAX_CHARS, MIN_BRIEF_MAX_CHARS,
     build_brief,
@@ -34,17 +43,20 @@ pub use project::{
     agy_bundle_dir_from_env, default_agy_bundle_dir, default_vault_dir, normalize_git_remote_url,
     resolve_project_id, vault_dir_from_env,
 };
+pub use telemetry::{UsageDb, UsageEvent, UsageEventInput, UsageSource, normalize_agent_label};
 pub use vault::{DiskFile, Vault};
 
 use std::path::PathBuf;
 
-/// High-level facade coordinating the Markdown `Vault` and SQLite `IndexDb`.
+/// High-level facade coordinating the Markdown `Vault`, SQLite `IndexDb`,
+/// and persistent usage telemetry `UsageDb`.
 ///
-/// Used identically by both the stdio MCP server and the CLI subcommands.
+/// Used identically by the stdio MCP server, CLI subcommands, and local web UI.
 #[derive(Debug)]
 pub struct MemoryStore {
     vault: Vault,
     db: IndexDb,
+    usage: UsageDb,
 }
 
 impl MemoryStore {
@@ -55,9 +67,12 @@ impl MemoryStore {
             .map_err(|e| format!("failed to create vault directory '{}': {e}", root.display()))?;
         let index_path = root.join("index.sqlite");
         let db = IndexDb::open(&index_path)?;
+        let usage_path = root.join("usage.sqlite");
+        let usage = UsageDb::open(&usage_path)?;
         Ok(Self {
             vault: Vault::new(root),
             db,
+            usage,
         })
     }
 
@@ -69,6 +84,49 @@ impl MemoryStore {
     /// Returns a reference to the underlying SQLite index.
     pub fn db(&self) -> &IndexDb {
         &self.db
+    }
+
+    /// Returns a reference to the underlying usage telemetry database.
+    pub fn usage(&self) -> &UsageDb {
+        &self.usage
+    }
+
+    /// Records a memory usage event (best-effort; never fails core memory operations).
+    pub fn record_usage(&self, input: &UsageEventInput) -> Result<(), String> {
+        self.usage.record(input)
+    }
+
+    /// Computes a complete vault & effective-usage analytics snapshot.
+    pub fn analytics_snapshot(
+        &self,
+        project_filter: Option<&str>,
+        window_days: usize,
+    ) -> Result<VaultAnalytics, String> {
+        build_analytics_snapshot(self, project_filter, window_days)
+    }
+
+    /// Builds the interactive knowledge link graph for `project_filter` (or all projects).
+    pub fn graph(&self, project_filter: Option<&str>) -> Result<GraphData, String> {
+        build_graph(self, project_filter)
+    }
+
+    /// Compiles a live briefing inspection with section breakdown and budget utilization.
+    pub fn inspect_brief(
+        &self,
+        project_id: &str,
+        max_chars: usize,
+    ) -> Result<BriefInspection, String> {
+        inspect_brief(self, project_id, max_chars)
+    }
+
+    /// Loads a page together with resolved links, backlinks, and usage history (read-only).
+    pub fn inspect_page(&self, project_id: &str, page_ref: &str) -> Result<PageDetail, String> {
+        inspect_page(self, project_id, page_ref)
+    }
+
+    /// Lists all project IDs present in the vault.
+    pub fn list_projects(&self) -> Result<Vec<String>, String> {
+        self.vault.list_projects()
     }
 
     /// Incrementally synchronizes `_global/` and `projects/<project_id>/` into SQLite.

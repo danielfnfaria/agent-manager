@@ -192,6 +192,19 @@ impl Vault {
         project_id: &str,
         scope_filter: SearchScope,
     ) -> Result<Vec<Page>, String> {
+        Ok(self
+            .list_pages_with_sizes(project_id, scope_filter)?
+            .into_iter()
+            .map(|(page, _)| page)
+            .collect())
+    }
+
+    /// Lists all pages matching `scope_filter` along with their on-disk byte size.
+    pub fn list_pages_with_sizes(
+        &self,
+        project_id: &str,
+        scope_filter: SearchScope,
+    ) -> Result<Vec<(Page, usize)>, String> {
         validate_project_id(project_id)?;
         let files = self
             .scan_disk_files(project_id)
@@ -208,11 +221,73 @@ impl Vault {
                 continue;
             }
             let page = self.parse_disk_file(&file)?;
-            pages.push(page);
+            pages.push((page, file.size_bytes.max(0) as usize));
         }
 
-        pages.sort_by(|a, b| a.meta.page_ref.cmp(&b.meta.page_ref));
+        pages.sort_by(|a, b| a.0.meta.page_ref.cmp(&b.0.meta.page_ref));
         Ok(pages)
+    }
+
+    /// Lists all project identifiers present under `<vault>/projects/`.
+    pub fn list_projects(&self) -> Result<Vec<String>, String> {
+        let projects_root = self.root.join("projects");
+        if !projects_root.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut projects = Vec::new();
+        let entries = fs::read_dir(&projects_root)
+            .map_err(|e| format!("failed to read projects directory: {e}"))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(pid) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if pid.starts_with('.') || validate_project_id(pid).is_err() {
+                continue;
+            }
+            projects.push(pid.to_owned());
+        }
+        projects.sort();
+        Ok(projects)
+    }
+
+    /// Lists every page across `_global/` and all projects along with its on-disk byte size.
+    pub fn list_all_pages_with_sizes(&self) -> Result<Vec<(Page, usize)>, String> {
+        let files = self
+            .scan_all_disk_files()
+            .map_err(|e| format!("failed to scan vault: {e}"))?;
+        let mut pages = Vec::with_capacity(files.len());
+        for file in files {
+            let page = self.parse_disk_file(&file)?;
+            pages.push((page, file.size_bytes.max(0) as usize));
+        }
+        pages.sort_by(|a, b| {
+            a.0.meta
+                .project_id
+                .cmp(&b.0.meta.project_id)
+                .then_with(|| a.0.meta.page_ref.cmp(&b.0.meta.page_ref))
+        });
+        Ok(pages)
+    }
+
+    /// Returns `true` if the target page already exists on disk.
+    pub fn page_exists(&self, project_id: &str, scope: Scope, kind: Kind, slug: &str) -> bool {
+        let Ok(path) = self.page_path(
+            scope,
+            if scope == Scope::Project {
+                Some(project_id)
+            } else {
+                None
+            },
+            kind,
+            slug,
+        ) else {
+            return false;
+        };
+        path.is_file()
     }
 
     /// Creates a new pending handoff under `projects/<project_id>/_handoffs/<id>.md`.

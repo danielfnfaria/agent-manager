@@ -25,6 +25,7 @@ panic-test = ["monitor/panic-test"]
 monitor-domain = { path = "../monitor-domain" }
 monitor = { path = "../monitor" }
 memory = { path = "../memory" }
+memory-web = { path = "../memory-web" }
 ratatui = "0.30"
 crossterm = "0.29"
 toml = "0.8"

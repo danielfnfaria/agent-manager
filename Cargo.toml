@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/monitor-domain", "crates/monitor", "crates/memory", "crates/cli"]
+members = ["crates/monitor-domain", "crates/monitor", "crates/memory", "crates/memory-web", "crates/cli"]
 
 [workspace.package]
 # Edition 2024: stable since Rust 1.85.

@@ -23,7 +23,7 @@ This session has the `agent-memory` MCP server attached exposing 5 tools (`memor
 ";
 
 /// Builds the MCP server CLI arguments shared across agent integrations.
-fn mcp_args(project_dir: &Path, vault_dir: Option<&Path>) -> Vec<String> {
+fn mcp_args(project_dir: &Path, vault_dir: Option<&Path>, agent: &str) -> Vec<String> {
     let mut args = vec![
         "memory".to_owned(),
         "mcp".to_owned(),
@@ -34,6 +34,8 @@ fn mcp_args(project_dir: &Path, vault_dir: Option<&Path>) -> Vec<String> {
         args.push("--vault".to_owned());
         args.push(vault.to_string_lossy().into_owned());
     }
+    args.push("--agent".to_owned());
+    args.push(agent.to_owned());
     args
 }
 
@@ -48,7 +50,7 @@ pub fn build_claude_mcp_json(
             "agent-memory": {
                 "type": "stdio",
                 "command": bin_path.to_string_lossy(),
-                "args": mcp_args(project_dir, vault_dir),
+                "args": mcp_args(project_dir, vault_dir, "claude"),
             }
         }
     });
@@ -70,7 +72,7 @@ pub fn build_opencode_config_json(
         .unwrap_or_default();
 
     let mut command = vec![bin_path.to_string_lossy().into_owned()];
-    command.extend(mcp_args(project_dir, vault_dir));
+    command.extend(mcp_args(project_dir, vault_dir, "opencode"));
 
     let entry = json!({
         "type": "local",
@@ -121,7 +123,7 @@ pub fn materialize_agy_bundle(
         "mcpServers": {
             "agent-memory": {
                 "command": bin_path.to_string_lossy(),
-                "args": mcp_args(project_dir, vault_dir),
+                "args": mcp_args(project_dir, vault_dir, "agy"),
             }
         }
     }))

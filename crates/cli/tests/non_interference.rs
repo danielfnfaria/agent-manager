@@ -147,6 +147,44 @@ fn non_interference_no_network_in_own_code() {
     }
 }
 
+#[test]
+fn non_interference_memory_web_loopback_only_no_network_crates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let crate_dir = root.join("crates/memory-web");
+    let text = fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap();
+    let manifest: toml::Table = text.parse().unwrap();
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(deps) = manifest.get(table).and_then(|v| v.as_table()) {
+            for name in NETWORK_CRATES {
+                assert!(
+                    !deps.contains_key(name),
+                    "crates/memory-web/Cargo.toml: direct network crate in [{table}]: {name}"
+                );
+            }
+        }
+    }
+    let mut rust_sources = Vec::new();
+    sources(&crate_dir.join("src"), &mut rust_sources);
+    assert!(!rust_sources.is_empty());
+    let forbidden_outbound = [
+        ["Tcp", "Stream::connect"].concat(),
+        ["Udp", "Socket"].concat(),
+        ["0.0", ".0.0"].concat(),
+        ["Ipv4Addr::", "UNSPECIFIED"].concat(),
+        ["Ipv6Addr::", "UNSPECIFIED"].concat(),
+    ];
+    for file in rust_sources {
+        let src = fs::read_to_string(&file).unwrap();
+        for p in &forbidden_outbound {
+            assert!(
+                !src.contains(p.as_str()),
+                "{}: uses forbidden outbound/non-loopback pattern {p}",
+                file.display()
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 const NO_NETWORK_PROFILE: &str = "(version 1)(allow default)(deny network*)";
 

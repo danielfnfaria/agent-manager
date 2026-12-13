@@ -835,3 +835,125 @@ fn launch_dry_run_memory_injection_for_all_agents_and_config_defaults() {
         "{cfg_overridden_out}"
     );
 }
+
+#[test]
+fn memory_web_help_and_arg_validation() {
+    let help = binary().args(["memory", "--help"]).output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("web [--project DIR]"), "{help_text}");
+
+    let web_help = binary().args(["memory", "web", "--help"]).output().unwrap();
+    assert_eq!(web_help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&web_help.stdout).contains("127.0.0.1"));
+
+    let mcp_help = binary().args(["mcp", "--help"]).output().unwrap();
+    assert_eq!(mcp_help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&mcp_help.stdout).contains("--agent NAME"));
+
+    let bad_port = binary()
+        .args(["memory", "web", "--port", "not-a-port"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_port.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_port.stderr).contains("invalid --port"));
+}
+
+#[test]
+fn memory_cli_and_mcp_record_usage_telemetry() {
+    let tmp = TempDir::new();
+    let project = tmp.path().join("telemetry-repo");
+    let vault = tmp.path().join("vault");
+    let config_dir = tmp.path().join("config");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+
+    // Run CLI write + search + read + brief.
+    let w = binary()
+        .args([
+            "memory",
+            "write",
+            "--project",
+            &project.to_string_lossy(),
+            "--vault",
+            &vault.to_string_lossy(),
+            "--kind",
+            "note",
+            "--slug",
+            "telemetry-check",
+            "--title",
+            "Telemetry Check",
+            "--summary",
+            "Verify CLI telemetry recording.",
+            "--body",
+            "Recorded in usage.sqlite.",
+        ])
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", &config_dir)
+        .output()
+        .unwrap();
+    assert_eq!(w.status.code(), Some(0));
+
+    let s = binary()
+        .args([
+            "memory",
+            "search",
+            "--project",
+            &project.to_string_lossy(),
+            "--vault",
+            &vault.to_string_lossy(),
+            "telemetry",
+        ])
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", &config_dir)
+        .output()
+        .unwrap();
+    assert_eq!(s.status.code(), Some(0));
+
+    // Run MCP with explicit `--agent agy`.
+    let responses = run_mcp_session(
+        &[
+            "mcp",
+            "--project",
+            &project.to_string_lossy(),
+            "--vault",
+            &vault.to_string_lossy(),
+            "--agent",
+            "agy",
+        ],
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "memory_brief", "arguments": {} }
+            }),
+        ],
+        &[
+            ("HOME", &tmp.path().to_string_lossy()),
+            ("XDG_CONFIG_HOME", &config_dir.to_string_lossy()),
+        ],
+        &[],
+    );
+    assert_eq!(responses.len(), 2);
+
+    // Inspect recorded telemetry via MemoryStore.
+    let store = memory::MemoryStore::open(&vault).unwrap();
+    let project_id = memory::resolve_project_id(&project);
+    let snap = store.analytics_snapshot(Some(&project_id), 30).unwrap();
+    assert_eq!(snap.effective_usage.cli_ops, 2);
+    assert_eq!(snap.effective_usage.mcp_ops, 1);
+    assert!(
+        snap.effective_usage
+            .by_agent
+            .iter()
+            .any(|a| a.agent == "agy" && a.briefs == 1)
+    );
+    assert!(
+        snap.effective_usage
+            .by_agent
+            .iter()
+            .any(|a| a.agent == "cli" && a.writes == 1 && a.searches == 1)
+    );
+}

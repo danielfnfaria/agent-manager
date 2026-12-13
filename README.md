@@ -65,6 +65,7 @@ agent-manager monitor --auto             # explicit subcommand alias for the TUI
 agent-manager launch --memory claude     # launch in tmux with ephemeral memory MCP attached
 agent-manager memory brief               # print the project's deterministic session briefing
 agent-manager memory search "sqlite wal" # hybrid FTS5 + tags + link-graph RRF search
+agent-manager memory web --open          # open the read-only loopback memory & effective-usage web UI
 agent-manager mcp --project .            # run the 5-tool stdio MCP server directly
 agent-manager --headless --duration 10   # text-only monitor summary without a TUI
 ```
@@ -72,8 +73,8 @@ agent-manager --headless --duration 10   # text-only monitor summary without a T
 ```text
 usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
        agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
-       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR]
-       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|handoff> [OPTIONS]
+       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]
+       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]
        agent-manager tmux-toggle [PANE_ID]
        agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
        agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]
@@ -92,6 +93,7 @@ All curated Markdown files live in a single local vault (default `$XDG_DATA_HOME
 ```text
 ~/.local/share/agent-manager/memory/
 ├── index.sqlite                  # derived WAL + FTS5 + tags + link-graph index (rebuildable)
+├── usage.sqlite                  # local MCP/CLI usage telemetry (preserved across index rebuilds)
 ├── _global/                      # cross-project knowledge
 │   ├── _rules/                   # durable personal preferences/rules (included in brief)
 │   ├── patterns/                 # reusable engineering patterns
@@ -122,6 +124,7 @@ All curated Markdown files live in a single local vault (default `$XDG_DATA_HOME
 
 ```sh
 agent-manager memory path
+agent-manager memory web [--port 7878] [--open] [--days 30]
 agent-manager memory brief [--max-chars 6000]
 agent-manager memory search [--scope all|project|global] [--limit 10] <query...>
 agent-manager memory read project:decisions/mcp-stdio.md
@@ -133,6 +136,20 @@ agent-manager memory handoff create --title "Finish retry policy" --summary "Cor
 agent-manager memory handoff list
 agent-manager memory handoff accept [ID]
 ```
+
+### Local Memory & Effective Usage Web UI (`agent-manager memory web`)
+
+Launch a read-only, loopback-only (`127.0.0.1`) web dashboard with zero external network dependencies or CDN requests to inspect your memory vault and measure how effectively agents actually use it:
+
+```sh
+agent-manager memory web --open              # binds to http://127.0.0.1:7878 and opens your browser
+agent-manager memory web --port 9000 --days 14
+```
+
+- **Effective Usage KPIs & Telemetry (`usage.sqlite`):** Tracks every MCP and CLI memory call (`brief`, `search`, `read`, `write`, `delete`, `handoff`) per project and agent (`claude`, `agy`, `opencode`, `cli`), computing effective coverage (% of active pages actually read), search hit rate, **search → read funnel conversion**, daily activity trends, and brief character budget efficiency.
+- **Knowledge Gaps & Memory Health:** Surfaces zero-result queries agents searched for, never-read/cold pages, expired pages, orphan pages (0 links), and broken `[[links]]`.
+- **Interactive Explorer, Live RRF Search & Knowledge Graph:** Browse and filter curated Markdown pages with clickable outgoing links and backlinks, test live hybrid RRF search (read-only without inflating usage metrics), inspect deterministic briefing budgets, and explore the interactive SVG link graph.
+- **Read-Only Session Adoption Cross-Reference:** Inspects recent Claude Code, Antigravity CLI, and OpenCode sessions strictly read-only to measure session adoption rates per platform alongside inter-agent handoff acceptance and cycle times.
 
 ---
 
@@ -228,20 +245,21 @@ Run `agent-manager --help` to see all available `[themes.<name>]` color keys (na
 ### Rules that do not bend
 
 - **Strictly read-only over agent data.** Never creates, modifies, or deletes anything under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never opens Antigravity's SQLite WAL databases). Enforced by static source audits and runtime non-interference tests.
-- **Zero network access.** No network crates and no `std::net` across all workspace crates; verified statically and at runtime under `sandbox-exec (deny network*)`.
+- **Zero outbound network access.** `monitor-domain`, `monitor`, `memory`, and `cli` have zero network crates and no `std::net` (verified statically and at runtime under `sandbox-exec (deny network*)`). The optional `memory-web` dashboard lives in its own isolated crate binding strictly to loopback `127.0.0.1` using only `std::net::TcpListener` with zero external HTTP/network crates.
 - **No invented progress / missing fields stay unknown.** Color is never the sole carrier of state.
 - **Accurate token accounting.** Deduplicates repeated `message.id` usage entries instead of double-counting streaming lines.
 
 ### Workspace layout
 
-Four modular crates enforcing strict boundaries at compile and lint time:
+Five modular crates enforcing strict boundaries at compile and lint time:
 
 | Crate | Responsibility | Invariants |
 | --- | --- | --- |
 | `crates/monitor-domain/` | Monitor events, fold, tree, session, log, state. | **Pure**: no I/O, no clock, no terminal (`clippy.toml` + `dependency_direction` test). |
-| `crates/monitor/` | Strictly read-only transcript observer, discovery, headless summary, config, and TUI. | **Read-only** static audit over `crates/monitor/src`. |
-| `crates/memory/` | Curated Markdown vault (`_global` + `projects/<id>`), SQLite WAL/FTS5/graph index, deterministic briefing, handoffs, agent bundle helpers, and 5-tool stdio MCP server. | Zero network, zero external LLM calls; writes strictly inside vault / `agy-bundle`. |
-| `crates/cli/` | `agent-manager` binary, unified CLI parser, `launch [--memory]` tmux orchestration, `tmux-*` helpers, and `memory`/`mcp` commands. | Thin orchestration over `monitor` and `memory`. |
+| `crates/monitor/` | Strictly read-only transcript observer, discovery, session memory-adoption scanner, headless summary, config, and TUI. | **Read-only** static audit over `crates/monitor/src`. |
+| `crates/memory/` | Curated Markdown vault (`_global` + `projects/<id>`), SQLite WAL/FTS5/graph index, persistent usage telemetry (`usage.sqlite`), analytics, deterministic briefing, handoffs, agent bundle helpers, and 5-tool stdio MCP server. | Zero network, zero external LLM calls; writes strictly inside vault / `agy-bundle`. |
+| `crates/memory-web/` | Isolated loopback-only (`127.0.0.1`) HTTP/1.1 server and offline embedded SPA for inspecting memory and effective usage. | Zero external network crates, zero outbound sockets, strictly read-only APIs (`GET`/`HEAD` only). |
+| `crates/cli/` | `agent-manager` binary, unified CLI parser, `launch [--memory]` tmux orchestration, `tmux-*` helpers, and `memory`/`mcp` commands. | Thin orchestration over `monitor`, `memory`, and `memory-web`. |
 
 ---
 

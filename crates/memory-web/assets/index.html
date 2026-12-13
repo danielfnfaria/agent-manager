@@ -1,0 +1,1478 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-manager · Memory &amp; Effective Usage</title>
+<style>
+:root {
+  --bg: #0c0f14;
+  --surface: #131822;
+  --surface-2: #19202e;
+  --surface-3: #20293a;
+  --border: #263144;
+  --border-strong: #34435d;
+  --text: #e6edf7;
+  --text-muted: #93a3ba;
+  --text-dim: #6c7d96;
+  --accent: #58a6ff;
+  --accent-soft: rgba(88, 166, 255, 0.14);
+  --green: #3fb950;
+  --green-soft: rgba(63, 185, 80, 0.14);
+  --amber: #d29922;
+  --amber-soft: rgba(210, 153, 34, 0.16);
+  --red: #f85149;
+  --red-soft: rgba(248, 81, 73, 0.15);
+  --purple: #bc8cff;
+  --purple-soft: rgba(188, 140, 255, 0.15);
+  --cyan: #39c5cf;
+  --cyan-soft: rgba(57, 197, 207, 0.14);
+  --radius: 10px;
+  --radius-sm: 6px;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+}
+html[data-theme="light"] {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #eef2f7;
+  --border: #dce3ec;
+  --border-strong: #c2ccd9;
+  --text: #161d29;
+  --text-muted: #4b5a6e;
+  --text-dim: #6f7f94;
+  --accent: #0969da;
+  --accent-soft: rgba(9, 105, 218, 0.1);
+  --green: #1a7f37;
+  --green-soft: rgba(26, 127, 55, 0.11);
+  --amber: #9a6700;
+  --amber-soft: rgba(154, 103, 0, 0.12);
+  --red: #cf222e;
+  --red-soft: rgba(207, 34, 46, 0.11);
+  --purple: #8250df;
+  --purple-soft: rgba(130, 80, 223, 0.11);
+  --cyan: #0e7c86;
+  --cyan-soft: rgba(14, 124, 134, 0.11);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, select, input { font-family: inherit; font-size: 13px; color: var(--text); }
+code, pre, .mono { font-family: var(--mono); }
+
+.topbar {
+  position: sticky; top: 0; z-index: 40;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand-mark {
+  width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center;
+  background: var(--accent-soft); border: 1px solid var(--accent); color: var(--accent);
+  font-family: var(--mono); font-weight: 700; font-size: 13px; flex-shrink: 0;
+}
+.brand-title { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+.brand-sub { font-size: 12px; color: var(--text-muted); font-family: var(--mono); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.control-select, .control-input {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 6px 10px; outline: none;
+}
+.control-select:focus, .control-input:focus { border-color: var(--accent); }
+.btn {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 6px 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  font-weight: 500; transition: border-color 0.12s, background 0.12s;
+}
+.btn:hover { border-color: var(--border-strong); background: var(--surface-3); }
+.btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.btn-sm { padding: 3px 8px; font-size: 12px; }
+
+.nav {
+  display: flex; flex-wrap: wrap; gap: 4px; padding: 0 20px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.nav-tab {
+  background: transparent; border: none; border-bottom: 2px solid transparent;
+  padding: 10px 14px; cursor: pointer; font-weight: 600; color: var(--text-muted);
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.nav-tab:hover { color: var(--text); }
+.nav-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.tab-count {
+  font-size: 11px; font-family: var(--mono); padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text-muted);
+}
+
+.main { max-width: 1440px; margin: 0 auto; padding: 20px; }
+.section { display: none; }
+.section.active { display: block; }
+
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.kpi {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 4px;
+}
+.kpi-label { font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-value { font-size: 26px; font-weight: 700; font-family: var(--mono); letter-spacing: -0.02em; }
+.kpi-sub { font-size: 12px; color: var(--text-muted); }
+
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+@media (max-width: 980px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 16px; margin-bottom: 16px; min-width: 0;
+}
+.grid-2 .card, .grid-3 .card { margin-bottom: 0; }
+.card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.card-title { font-size: 14px; font-weight: 700; margin: 0; }
+.card-sub { font-size: 12px; color: var(--text-muted); }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 600; font-family: var(--mono);
+  padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text-muted); white-space: nowrap;
+}
+.badge-project { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.badge-global { border-color: var(--purple); background: var(--purple-soft); color: var(--purple); }
+.badge-rule { border-color: var(--amber); background: var(--amber-soft); color: var(--amber); }
+.badge-decision { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.badge-gotcha { border-color: var(--red); background: var(--red-soft); color: var(--red); }
+.badge-note { border-color: var(--cyan); background: var(--cyan-soft); color: var(--cyan); }
+.badge-pattern { border-color: var(--purple); background: var(--purple-soft); color: var(--purple); }
+.badge-tool { border-color: var(--green); background: var(--green-soft); color: var(--green); }
+.badge-ok { border-color: var(--green); background: var(--green-soft); color: var(--green); }
+.badge-warn { border-color: var(--amber); background: var(--amber-soft); color: var(--amber); }
+.badge-err { border-color: var(--red); background: var(--red-soft); color: var(--red); }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 600; background: var(--surface-2); }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--surface-2); }
+.num { text-align: right; font-family: var(--mono); }
+.table-wrap { overflow-x: auto; }
+
+.health-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.health-tile {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 12px; cursor: pointer; text-align: left; width: 100%;
+  transition: border-color 0.12s, background 0.12s;
+}
+.health-tile:hover { border-color: var(--accent); background: var(--surface-3); }
+.health-tile-num { font-size: 22px; font-weight: 700; font-family: var(--mono); }
+.health-tile-lbl { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+.chart-wrap { width: 100%; overflow-x: auto; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-muted); margin-top: 8px; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+.explorer-layout { display: grid; grid-template-columns: minmax(320px, 460px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1024px) { .explorer-layout { grid-template-columns: 1fr; } }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+.page-list { max-height: 70vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.page-item {
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;
+  background: var(--surface-2); cursor: pointer; text-align: left; width: 100%;
+}
+.page-item:hover { border-color: var(--border-strong); background: var(--surface-3); }
+.page-item.selected { border-color: var(--accent); background: var(--accent-soft); }
+.page-item-title { font-weight: 600; margin-bottom: 3px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.page-item-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; color: var(--text-muted); }
+.page-item-sum { font-size: 12px; color: var(--text-muted); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.inspector-empty { padding: 48px 20px; text-align: center; color: var(--text-muted); }
+.md-body { line-height: 1.65; word-break: break-word; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 16px 0 8px; line-height: 1.3; }
+.md-body h1 { font-size: 20px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.md-body h2 { font-size: 16px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.md-body h3 { font-size: 14px; }
+.md-body pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; overflow-x: auto; font-size: 12px; }
+.md-body code { background: var(--surface-3); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.md-body pre code { background: transparent; padding: 0; }
+.md-body blockquote { margin: 8px 0; padding: 4px 12px; border-left: 3px solid var(--accent); color: var(--text-muted); background: var(--surface-2); }
+.md-body ul { padding-left: 20px; margin: 6px 0; }
+.md-raw {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 12px; overflow-x: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
+}
+
+.progress-bar { height: 10px; background: var(--surface-3); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+.progress-fill { height: 100%; background: var(--accent); transition: width 0.2s; }
+.progress-fill.warn { background: var(--amber); }
+.progress-fill.danger { background: var(--red); }
+
+.graph-box {
+  width: 100%; height: 560px; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); overflow: hidden; position: relative;
+}
+.graph-box svg { width: 100%; height: 100%; display: block; }
+.graph-tooltip {
+  position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); padding: 8px 10px; font-size: 12px; max-width: 280px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); display: none; z-index: 10;
+}
+
+.empty-state { padding: 28px 16px; text-align: center; color: var(--text-muted); font-size: 13px; }
+.pill-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.toast {
+  position: fixed; bottom: 20px; right: 20px; z-index: 100;
+  background: var(--surface); border: 1px solid var(--accent); color: var(--text);
+  padding: 8px 14px; border-radius: var(--radius-sm); font-size: 12px; font-family: var(--mono);
+  opacity: 0; pointer-events: none; transition: opacity 0.18s;
+}
+.toast.show { opacity: 1; }
+.status-bar { font-size: 12px; color: var(--text-dim); font-family: var(--mono); margin-top: 8px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">M</div>
+    <div>
+      <div class="brand-title">agent-manager · Memory &amp; Effective Usage</div>
+      <div class="brand-sub" id="vaultPathLabel">loading vault...</div>
+    </div>
+  </div>
+  <div class="controls">
+    <select id="projectSelect" class="control-select" title="Filter by project"></select>
+    <select id="daysSelect" class="control-select" title="Analytics lookback window">
+      <option value="7">Last 7 days</option>
+      <option value="14">Last 14 days</option>
+      <option value="30" selected>Last 30 days</option>
+      <option value="90">Last 90 days</option>
+    </select>
+    <button id="autoRefreshBtn" class="btn" type="button" title="Toggle 10s auto-refresh">Auto: OFF</button>
+    <button id="refreshBtn" class="btn" type="button">Refresh</button>
+    <button id="themeBtn" class="btn" type="button" title="Toggle light/dark theme">Theme</button>
+  </div>
+</header>
+
+<nav class="nav" role="tablist">
+  <button class="nav-tab active" data-tab="overview" type="button">Overview &amp; Usage</button>
+  <button class="nav-tab" data-tab="explorer" type="button">Explorer &amp; Search <span class="tab-count" id="tabPagesCount">0</span></button>
+  <button class="nav-tab" data-tab="graph" type="button">Knowledge Graph</button>
+  <button class="nav-tab" data-tab="brief" type="button">Briefing Inspector</button>
+  <button class="nav-tab" data-tab="adoption" type="button">Handoffs &amp; Sessions <span class="tab-count" id="tabHandoffsCount">0</span></button>
+  <button class="nav-tab" data-tab="events" type="button">Usage Log <span class="tab-count" id="tabEventsCount">0</span></button>
+</nav>
+
+<main class="main">
+  <!-- OVERVIEW TAB -->
+  <section id="tab-overview" class="section active">
+    <div class="kpi-grid" id="kpiGrid"></div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Daily Memory Activity</h2>
+          <span class="card-sub" id="activitySummary"></span>
+        </div>
+        <div class="chart-wrap" id="dailyChart"></div>
+        <div class="chart-legend">
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--accent)"></span>Brief</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--cyan)"></span>Search</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--green)"></span>Read</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--purple)"></span>Write</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--amber)"></span>Handoff</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Usage by Agent &amp; Channel</h2>
+          <span class="card-sub" id="channelSplit"></span>
+        </div>
+        <div class="table-wrap" id="agentTable"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Memory Health &amp; Curation Signals</h2>
+        <span class="card-sub">Click any signal to filter pages in the Explorer</span>
+      </div>
+      <div class="health-strip" id="healthStrip"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Most Referenced Pages</h2>
+          <span class="card-sub">Ranked by reads &amp; search appearances</span>
+        </div>
+        <div class="table-wrap" id="topPagesTable"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Knowledge Gaps (Zero-Result Queries)</h2>
+          <span class="card-sub">Agent searches that returned 0 hits</span>
+        </div>
+        <div class="table-wrap" id="zeroQueriesTable"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Projects in Vault</h2>
+        <span class="card-sub">Click a project to focus dashboard metrics</span>
+      </div>
+      <div class="table-wrap" id="projectsTable"></div>
+    </div>
+  </section>
+
+  <!-- EXPLORER TAB -->
+  <section id="tab-explorer" class="section">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Live Hybrid RRF Search</h2>
+        <span class="badge badge-ok">READ-ONLY PREVIEW · DOES NOT AFFECT USAGE METRICS</span>
+      </div>
+      <div class="filter-bar">
+        <input id="rrfQuery" class="control-input" style="flex:1;min-width:240px" placeholder="Search memory via FTS5 BM25 + tags + 1-hop link expansion..." />
+        <select id="rrfScope" class="control-select">
+          <option value="all">Scope: All</option>
+          <option value="project">Scope: Project</option>
+          <option value="global">Scope: Global</option>
+        </select>
+        <button id="rrfClearBtn" class="btn" type="button">Clear</button>
+      </div>
+      <div id="rrfResults"></div>
+    </div>
+
+    <div class="explorer-layout">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Curated Pages</h2>
+          <span class="card-sub" id="explorerCount"></span>
+        </div>
+        <div class="filter-bar">
+          <input id="filterText" class="control-input" style="flex:1;min-width:140px" placeholder="Filter title/ref/tag..." />
+          <select id="filterScope" class="control-select">
+            <option value="all">All scopes</option>
+            <option value="project">Project</option>
+            <option value="global">Global</option>
+          </select>
+          <select id="filterKind" class="control-select">
+            <option value="all">All kinds</option>
+            <option value="rule">rule</option>
+            <option value="decision">decision</option>
+            <option value="gotcha">gotcha</option>
+            <option value="note">note</option>
+            <option value="pattern">pattern</option>
+            <option value="tool">tool</option>
+          </select>
+          <select id="filterHealth" class="control-select">
+            <option value="all">All health</option>
+            <option value="read">Read (&gt;=1)</option>
+            <option value="unread">Never read</option>
+            <option value="expired">Expired</option>
+            <option value="orphan">Orphan (0 links)</option>
+            <option value="broken">Broken links</option>
+          </select>
+          <select id="sortPages" class="control-select">
+            <option value="reads">Sort: Reads</option>
+            <option value="hits">Sort: Search hits</option>
+            <option value="updated">Sort: Updated</option>
+            <option value="size">Sort: Size</option>
+            <option value="title">Sort: Title</option>
+          </select>
+        </div>
+        <div class="page-list" id="pageList"></div>
+      </div>
+
+      <div class="card" id="pageInspector">
+        <div class="inspector-empty">Select a page from the list, search results, or knowledge graph to inspect its Markdown, links, backlinks, and usage history.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- GRAPH TAB -->
+  <section id="tab-graph" class="section">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Knowledge Link Graph</h2>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="card-sub" id="graphStats"></span>
+          <button id="graphRelayoutBtn" class="btn btn-sm" type="button">Re-layout</button>
+        </div>
+      </div>
+      <div class="graph-box" id="graphBox">
+        <svg id="graphSvg"></svg>
+        <div class="graph-tooltip" id="graphTooltip"></div>
+      </div>
+      <div class="chart-legend" style="margin-top:10px">
+        <span class="legend-item">● Circle = project page</span>
+        <span class="legend-item">◆ Diamond = global page</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--amber)"></span>rule</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--accent)"></span>decision</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--red)"></span>gotcha</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--cyan)"></span>note</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--purple)"></span>pattern</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--green)"></span>tool</span>
+        <span class="legend-item">Node size scales with reads + connections · Click any node to open it in Explorer</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- BRIEFING TAB -->
+  <section id="tab-brief" class="section">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Deterministic Briefing Inspector</h2>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label class="card-sub" for="briefBudgetRange">Budget: <strong class="mono" id="briefBudgetVal">6000</strong> chars</label>
+          <input id="briefBudgetRange" type="range" min="1500" max="20000" step="500" value="6000">
+          <button id="briefModeBtn" class="btn btn-sm" type="button">Raw Markdown</button>
+          <button id="briefCopyBtn" class="btn btn-sm" type="button">Copy Brief</button>
+        </div>
+      </div>
+      <div id="briefMeta" style="margin-bottom:14px"></div>
+      <div id="briefBody"></div>
+    </div>
+  </section>
+
+  <!-- HANDOFFS & ADOPTION TAB -->
+  <section id="tab-adoption" class="section">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Observed Session Adoption (Read-Only Cross-Reference)</h2>
+        <span class="card-sub">Scanned read-only from ~/.claude, ~/.gemini/antigravity-cli, and ~/.local/share/opencode</span>
+      </div>
+      <div class="grid-3" id="platformAdoptionCards"></div>
+      <div class="filter-bar" style="margin-top:14px">
+        <select id="adoptionPlatformFilter" class="control-select">
+          <option value="all">All platforms</option>
+          <option value="claude">Claude Code</option>
+          <option value="agy">Antigravity CLI</option>
+          <option value="opencode">OpenCode</option>
+        </select>
+        <select id="adoptionUsedFilter" class="control-select">
+          <option value="all">All sessions</option>
+          <option value="used">Used memory only</option>
+          <option value="unused">No memory calls</option>
+        </select>
+        <span class="card-sub" id="adoptionCountLabel"></span>
+      </div>
+      <div class="table-wrap" id="adoptionSessionsTable"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Inter-Agent Handoffs</h2>
+        <span class="card-sub" id="handoffsSummary"></span>
+      </div>
+      <div class="table-wrap" id="handoffsTable"></div>
+    </div>
+  </section>
+
+  <!-- USAGE LOG TAB -->
+  <section id="tab-events" class="section">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Recent Memory Usage Events</h2>
+        <div class="filter-bar" style="margin-bottom:0">
+          <input id="eventFilterText" class="control-input" placeholder="Filter query / ref / project..." />
+          <select id="eventFilterTool" class="control-select">
+            <option value="all">All tools</option>
+            <option value="memory_brief">memory_brief</option>
+            <option value="memory_search">memory_search</option>
+            <option value="memory_read">memory_read</option>
+            <option value="memory_write">memory_write</option>
+            <option value="memory_delete">memory_delete</option>
+            <option value="memory_handoff">memory_handoff</option>
+          </select>
+          <select id="eventFilterSource" class="control-select">
+            <option value="all">MCP + CLI</option>
+            <option value="mcp">MCP only</option>
+            <option value="cli">CLI only</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap" id="eventsTable"></div>
+    </div>
+  </section>
+
+  <div class="status-bar">
+    <span id="lastUpdatedLabel">Ready</span>
+    <span>Loopback read-only dashboard · Zero external network calls</span>
+  </div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function() {
+  'use strict';
+
+  const state = {
+    project: '', // '' means All Projects
+    defaultProject: '',
+    projectInitialized: false,
+    days: 30,
+    activeTab: 'overview',
+    overview: null,
+    adoption: null,
+    graph: null,
+    brief: null,
+    briefRaw: false,
+    selectedPage: null,
+    pageRaw: false,
+    autoRefresh: false,
+    autoTimer: null,
+    searchTimer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function fmtPct(v) { return (v === null || v === undefined) ? 'n/a' : `${Number(v).toFixed(1)}%`; }
+  function fmtNum(v) { return (v === null || v === undefined) ? 'n/a' : Number(v).toLocaleString(); }
+  function fmtBytes(n) {
+    if (!n) return '0 B';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  function fmtTs(ts) {
+    if (!ts) return 'never';
+    return ts.replace('T', ' ').replace('Z', ' UTC');
+  }
+  function fmtDurationMins(mins) {
+    if (mins === null || mins === undefined) return 'n/a';
+    if (mins < 60) return `${mins.toFixed(1)}m`;
+    return `${(mins / 60).toFixed(1)}h`;
+  }
+  function showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Copied to clipboard');
+    } catch {
+      showToast('Copy failed');
+    }
+  }
+
+  function qs(params) {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== null && v !== undefined && v !== '') sp.set(k, String(v));
+    }
+    const s = sp.toString();
+    return s ? `?${s}` : '';
+  }
+
+  async function apiGet(path) {
+    const res = await fetch(path, { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function kindBadge(kind) {
+    const k = String(kind || 'note').toLowerCase();
+    return `<span class="badge badge-${esc(k)}">${esc(k)}</span>`;
+  }
+  function scopeBadge(scope) {
+    const s = String(scope || 'project').toLowerCase();
+    return `<span class="badge badge-${esc(s)}">${esc(s)}</span>`;
+  }
+
+  // Safe lightweight Markdown renderer (escapes all HTML first).
+  function renderMarkdown(md) {
+    const src = String(md || '').replace(/\r\n/g, '\n');
+    const lines = src.split('\n');
+    let html = '';
+    let inCode = false;
+    let codeBuf = [];
+    let inList = false;
+
+    const flushList = () => { if (inList) { html += '</ul>'; inList = false; } };
+    const inline = (line) => {
+      let s = esc(line);
+      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => {
+        const label = alias || target;
+        return `<a href="#" class="wiki-link mono" data-ref="${esc(target)}">[[${label}]]</a>`;
+      });
+      return s;
+    };
+
+    for (const line of lines) {
+      if (line.trim().startsWith('```')) {
+        flushList();
+        if (!inCode) {
+          inCode = true;
+          codeBuf = [];
+        } else {
+          html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`;
+          inCode = false;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+      if (line.trim() === '') {
+        flushList();
+        continue;
+      }
+      const h = line.match(/^(#{1,4})\s+(.*)$/);
+      if (h) {
+        flushList();
+        const lvl = h[1].length;
+        html += `<h${lvl}>${inline(h[2])}</h${lvl}>`;
+        continue;
+      }
+      if (line.trim().startsWith('> ')) {
+        flushList();
+        html += `<blockquote>${inline(line.trim().slice(2))}</blockquote>`;
+        continue;
+      }
+      const li = line.match(/^\s*[-*]\s+(.*)$/);
+      if (li) {
+        if (!inList) { html += '<ul>'; inList = true; }
+        html += `<li>${inline(li[1])}</li>`;
+        continue;
+      }
+      flushList();
+      html += `<p>${inline(line)}</p>`;
+    }
+    flushList();
+    if (inCode) html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`;
+    return html || '<div class="empty-state">Empty document body.</div>';
+  }
+
+  // ---- Data Loading ----
+  async function loadAll() {
+    try {
+      const overviewParams = { project: state.project, days: state.days };
+      const [ov, ad] = await Promise.all([
+        apiGet('/api/overview' + qs(overviewParams)),
+        apiGet('/api/adoption' + qs(overviewParams)),
+      ]);
+      state.defaultProject = ov.default_project_id || '';
+      if (!state.projectInitialized) {
+        state.projectInitialized = true;
+        const projects = (ov.analytics && ov.analytics.projects) || [];
+        const hasDefault = projects.some((p) => p.project_id === state.defaultProject && (p.total_pages > 0 || p.usage_ops > 0));
+        if (hasDefault && state.project === '') {
+          state.project = state.defaultProject;
+          return loadAll();
+        }
+      }
+      state.overview = ov.analytics;
+      state.adoption = ad;
+      renderTopbar();
+      renderOverview();
+      renderExplorerList();
+      renderAdoptionAndHandoffs();
+      renderEvents();
+      if (state.activeTab === 'graph') await loadGraph();
+      if (state.activeTab === 'brief') await loadBrief();
+      $('lastUpdatedLabel').textContent = `Updated ${fmtTs(state.overview.generated_at)}`;
+    } catch (err) {
+      showToast(`Load error: ${err.message}`);
+    }
+  }
+
+  function renderTopbar() {
+    const a = state.overview;
+    if (!a) return;
+    $('vaultPathLabel').textContent = a.vault_path;
+    $('tabPagesCount').textContent = a.inventory.total_pages;
+    $('tabHandoffsCount').textContent = a.handoffs.pending;
+    $('tabEventsCount').textContent = a.effective_usage.total_ops;
+
+    const sel = $('projectSelect');
+    const prev = state.project;
+    let opts = `<option value="">All Projects (${a.projects.length})</option>`;
+    for (const p of a.projects) {
+      const defMark = p.project_id === state.defaultProject ? ' (cwd)' : '';
+      opts += `<option value="${esc(p.project_id)}">${esc(p.project_id)}${defMark} · ${p.total_pages}p / ${p.usage_ops} ops</option>`;
+    }
+    sel.innerHTML = opts;
+    sel.value = prev;
+  }
+
+  // ---- Overview ----
+  function renderOverview() {
+    const a = state.overview;
+    const ad = state.adoption;
+    if (!a) return;
+    const u = a.effective_usage;
+    const inv = a.inventory;
+    const h = a.health;
+
+    const kpis = [
+      {
+        label: 'Curated Pages',
+        value: fmtNum(inv.total_pages),
+        sub: `${inv.project_pages} project · ${inv.global_pages} global · ${fmtBytes(inv.total_bytes)}`,
+      },
+      {
+        label: 'Effective Coverage',
+        value: fmtPct(u.effective_coverage_pct),
+        sub: `${h.read_pages}/${h.active_pages} active pages read at least once`,
+      },
+      {
+        label: 'Search Hit Rate',
+        value: fmtPct(u.search_hit_rate_pct),
+        sub: u.search_total > 0 ? `${u.search_with_hits} hits · ${u.search_zero_hits} zero-hit gaps` : 'No searches recorded in window',
+      },
+      {
+        label: 'Search → Read Funnel',
+        value: fmtPct(u.search_to_read_rate_pct),
+        sub: u.search_funnel_eligible > 0 ? `${u.search_funnel_converted}/${u.search_funnel_eligible} MCP searches followed by read` : 'No hit-bearing MCP searches yet',
+      },
+      {
+        label: 'Session Adoption',
+        value: ad ? fmtPct(ad.adoption_rate_pct) : 'n/a',
+        sub: ad && ad.sessions_scanned > 0 ? `${ad.sessions_using_memory}/${ad.sessions_scanned} observed sessions used memory` : 'No agent sessions in window',
+      },
+      {
+        label: 'Brief Budget Usage',
+        value: fmtPct(u.brief_avg_utilization_pct),
+        sub: u.brief_count > 0 ? `avg ${fmtNum(u.brief_avg_chars)}/${fmtNum(u.brief_avg_budget)} chars · ${u.brief_truncated_count} clipped` : 'No briefs recorded in window',
+      },
+    ];
+
+    $('kpiGrid').innerHTML = kpis.map((k) => `
+      <div class="kpi">
+        <div class="kpi-label">${esc(k.label)}</div>
+        <div class="kpi-value">${esc(k.value)}</div>
+        <div class="kpi-sub">${esc(k.sub)}</div>
+      </div>
+    `).join('');
+
+    renderDailyChart(a.daily_activity);
+
+    $('channelSplit').textContent = `MCP ${u.mcp_ops} (${u.distinct_mcp_sessions} sessions) · CLI ${u.cli_ops} · Errors ${u.error_ops}`;
+    if (!u.by_agent.length) {
+      $('agentTable').innerHTML = '<div class="empty-state">No memory tool operations recorded in this window yet. Launch an agent with <code>agent-manager launch --memory</code> or run <code>agent-manager memory ...</code>.</div>';
+    } else {
+      $('agentTable').innerHTML = `<table>
+        <thead><tr><th>Agent</th><th class="num">Total</th><th class="num">Brief</th><th class="num">Search</th><th class="num">Read</th><th class="num">Write</th><th class="num">Handoff</th><th>Last Seen</th></tr></thead>
+        <tbody>${u.by_agent.map((ag) => `
+          <tr>
+            <td><span class="badge">${esc(ag.agent)}</span></td>
+            <td class="num"><strong>${ag.total_ops}</strong></td>
+            <td class="num">${ag.briefs}</td>
+            <td class="num">${ag.searches}</td>
+            <td class="num">${ag.reads}</td>
+            <td class="num">${ag.writes}</td>
+            <td class="num">${ag.handoffs}</td>
+            <td class="mono" style="font-size:12px;color:var(--text-muted)">${esc(fmtTs(ag.last_seen))}</td>
+          </tr>
+        `).join('')}</tbody>
+      </table>`;
+    }
+
+    // Health strip
+    const healthTiles = [
+      { key: 'read', num: h.read_pages, label: 'Read Active Pages', cls: 'var(--green)' },
+      { key: 'unread', num: h.never_read_pages, label: 'Never-Read Pages', cls: h.never_read_pages > 0 ? 'var(--amber)' : 'var(--text)' },
+      { key: 'expired', num: h.expired_pages, label: 'Expired Pages', cls: h.expired_pages > 0 ? 'var(--red)' : 'var(--text)' },
+      { key: 'orphan', num: h.orphan_pages, label: 'Orphan Pages (0 links)', cls: h.orphan_pages > 0 ? 'var(--amber)' : 'var(--text)' },
+      { key: 'broken', num: h.broken_link_count, label: 'Broken Links', cls: h.broken_link_count > 0 ? 'var(--red)' : 'var(--text)' },
+    ];
+    $('healthStrip').innerHTML = healthTiles.map((t) => `
+      <button class="health-tile" data-health="${esc(t.key)}" type="button">
+        <div class="health-tile-num" style="color:${t.cls}">${t.num}</div>
+        <div class="health-tile-lbl">${esc(t.label)}</div>
+      </button>
+    `).join('');
+    $('healthStrip').querySelectorAll('.health-tile').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('filterHealth').value = btn.dataset.health;
+        switchTab('explorer');
+        renderExplorerList();
+      });
+    });
+
+    // Most referenced pages
+    const topPages = a.pages.filter((p) => p.read_count > 0 || p.search_hit_count > 0).slice(0, 12);
+    if (!topPages.length) {
+      $('topPagesTable').innerHTML = '<div class="empty-state">No page reads or search hits recorded yet.</div>';
+    } else {
+      $('topPagesTable').innerHTML = `<table>
+        <thead><tr><th>Page</th><th>Kind</th><th class="num">Reads</th><th class="num">Search Hits</th><th>Last Read</th></tr></thead>
+        <tbody>${topPages.map((p) => `
+          <tr class="clickable" data-ref="${esc(p.page_ref)}" data-proj="${esc(p.project_id || '')}">
+            <td><div><strong>${esc(p.title)}</strong></div><div class="mono" style="font-size:11px;color:var(--text-muted)">${esc(p.page_ref)}</div></td>
+            <td>${kindBadge(p.kind)}</td>
+            <td class="num"><strong>${p.read_count}</strong></td>
+            <td class="num">${p.search_hit_count}</td>
+            <td class="mono" style="font-size:11px;color:var(--text-muted)">${esc(fmtTs(p.last_read_at))}</td>
+          </tr>
+        `).join('')}</tbody>
+      </table>`;
+      $('topPagesTable').querySelectorAll('tr.clickable').forEach((tr) => {
+        tr.addEventListener('click', () => openPageInExplorer(tr.dataset.proj, tr.dataset.ref));
+      });
+    }
+
+    // Zero-result queries
+    if (!a.zero_result_queries.length) {
+      $('zeroQueriesTable').innerHTML = '<div class="empty-state">No zero-result queries in this window. Every recorded search returned at least one hit (or no searches yet).</div>';
+    } else {
+      $('zeroQueriesTable').innerHTML = `<table>
+        <thead><tr><th>Query</th><th class="num">Misses</th><th class="num">Total</th><th>Agents</th><th>Last Seen</th></tr></thead>
+        <tbody>${a.zero_result_queries.map((q) => `
+          <tr>
+            <td class="mono">${esc(q.query)}</td>
+            <td class="num"><span class="badge badge-err">${q.zero_hit_count}</span></td>
+            <td class="num">${q.count}</td>
+            <td>${q.agents.map((ag) => `<span class="badge">${esc(ag)}</span>`).join(' ')}</td>
+            <td class="mono" style="font-size:11px;color:var(--text-muted)">${esc(fmtTs(q.last_seen))}</td>
+          </tr>
+        `).join('')}</tbody>
+      </table>`;
+    }
+
+    // Projects table
+    if (!a.projects.length) {
+      $('projectsTable').innerHTML = '<div class="empty-state">No project directories found in this vault yet.</div>';
+    } else {
+      $('projectsTable').innerHTML = `<table>
+        <thead><tr><th>Project ID</th><th class="num">Pages</th><th class="num">Rules</th><th class="num">Decisions</th><th class="num">Gotchas</th><th class="num">Notes</th><th class="num">Pending Handoffs</th><th class="num">Ops (${a.window_days}d)</th><th class="num">Size</th></tr></thead>
+        <tbody>${a.projects.map((p) => `
+          <tr class="clickable" data-pid="${esc(p.project_id)}">
+            <td class="mono"><strong>${esc(p.project_id)}</strong>${p.project_id === state.defaultProject ? ' <span class="badge badge-project">cwd</span>' : ''}</td>
+            <td class="num">${p.total_pages}</td>
+            <td class="num">${p.rules}</td>
+            <td class="num">${p.decisions}</td>
+            <td class="num">${p.gotchas}</td>
+            <td class="num">${p.notes}</td>
+            <td class="num">${p.pending_handoffs > 0 ? `<span class="badge badge-warn">${p.pending_handoffs}</span>` : '0'}</td>
+            <td class="num"><strong>${p.usage_ops}</strong></td>
+            <td class="num">${fmtBytes(p.total_bytes)}</td>
+          </tr>
+        `).join('')}</tbody>
+      </table>`;
+      $('projectsTable').querySelectorAll('tr.clickable').forEach((tr) => {
+        tr.addEventListener('click', () => {
+          state.project = tr.dataset.pid;
+          loadAll();
+        });
+      });
+    }
+  }
+
+  function renderDailyChart(daily) {
+    const totalOps = daily.reduce((acc, d) => acc + d.total, 0);
+    $('activitySummary').textContent = `${fmtNum(totalOps)} ops across ${daily.length} days`;
+    if (!daily.length) {
+      $('dailyChart').innerHTML = '<div class="empty-state">No data.</div>';
+      return;
+    }
+    const maxVal = Math.max(1, ...daily.map((d) => d.brief + d.search + d.read + d.write + d.handoff));
+    const W = Math.max(520, daily.length * 22 + 48);
+    const H = 180;
+    const padL = 34, padR = 12, padT = 12, padB = 28;
+    const chartW = W - padL - padR;
+    const chartH = H - padT - padB;
+    const step = chartW / daily.length;
+    const barW = Math.max(6, Math.min(18, step - 4));
+    const series = [
+      { key: 'brief', color: 'var(--accent)' },
+      { key: 'search', color: 'var(--cyan)' },
+      { key: 'read', color: 'var(--green)' },
+      { key: 'write', color: 'var(--purple)' },
+      { key: 'handoff', color: 'var(--amber)' },
+    ];
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="max-width:100%">`;
+    for (let i = 0; i <= 3; i++) {
+      const y = padT + (chartH * i) / 3;
+      const val = Math.round(maxVal * (1 - i / 3));
+      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3,3" />`;
+      svg += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="var(--text-dim)" font-size="10" font-family="var(--mono)">${val}</text>`;
+    }
+
+    const labelEvery = Math.max(1, Math.ceil(daily.length / 8));
+    daily.forEach((d, idx) => {
+      const x = padL + idx * step + (step - barW) / 2;
+      let yCursor = padT + chartH;
+      const titleTip = `${d.day}: total=${d.total} (brief=${d.brief}, search=${d.search}, read=${d.read}, write=${d.write}, handoff=${d.handoff})`;
+      svg += `<g><title>${esc(titleTip)}</title>`;
+      for (const s of series) {
+        const v = d[s.key] || 0;
+        if (v > 0) {
+          const bh = Math.max(2, (v / maxVal) * chartH);
+          yCursor -= bh;
+          svg += `<rect x="${x.toFixed(1)}" y="${yCursor.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${s.color}" rx="1" />`;
+        }
+      }
+      if (idx % labelEvery === 0 || idx === daily.length - 1) {
+        svg += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-dim)" font-size="10" font-family="var(--mono)">${esc(d.day.slice(5))}</text>`;
+      }
+      svg += '</g>';
+    });
+    svg += '</svg>';
+    $('dailyChart').innerHTML = svg;
+  }
+
+  // ---- Explorer & Live RRF Search ----
+  function renderExplorerList() {
+    if (!state.overview) return;
+    const text = $('filterText').value.trim().toLowerCase();
+    const scope = $('filterScope').value;
+    const kind = $('filterKind').value;
+    const health = $('filterHealth').value;
+    const sortBy = $('sortPages').value;
+
+    let pages = state.overview.pages.slice();
+    if (scope !== 'all') pages = pages.filter((p) => p.scope === scope);
+    if (kind !== 'all') pages = pages.filter((p) => p.kind === kind);
+    if (health === 'read') pages = pages.filter((p) => p.read_count > 0 && !p.is_expired);
+    else if (health === 'unread') pages = pages.filter((p) => p.read_count === 0 && !p.is_expired);
+    else if (health === 'expired') pages = pages.filter((p) => p.is_expired);
+    else if (health === 'orphan') pages = pages.filter((p) => p.is_orphan);
+    else if (health === 'broken') pages = pages.filter((p) => p.broken_links && p.broken_links.length > 0);
+    if (text) {
+      pages = pages.filter((p) =>
+        p.title.toLowerCase().includes(text) ||
+        p.page_ref.toLowerCase().includes(text) ||
+        p.summary.toLowerCase().includes(text) ||
+        (p.tags || []).some((t) => t.toLowerCase().includes(text))
+      );
+    }
+
+    pages.sort((a, b) => {
+      if (sortBy === 'hits') return (b.search_hit_count - a.search_hit_count) || (b.read_count - a.read_count);
+      if (sortBy === 'updated') return b.updated_at.localeCompare(a.updated_at);
+      if (sortBy === 'size') return b.size_bytes - a.size_bytes;
+      if (sortBy === 'title') return a.title.localeCompare(b.title);
+      return (b.read_count - a.read_count) || (b.search_hit_count - a.search_hit_count);
+    });
+
+    $('explorerCount').textContent = `${pages.length} of ${state.overview.pages.length} pages`;
+    if (!pages.length) {
+      $('pageList').innerHTML = '<div class="empty-state">No pages match the active filters.</div>';
+      return;
+    }
+
+    $('pageList').innerHTML = pages.map((p) => {
+      const sel = state.selectedPage && state.selectedPage.ref === p.page_ref && (state.selectedPage.project || '') === (p.project_id || '');
+      return `
+        <button class="page-item ${sel ? 'selected' : ''}" data-ref="${esc(p.page_ref)}" data-proj="${esc(p.project_id || '')}" type="button">
+          <div class="page-item-title">
+            <span>${esc(p.title)}</span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted)">${p.read_count}r · ${p.search_hit_count}h</span>
+          </div>
+          <div class="page-item-meta">
+            ${scopeBadge(p.scope)} ${kindBadge(p.kind)}
+            ${p.is_expired ? '<span class="badge badge-err">EXPIRED</span>' : ''}
+            ${p.is_orphan ? '<span class="badge badge-warn">ORPHAN</span>' : ''}
+            ${p.broken_links.length ? `<span class="badge badge-err">${p.broken_links.length} BROKEN</span>` : ''}
+            <span class="mono">${esc(p.page_ref)}</span>
+          </div>
+          <div class="page-item-sum">${esc(p.summary)}</div>
+        </button>
+      `;
+    }).join('');
+
+    $('pageList').querySelectorAll('.page-item').forEach((btn) => {
+      btn.addEventListener('click', () => inspectPage(btn.dataset.proj, btn.dataset.ref));
+    });
+  }
+
+  async function inspectPage(projectId, pageRef) {
+    state.selectedPage = { project: projectId || state.project || state.defaultProject, ref: pageRef };
+    renderExplorerList();
+    try {
+      const data = await apiGet('/api/page' + qs({ project: state.selectedPage.project, ref: pageRef }));
+      renderPageInspector(data);
+    } catch (err) {
+      $('pageInspector').innerHTML = `<div class="empty-state">Failed to load page: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderPageInspector(d) {
+    const p = d.page;
+    const outLinksHtml = d.outgoing_links.length
+      ? d.outgoing_links.map((l) => l.exists
+          ? `<button class="btn btn-sm link-jump" data-ref="${esc(l.resolved_ref)}" data-proj="${esc(l.resolved_project_id || '')}" type="button">→ ${esc(l.resolved_title || l.resolved_ref)} <span class="badge badge-ok">OK</span></button>`
+          : `<span class="badge badge-err">BROKEN: ${esc(l.raw)}</span>`
+        ).join(' ')
+      : '<span class="card-sub">None</span>';
+
+    const backlinksHtml = d.backlinks.length
+      ? d.backlinks.map((b) => `<button class="btn btn-sm link-jump" data-ref="${esc(b.page_ref)}" data-proj="${esc(b.project_id || '')}" type="button">← ${esc(b.title)} ${kindBadge(b.kind)}</button>`).join(' ')
+      : '<span class="card-sub">None</span>';
+
+    const bodyHtml = state.pageRaw
+      ? `<pre class="md-raw">${esc(p.body)}</pre>`
+      : `<div class="md-body">${renderMarkdown(p.body)}</div>`;
+
+    $('pageInspector').innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" style="font-size:17px">${esc(p.title)}</h2>
+          <div class="mono" style="font-size:12px;color:var(--text-muted);margin-top:2px">${esc(p.page_ref)}${p.project_id ? ` · ${esc(p.project_id)}` : ''}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="copyRefBtn" class="btn btn-sm" type="button">Copy Ref</button>
+          <button id="toggleRawBtn" class="btn btn-sm" type="button">${state.pageRaw ? 'Rendered' : 'Raw Markdown'}</button>
+        </div>
+      </div>
+
+      <div class="pill-list" style="margin-bottom:12px">
+        ${scopeBadge(p.scope)} ${kindBadge(p.kind)}
+        <span class="badge">reads: ${d.read_count}</span>
+        <span class="badge">search hits: ${d.search_hit_count}</span>
+        <span class="badge">writes: ${d.write_count}</span>
+        <span class="badge">size: ${fmtBytes(d.size_bytes)}</span>
+        <span class="badge">updated: ${esc(p.updated_at)}</span>
+        ${p.expires_at ? `<span class="badge ${d.is_expired ? 'badge-err' : 'badge-warn'}">expires: ${esc(p.expires_at)}</span>` : ''}
+        <span class="badge">last read: ${esc(fmtTs(d.last_read_at))}</span>
+      </div>
+
+      ${(p.tags && p.tags.length) ? `<div class="pill-list" style="margin-bottom:12px">${p.tags.map((t) => `<span class="badge">#${esc(t)}</span>`).join('')}</div>` : ''}
+
+      <div style="padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:14px">
+        <div class="card-sub" style="margin-bottom:2px">L0 Summary</div>
+        <div>${esc(p.summary)}</div>
+      </div>
+
+      ${bodyHtml}
+
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:grid;gap:10px">
+        <div><div class="card-sub" style="margin-bottom:6px">Outgoing Links (${d.outgoing_links.length})</div><div class="pill-list">${outLinksHtml}</div></div>
+        <div><div class="card-sub" style="margin-bottom:6px">Backlinks (${d.backlinks.length})</div><div class="pill-list">${backlinksHtml}</div></div>
+      </div>
+    `;
+
+    $('copyRefBtn').addEventListener('click', () => copyText(p.page_ref));
+    $('toggleRawBtn').addEventListener('click', () => {
+      state.pageRaw = !state.pageRaw;
+      renderPageInspector(d);
+    });
+    $('pageInspector').querySelectorAll('.link-jump, .wiki-link').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        inspectPage(el.dataset.proj || p.project_id || state.project, el.dataset.ref);
+      });
+    });
+  }
+
+  function openPageInExplorer(projectId, pageRef) {
+    switchTab('explorer');
+    inspectPage(projectId, pageRef);
+  }
+
+  async function runLiveSearch() {
+    const q = $('rrfQuery').value.trim();
+    const scope = $('rrfScope').value;
+    if (!q) {
+      $('rrfResults').innerHTML = '';
+      return;
+    }
+    try {
+      const data = await apiGet('/api/search' + qs({ project: state.project, q, scope, limit: 12 }));
+      if (!data.hits.length) {
+        $('rrfResults').innerHTML = '<div class="empty-state">No hybrid RRF matches for this query.</div>';
+        return;
+      }
+      $('rrfResults').innerHTML = `<table>
+        <thead><tr><th>Match</th><th>Scope / Kind</th><th class="num">RRF Score</th><th>Snippet</th></tr></thead>
+        <tbody>${data.hits.map((h) => `
+          <tr class="clickable" data-ref="${esc(h.page_ref)}" data-proj="${esc(h.project_id || '')}">
+            <td><div><strong>${esc(h.title)}</strong></div><div class="mono" style="font-size:11px;color:var(--text-muted)">${esc(h.page_ref)}</div></td>
+            <td>${scopeBadge(h.scope)} ${kindBadge(h.kind)}</td>
+            <td class="num">${Number(h.score).toFixed(4)}</td>
+            <td style="font-size:12px;color:var(--text-muted)">${esc(h.snippet)}</td>
+          </tr>
+        `).join('')}</tbody>
+      </table>`;
+      $('rrfResults').querySelectorAll('tr.clickable').forEach((tr) => {
+        tr.addEventListener('click', () => inspectPage(tr.dataset.proj, tr.dataset.ref));
+      });
+    } catch (err) {
+      $('rrfResults').innerHTML = `<div class="empty-state">Search error: ${esc(err.message)}</div>`;
+    }
+  }
+
+  // ---- Knowledge Graph ----
+  async function loadGraph() {
+    try {
+      state.graph = await apiGet('/api/graph' + qs({ project: state.project }));
+      renderGraph();
+    } catch (err) {
+      showToast(`Graph error: ${err.message}`);
+    }
+  }
+
+  function renderGraph() {
+    const g = state.graph;
+    const svg = $('graphSvg');
+    const tip = $('graphTooltip');
+    if (!g || !g.nodes.length) {
+      $('graphStats').textContent = '0 nodes · 0 edges';
+      svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="var(--text-muted)" font-size="14">No curated pages to visualize in this scope.</text>';
+      return;
+    }
+    const resolvedEdges = g.edges.filter((e) => e.resolved);
+    const brokenEdges = g.edges.filter((e) => !e.resolved);
+    $('graphStats').textContent = `${g.nodes.length} nodes · ${resolvedEdges.length} resolved links · ${brokenEdges.length} broken`;
+
+    const rect = $('graphBox').getBoundingClientRect();
+    const W = Math.max(640, rect.width || 900);
+    const H = Math.max(420, rect.height || 560);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+
+    const kindColor = {
+      rule: 'var(--amber)', decision: 'var(--accent)', gotcha: 'var(--red)',
+      note: 'var(--cyan)', pattern: 'var(--purple)', tool: 'var(--green)',
+    };
+
+    // Deterministic initial circle placement + force relaxation.
+    const nodes = g.nodes.map((n, idx) => {
+      const angle = (2 * Math.PI * idx) / g.nodes.length;
+      const rad = Math.min(W, H) * 0.34;
+      return {
+        ...n,
+        x: W / 2 + Math.cos(angle) * rad,
+        y: H / 2 + Math.sin(angle) * rad,
+        vx: 0, vy: 0,
+        r: Math.min(20, 8 + Math.sqrt(n.reads + n.in_degree + n.out_degree) * 2.4),
+      };
+    });
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const links = resolvedEdges
+      .map((e) => ({ source: byId.get(e.from), target: byId.get(e.to), raw: e.raw_target }))
+      .filter((e) => e.source && e.target);
+
+    for (let iter = 0; iter < 140; iter++) {
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const a = nodes[i], b = nodes[j];
+          const dx = b.x - a.x || 0.1;
+          const dy = b.y - a.y || 0.1;
+          const dist2 = dx * dx + dy * dy + 25;
+          const force = 2600 / dist2;
+          const d = Math.sqrt(dist2);
+          const fx = (dx / d) * force, fy = (dy / d) * force;
+          a.vx -= fx; a.vy -= fy;
+          b.vx += fx; b.vy += fy;
+        }
+      }
+      for (const l of links) {
+        const dx = l.target.x - l.source.x;
+        const dy = l.target.y - l.source.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const f = (d - 110) * 0.04;
+        const fx = (dx / d) * f, fy = (dy / d) * f;
+        l.source.vx += fx; l.source.vy += fy;
+        l.target.vx -= fx; l.target.vy -= fy;
+      }
+      for (const n of nodes) {
+        n.vx += (W / 2 - n.x) * 0.008;
+        n.vy += (H / 2 - n.y) * 0.008;
+        n.x = Math.max(36, Math.min(W - 36, n.x + n.vx * 0.45));
+        n.y = Math.max(36, Math.min(H - 36, n.y + n.vy * 0.45));
+        n.vx *= 0.72; n.vy *= 0.72;
+      }
+    }
+
+    let out = `<defs><marker id="arrow" viewBox="0 0 10 10" refX="18" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)"/></marker></defs>`;
+    for (const l of links) {
+      out += `<line class="g-edge" data-from="${esc(l.source.id)}" data-to="${esc(l.target.id)}" x1="${l.source.x.toFixed(1)}" y1="${l.source.y.toFixed(1)}" x2="${l.target.x.toFixed(1)}" y2="${l.target.y.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#arrow)" opacity="0.7" />`;
+    }
+    for (const n of nodes) {
+      const col = kindColor[n.kind] || 'var(--accent)';
+      const stroke = n.expired ? 'var(--red)' : 'var(--bg)';
+      out += `<g class="g-node" data-id="${esc(n.id)}" data-ref="${esc(n.page_ref)}" data-proj="${esc(n.project_id || '')}" style="cursor:pointer">`;
+      if (n.scope === 'global') {
+        const s = n.r * 1.15;
+        out += `<polygon points="${n.x},${n.y - s} ${n.x + s},${n.y} ${n.x},${n.y + s} ${n.x - s},${n.y}" fill="${col}" stroke="${stroke}" stroke-width="2" />`;
+      } else {
+        out += `<circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${n.r.toFixed(1)}" fill="${col}" stroke="${stroke}" stroke-width="2" />`;
+      }
+      const label = n.title.length > 22 ? n.title.slice(0, 21) + '…' : n.title;
+      out += `<text x="${n.x.toFixed(1)}" y="${(n.y + n.r + 13).toFixed(1)}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${esc(label)}</text>`;
+      out += '</g>';
+    }
+    svg.innerHTML = out;
+
+    svg.querySelectorAll('.g-node').forEach((el) => {
+      const node = byId.get(el.dataset.id);
+      el.addEventListener('mouseenter', (e) => {
+        tip.innerHTML = `<strong>${esc(node.title)}</strong><div class="mono" style="font-size:11px;color:var(--text-muted)">${esc(node.page_ref)}</div><div style="margin-top:4px">${scopeBadge(node.scope)} ${kindBadge(node.kind)}</div><div style="margin-top:4px;font-size:11px">Reads: <strong>${node.reads}</strong> · In: ${node.in_degree} · Out: ${node.out_degree}</div>`;
+        tip.style.display = 'block';
+        const box = $('graphBox').getBoundingClientRect();
+        tip.style.left = Math.min(box.width - 260, Math.max(10, e.clientX - box.left + 12)) + 'px';
+        tip.style.top = Math.min(box.height - 110, Math.max(10, e.clientY - box.top + 12)) + 'px';
+        svg.querySelectorAll('.g-edge').forEach((edge) => {
+          const hit = edge.dataset.from === node.id || edge.dataset.to === node.id;
+          edge.setAttribute('opacity', hit ? '1' : '0.15');
+          edge.setAttribute('stroke', hit ? 'var(--accent)' : 'var(--border-strong)');
+        });
+      });
+      el.addEventListener('mouseleave', () => {
+        tip.style.display = 'none';
+        svg.querySelectorAll('.g-edge').forEach((edge) => {
+          edge.setAttribute('opacity', '0.7');
+          edge.setAttribute('stroke', 'var(--border-strong)');
+        });
+      });
+      el.addEventListener('click', () => openPageInExplorer(el.dataset.proj, el.dataset.ref));
+    });
+  }
+
+  // ---- Briefing Inspector ----
+  async function loadBrief() {
+    const maxChars = $('briefBudgetRange').value;
+    const pid = state.project || state.defaultProject;
+    try {
+      state.brief = await apiGet('/api/brief' + qs({ project: pid, max_chars: maxChars }));
+      renderBrief();
+    } catch (err) {
+      $('briefBody').innerHTML = `<div class="empty-state">Failed to compile briefing: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderBrief() {
+    const b = state.brief;
+    if (!b) return;
+    const st = b.briefing.stats;
+    const fillCls = b.utilization_pct >= 95 ? 'danger' : (b.utilization_pct >= 80 ? 'warn' : '');
+    $('briefMeta').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+        <span class="mono">Project: <strong>${esc(b.briefing.project_id)}</strong></span>
+        <span class="mono">${fmtNum(st.chars)} / ${fmtNum(st.max_chars)} chars (${b.utilization_pct.toFixed(1)}%) · ~${fmtNum(b.estimated_tokens)} est. tokens (chars/4)</span>
+      </div>
+      <div class="progress-bar"><div class="progress-fill ${fillCls}" style="width:${Math.min(100, b.utilization_pct)}%"></div></div>
+      <div class="pill-list" style="margin-top:10px">
+        <span class="badge">project pages: ${st.project_pages}</span>
+        <span class="badge">global rules: ${st.global_rules}</span>
+        <span class="badge">pending handoffs: ${st.pending_handoffs}</span>
+        ${b.sections.map((s) => `<span class="badge">${esc(s.name)}: ${fmtNum(s.chars)}c</span>`).join('')}
+      </div>
+    `;
+    $('briefModeBtn').textContent = state.briefRaw ? 'Rendered' : 'Raw Markdown';
+    $('briefBody').innerHTML = state.briefRaw
+      ? `<pre class="md-raw">${esc(b.briefing.rendered)}</pre>`
+      : `<div class="md-body">${renderMarkdown(b.briefing.rendered)}</div>`;
+  }
+
+  // ---- Handoffs & Session Adoption ----
+  function renderAdoptionAndHandoffs() {
+    const ad = state.adoption;
+    if (ad) {
+      $('platformAdoptionCards').innerHTML = ad.by_platform.map((p) => `
+        <div class="kpi">
+          <div class="kpi-label">${esc(p.platform)} adoption (${ad.window_days}d)</div>
+          <div class="kpi-value">${esc(fmtPct(p.adoption_rate_pct))}</div>
+          <div class="kpi-sub">${p.sessions_using_memory}/${p.sessions_scanned} sessions · ${p.total_memory_calls} tool calls</div>
+        </div>
+      `).join('');
+
+      const pf = $('adoptionPlatformFilter').value;
+      const uf = $('adoptionUsedFilter').value;
+      let list = ad.sessions.slice();
+      if (pf !== 'all') list = list.filter((s) => s.platform === pf);
+      if (uf === 'used') list = list.filter((s) => s.used_memory);
+      else if (uf === 'unused') list = list.filter((s) => !s.used_memory);
+      $('adoptionCountLabel').textContent = `Showing ${list.length} of ${ad.sessions.length} observed sessions`;
+
+      if (!list.length) {
+        $('adoptionSessionsTable').innerHTML = '<div class="empty-state">No observed agent sessions match the current filters.</div>';
+      } else {
+        $('adoptionSessionsTable').innerHTML = `<table>
+          <thead><tr><th>Platform</th><th>Session</th><th>Project / Workspace</th><th>Memory Status</th><th class="num">Brief</th><th class="num">Search</th><th class="num">Read</th><th class="num">Write</th><th class="num">Handoff</th><th>Last Active</th></tr></thead>
+          <tbody>${list.map((s) => `
+            <tr>
+              <td><span class="badge">${esc(s.platform)}</span></td>
+              <td class="mono" style="font-size:12px">${esc(s.session_id.slice(0, 24))}</td>
+              <td><div class="mono" style="font-size:12px">${esc(s.project_id || 'unknown')}</div><div style="font-size:11px;color:var(--text-dim)">${esc(s.workspace || '')}</div></td>
+              <td>${s.used_memory ? `<span class="badge badge-ok">USED (${s.memory_calls.total})</span>` : '<span class="badge">NO MEMORY</span>'}</td>
+              <td class="num">${s.memory_calls.brief}</td>
+              <td class="num">${s.memory_calls.search}</td>
+              <td class="num">${s.memory_calls.read}</td>
+              <td class="num">${s.memory_calls.write}</td>
+              <td class="num">${s.memory_calls.handoff}</td>
+              <td class="mono" style="font-size:11px;color:var(--text-muted)">${esc(fmtTs(s.modified_at))}</td>
+            </tr>
+          `).join('')}</tbody>
+        </table>`;
+      }
+    }
+
+    const ho = state.overview && state.overview.handoffs;
+    if (ho) {
+      $('handoffsSummary').textContent = `Pending ${ho.pending} · Accepted ${ho.accepted} · Cancelled ${ho.cancelled} · Acceptance ${fmtPct(ho.acceptance_rate_pct)} · Avg cycle ${fmtDurationMins(ho.avg_cycle_minutes)}`;
+      if (!ho.items.length) {
+        $('handoffsTable').innerHTML = '<div class="empty-state">No inter-agent handoffs recorded in this scope.</div>';
+      } else {
+        $('handoffsTable').innerHTML = `<table>
+          <thead><tr><th>Status</th><th>Project</th><th>Handoff</th><th>From</th><th>Cycle</th><th>Updated</th></tr></thead>
+          <tbody>${ho.items.map((h) => {
+            const stCls = h.status === 'pending' ? 'badge-warn' : (h.status === 'accepted' ? 'badge-ok' : 'badge-err');
+            const steps = (h.next_steps || []).length ? `<div style="font-size:11px;color:var(--text-muted);margin-top:4px">Next: ${h.next_steps.map(esc).join(' · ')}</div>` : '';
+            return `<tr>
+              <td><span class="badge ${stCls}">${esc(h.status.toUpperCase())}</span></td>
+              <td class="mono" style="font-size:12px">${esc(h.project_id)}</td>
+              <td><div><strong>${esc(h.title)}</strong> <span class="mono" style="font-size:11px;color:var(--text-dim)">${esc(h.id)}</span></div><div style="font-size:12px;color:var(--text-muted)">${esc(h.summary)}</div>${steps}</td>
+              <td>${h.from_agent ? `<span class="badge">${esc(h.from_agent)}</span>` : '<span class="card-sub">unknown</span>'}</td>
+              <td class="mono" style="font-size:12px">${esc(fmtDurationMins(h.cycle_minutes))}</td>
+              <td class="mono" style="font-size:11px;color:var(--text-muted)">${esc(fmtTs(h.updated_at))}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>`;
+      }
+    }
+  }
+
+  // ---- Usage Log ----
+  function renderEvents() {
+    if (!state.overview) return;
+    const text = $('eventFilterText').value.trim().toLowerCase();
+    const tool = $('eventFilterTool').value;
+    const src = $('eventFilterSource').value;
+    let evs = state.overview.recent_events.slice();
+    if (tool !== 'all') evs = evs.filter((e) => e.tool === tool);
+    if (src !== 'all') evs = evs.filter((e) => e.source === src);
+    if (text) {
+      evs = evs.filter((e) =>
+        (e.query || '').toLowerCase().includes(text) ||
+        (e.page_ref || '').toLowerCase().includes(text) ||
+        e.project_id.toLowerCase().includes(text) ||
+        e.agent.toLowerCase().includes(text)
+      );
+    }
+    if (!evs.length) {
+      $('eventsTable').innerHTML = '<div class="empty-state">No usage telemetry events match the current filter.</div>';
+      return;
+    }
+    $('eventsTable').innerHTML = `<table>
+      <thead><tr><th>Time (UTC)</th><th>Channel / Agent</th><th>Project</th><th>Tool</th><th>Target / Query</th><th class="num">Result</th><th class="num">Dur</th><th>Status</th></tr></thead>
+      <tbody>${evs.map((e) => {
+        const target = e.query ? `q: "${e.query}"` : (e.page_ref || (e.action ? `action: ${e.action}` : '—'));
+        const resInfo = e.hit_count !== null && e.hit_count !== undefined
+          ? `${e.hit_count} hits`
+          : (e.chars_returned !== null && e.chars_returned !== undefined ? `${fmtNum(e.chars_returned)}c` : '—');
+        const toolLabel = e.action ? `${e.tool} (${e.action})` : e.tool;
+        return `<tr>
+          <td class="mono" style="font-size:11px;color:var(--text-muted)">${esc(fmtTs(e.ts))}</td>
+          <td><span class="badge">${esc(e.source)}</span> <span class="badge">${esc(e.agent)}</span></td>
+          <td class="mono" style="font-size:12px">${esc(e.project_id)}</td>
+          <td class="mono" style="font-size:12px">${esc(toolLabel)}</td>
+          <td class="mono" style="font-size:12px">${esc(target)}</td>
+          <td class="num">${esc(resInfo)}</td>
+          <td class="num">${e.duration_ms !== null && e.duration_ms !== undefined ? `${e.duration_ms}ms` : '—'}</td>
+          <td>${e.ok ? '<span class="badge badge-ok">OK</span>' : '<span class="badge badge-err">ERR</span>'}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table>`;
+  }
+
+  // ---- Navigation & Events ----
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.section').forEach((s) => s.classList.toggle('active', s.id === `tab-${tab}`));
+    if (tab === 'graph') loadGraph();
+    if (tab === 'brief') loadBrief();
+  }
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  $('projectSelect').addEventListener('change', (e) => {
+    state.project = e.target.value;
+    loadAll();
+  });
+  $('daysSelect').addEventListener('change', (e) => {
+    state.days = Number(e.target.value) || 30;
+    loadAll();
+  });
+  $('refreshBtn').addEventListener('click', () => loadAll());
+  $('autoRefreshBtn').addEventListener('click', () => {
+    state.autoRefresh = !state.autoRefresh;
+    $('autoRefreshBtn').classList.toggle('active', state.autoRefresh);
+    $('autoRefreshBtn').textContent = state.autoRefresh ? 'Auto: 10s' : 'Auto: OFF';
+    clearInterval(state.autoTimer);
+    if (state.autoRefresh) {
+      state.autoTimer = setInterval(loadAll, 10000);
+    }
+  });
+
+  const savedTheme = localStorage.getItem('am-web-theme') || 'dark';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+  $('themeBtn').addEventListener('click', () => {
+    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('am-web-theme', next);
+  });
+
+  ['filterText', 'filterScope', 'filterKind', 'filterHealth', 'sortPages'].forEach((id) => {
+    $(id).addEventListener('input', renderExplorerList);
+    $(id).addEventListener('change', renderExplorerList);
+  });
+  ['adoptionPlatformFilter', 'adoptionUsedFilter'].forEach((id) => {
+    $(id).addEventListener('change', renderAdoptionAndHandoffs);
+  });
+  ['eventFilterText', 'eventFilterTool', 'eventFilterSource'].forEach((id) => {
+    $(id).addEventListener('input', renderEvents);
+    $(id).addEventListener('change', renderEvents);
+  });
+
+  $('rrfQuery').addEventListener('input', () => {
+    clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(runLiveSearch, 180);
+  });
+  $('rrfScope').addEventListener('change', runLiveSearch);
+  $('rrfClearBtn').addEventListener('click', () => {
+    $('rrfQuery').value = '';
+    $('rrfResults').innerHTML = '';
+  });
+
+  $('graphRelayoutBtn').addEventListener('click', renderGraph);
+
+  $('briefBudgetRange').addEventListener('input', (e) => {
+    $('briefBudgetVal').textContent = e.target.value;
+  });
+  $('briefBudgetRange').addEventListener('change', loadBrief);
+  $('briefModeBtn').addEventListener('click', () => {
+    state.briefRaw = !state.briefRaw;
+    renderBrief();
+  });
+  $('briefCopyBtn').addEventListener('click', () => {
+    if (state.brief) copyText(state.brief.briefing.rendered);
+  });
+
+  loadAll();
+})();
+</script>
+</body>
+</html>

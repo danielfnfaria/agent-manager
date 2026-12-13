@@ -3,7 +3,8 @@
 //! cover everything without spawning a process.
 
 use crate::memory_cli::{HandoffCommand, McpOptions, MemoryCommand};
-use memory::{DEFAULT_BRIEF_MAX_CHARS, Kind, Scope, SearchScope};
+use memory::{DEFAULT_ANALYTICS_DAYS, DEFAULT_BRIEF_MAX_CHARS, Kind, Scope, SearchScope};
+use memory_web::DEFAULT_WEB_PORT;
 use monitor::discovery::{Request, SourceChoice};
 use monitor::headless;
 use monitor::tui::config::{DEFAULT_FRAME_RATE, MAX_FRAME_RATE, MIN_FRAME_RATE};
@@ -13,14 +14,14 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
 
 pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
 pub const MCP_USAGE: &str =
-    "usage: agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR]";
+    "usage: agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]";
 
-pub const MEMORY_USAGE: &str = "usage: agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|handoff> [OPTIONS]";
+pub const MEMORY_USAGE: &str = "usage: agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]";
 
 pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-manager tmux-toggle [PANE_ID]";
 
@@ -376,6 +377,7 @@ pub fn mcp_help_text() -> String {
          \x20 --project DIR        project directory used to resolve project scope (default: cwd)\n\
          \x20 --vault DIR          override the memory vault directory\n\
          \x20 --require-env VAR    expose tools only when environment variable VAR is set and non-empty\n\
+         \x20 --agent NAME         agent label recorded in usage telemetry (claude, agy, opencode, etc.)\n\
          \x20 -h, --help           show this help\n\
          \n\
          Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff.\n\
@@ -410,6 +412,8 @@ pub fn memory_help_text() -> String {
          \x20     rebuild the SQLite FTS5 index from Markdown files on disk\n\
          \x20 path [--project DIR] [--vault DIR]\n\
          \x20     print resolved vault, project_id, project_dir, and global_dir paths\n\
+         \x20 web [--project DIR] [--vault DIR] [--port N] [--open] [--days N]\n\
+         \x20     start the read-only loopback (127.0.0.1) memory & effective-usage web UI (default port {DEFAULT_WEB_PORT})\n\
          \x20 handoff create [--project DIR] [--vault DIR] --title TITLE --summary SUMMARY\n\
          \x20                [--next STEP]... [--file PATH]... [--from-agent AGENT]\n\
          \x20     create a pending inter-agent handoff\n\
@@ -1061,6 +1065,7 @@ fn parse_mcp_options(
     let mut project_dir = current_dir;
     let mut vault_dir: Option<PathBuf> = None;
     let mut require_env: Option<String> = None;
+    let mut agent: Option<String> = None;
 
     while let Some(token) = args.next() {
         let mut value = || {
@@ -1090,6 +1095,13 @@ fn parse_mcp_options(
                 }
                 require_env = Some(var);
             }
+            "--agent" => {
+                let name = value()?;
+                if name.trim().is_empty() {
+                    return Err(format!("--agent cannot be empty\n{MCP_USAGE}"));
+                }
+                agent = Some(name);
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unknown mcp option: {other}\n{MCP_USAGE}"));
             }
@@ -1103,6 +1115,7 @@ fn parse_mcp_options(
         project_dir,
         vault_dir,
         require_env,
+        agent,
     }))
 }
 
@@ -1127,6 +1140,7 @@ fn parse_memory(
         "list" => parse_memory_list(args, current_dir),
         "reindex" => parse_memory_reindex(args, current_dir),
         "path" => parse_memory_path(args, current_dir),
+        "web" => parse_memory_web(args, current_dir),
         "handoff" => parse_memory_handoff(args, current_dir),
         other => Err(format!(
             "unknown memory subcommand: {other}\n{MEMORY_USAGE}"
@@ -1575,6 +1589,57 @@ fn parse_memory_path(
     Ok(Command::Memory(MemoryCommand::Path {
         project_dir,
         vault_dir,
+    }))
+}
+
+fn parse_memory_web(
+    mut args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut port = DEFAULT_WEB_PORT;
+    let mut open = false;
+    let mut days = DEFAULT_ANALYTICS_DAYS;
+
+    while let Some(token) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{token} requires a value\n{MEMORY_USAGE}"))
+        };
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = parse_non_empty_path("--project", value()?, MEMORY_USAGE)?,
+            "--vault" => {
+                vault_dir = Some(parse_non_empty_path("--vault", value()?, MEMORY_USAGE)?);
+            }
+            "-p" | "--port" => {
+                let raw = value()?;
+                port = raw.parse::<u16>().map_err(|_| {
+                    format!("invalid --port: {raw} (expected 0..=65535)\n{MEMORY_USAGE}")
+                })?;
+            }
+            "--open" => open = true,
+            "--days" => {
+                days = parse_positive_usize("--days", &value()?, MEMORY_USAGE)?.clamp(1, 365);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown memory web option: {other}\n{MEMORY_USAGE}"
+                ));
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}\n{MEMORY_USAGE}"));
+            }
+        }
+    }
+
+    Ok(Command::Memory(MemoryCommand::Web {
+        project_dir,
+        vault_dir,
+        port,
+        open,
+        days,
     }))
 }
 

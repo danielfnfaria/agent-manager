@@ -178,6 +178,7 @@ fn mcp_stdio_full_protocol_and_all_five_tools() {
         project_dir,
         vault_dir,
         require_env: Some("PATH".to_owned()), // Always set in test environment.
+        agent: Some("claude".to_owned()),
     };
 
     let requests = vec![
@@ -408,6 +409,7 @@ fn mcp_require_env_gate_disables_tools_when_missing() {
         project_dir: tmp.path().to_path_buf(),
         vault_dir: vault_dir.clone(),
         require_env: Some("AGENT_MEMORY_DEFINITELY_UNSET_TEST_VAR_98765".to_owned()),
+        agent: None,
     };
 
     let requests = vec![

@@ -8,14 +8,19 @@ use crate::MemoryStore;
 use crate::brief::DEFAULT_BRIEF_MAX_CHARS;
 use crate::model::{CreateHandoffInput, Kind, Scope, SearchScope, WritePageInput, render_markdown};
 use crate::project::resolve_project_id;
+use crate::telemetry::{UsageEventInput, UsageSource, normalize_agent_label};
 use serde_json::{Value, json};
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "agent-manager-memory";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+static MCP_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Configuration for the stdio MCP server.
 #[derive(Debug, Clone)]
@@ -23,6 +28,51 @@ pub struct McpServerConfig {
     pub project_dir: PathBuf,
     pub vault_dir: PathBuf,
     pub require_env: Option<String>,
+    pub agent: Option<String>,
+}
+
+struct SessionContext {
+    project_id: String,
+    session_key: String,
+    agent: String,
+    agent_explicit: bool,
+}
+
+impl SessionContext {
+    fn new(cfg: &McpServerConfig) -> Self {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let seq = MCP_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let agent_explicit = cfg
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        Self {
+            project_id: resolve_project_id(&cfg.project_dir),
+            session_key: format!("mcp-{now_ms}-{pid}-{seq}"),
+            agent: normalize_agent_label(cfg.agent.as_deref()),
+            agent_explicit,
+        }
+    }
+
+    fn observe_client_info(&mut self, params: &Value) {
+        if self.agent_explicit {
+            return;
+        }
+        if let Some(name) = params
+            .get("clientInfo")
+            .and_then(|c| c.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.agent = normalize_agent_label(Some(name));
+        }
+    }
 }
 
 /// Runs the newline-delimited JSON-RPC 2.0 MCP server loop over `reader` and `writer`.
@@ -31,7 +81,7 @@ pub fn run_stdio(
     mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> io::Result<()> {
-    let project_id = resolve_project_id(&cfg.project_dir);
+    let mut ctx = SessionContext::new(&cfg);
     let mut store: Option<MemoryStore> = None;
     let mut line = String::new();
 
@@ -75,7 +125,7 @@ pub fn run_stdio(
         let id = id.unwrap_or(Value::Null);
         let params = req.get("params").cloned().unwrap_or(Value::Null);
 
-        let response = handle_request(method, &params, id, &cfg, &project_id, &mut store);
+        let response = handle_request(method, &params, id, &cfg, &mut ctx, &mut store);
         write_json_line(&mut writer, &response)?;
     }
 
@@ -99,23 +149,26 @@ fn handle_request(
     params: &Value,
     id: Value,
     cfg: &McpServerConfig,
-    project_id: &str,
+    ctx: &mut SessionContext,
     store: &mut Option<MemoryStore>,
 ) -> Value {
     match method {
-        "server/discover" | "initialize" => rpc_result(
-            id,
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {
-                    "tools": {}
-                },
-                "serverInfo": {
-                    "name": SERVER_NAME,
-                    "version": SERVER_VERSION
-                }
-            }),
-        ),
+        "server/discover" | "initialize" => {
+            ctx.observe_client_info(params);
+            rpc_result(
+                id,
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": SERVER_NAME,
+                        "version": SERVER_VERSION
+                    }
+                }),
+            )
+        }
         "ping" => rpc_result(id, json!({})),
         "resources/list" => rpc_result(id, json!({ "resources": [] })),
         "prompts/list" => rpc_result(id, json!({ "prompts": [] })),
@@ -154,12 +207,60 @@ fn handle_request(
                 return rpc_error(id, -32000, "memory store unavailable");
             };
 
-            match dispatch_tool(opened_store, project_id, name, &args) {
-                Ok(text) => rpc_result(id, tool_ok(&text)),
+            let started = Instant::now();
+            match dispatch_tool(opened_store, &ctx.project_id, name, &args) {
+                Ok(outcome) => {
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    let _ = opened_store.record_usage(&UsageEventInput {
+                        ts: None,
+                        source: UsageSource::Mcp,
+                        agent: ctx.agent.clone(),
+                        session_key: Some(ctx.session_key.clone()),
+                        project_id: ctx.project_id.clone(),
+                        tool: name.to_owned(),
+                        action: outcome.action,
+                        scope: outcome.scope,
+                        page_ref: outcome.page_ref,
+                        query: outcome.query,
+                        hit_count: outcome.hit_count,
+                        top_refs: outcome.top_refs,
+                        chars_returned: outcome.chars_returned,
+                        budget_chars: outcome.budget_chars,
+                        truncated: outcome.truncated,
+                        duration_ms: Some(duration_ms),
+                        ok: true,
+                    });
+                    rpc_result(id, tool_ok(&outcome.text))
+                }
                 Err(ToolError::UnknownTool(tool_name)) => {
                     rpc_error(id, -32601, &format!("unknown tool '{tool_name}'"))
                 }
-                Err(ToolError::Execution(err)) => rpc_result(id, tool_err(&err)),
+                Err(ToolError::Execution(err)) => {
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    let _ = opened_store.record_usage(&UsageEventInput {
+                        ts: None,
+                        source: UsageSource::Mcp,
+                        agent: ctx.agent.clone(),
+                        session_key: Some(ctx.session_key.clone()),
+                        project_id: ctx.project_id.clone(),
+                        tool: name.to_owned(),
+                        action: args
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        scope: args.get("scope").and_then(Value::as_str).map(str::to_owned),
+                        page_ref: args.get("ref").and_then(Value::as_str).map(str::to_owned),
+                        query: args.get("query").and_then(Value::as_str).map(str::to_owned),
+                        hit_count: None,
+                        top_refs: Vec::new(),
+                        chars_returned: None,
+                        budget_chars: None,
+                        truncated: None,
+                        duration_ms: Some(duration_ms),
+                        ok: false,
+                    });
+                    rpc_result(id, tool_err(&err))
+                }
             }
         }
         other => rpc_error(id, -32601, &format!("method not found: '{other}'")),
@@ -171,12 +272,42 @@ enum ToolError {
     Execution(String),
 }
 
+struct DispatchOutcome {
+    text: String,
+    action: Option<String>,
+    scope: Option<String>,
+    page_ref: Option<String>,
+    query: Option<String>,
+    hit_count: Option<usize>,
+    top_refs: Vec<String>,
+    chars_returned: Option<usize>,
+    budget_chars: Option<usize>,
+    truncated: Option<bool>,
+}
+
+impl DispatchOutcome {
+    fn simple(text: String) -> Self {
+        Self {
+            text,
+            action: None,
+            scope: None,
+            page_ref: None,
+            query: None,
+            hit_count: None,
+            top_refs: Vec::new(),
+            chars_returned: None,
+            budget_chars: None,
+            truncated: None,
+        }
+    }
+}
+
 fn dispatch_tool(
     store: &MemoryStore,
     project_id: &str,
     name: &str,
     args: &Value,
-) -> Result<String, ToolError> {
+) -> Result<DispatchOutcome, ToolError> {
     match name {
         "memory_brief" => {
             let max_chars = args
@@ -187,7 +318,14 @@ fn dispatch_tool(
             let brief = store
                 .brief(project_id, max_chars)
                 .map_err(ToolError::Execution)?;
-            Ok(brief.rendered)
+            let chars = brief.stats.chars;
+            let budget = brief.stats.max_chars;
+            let truncated = chars >= budget.saturating_sub(8);
+            let mut out = DispatchOutcome::simple(brief.rendered);
+            out.chars_returned = Some(chars);
+            out.budget_chars = Some(budget);
+            out.truncated = Some(truncated);
+            Ok(out)
         }
         "memory_search" => {
             let query = req_str(args, "query").map_err(ToolError::Execution)?;
@@ -203,25 +341,41 @@ fn dispatch_tool(
             let hits = store
                 .search(project_id, query, scope, limit)
                 .map_err(ToolError::Execution)?;
-            serde_json::to_string_pretty(&json!({
+            let hit_count = hits.len();
+            let top_refs: Vec<String> = hits.iter().take(10).map(|h| h.page_ref.clone()).collect();
+            let text = serde_json::to_string_pretty(&json!({
                 "project_id": project_id,
                 "query": query,
                 "scope": scope.as_str(),
-                "count": hits.len(),
+                "count": hit_count,
                 "hits": hits
             }))
-            .map_err(|e| ToolError::Execution(e.to_string()))
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+            let chars = text.chars().count();
+            let mut out = DispatchOutcome::simple(text);
+            out.scope = Some(scope.as_str().to_owned());
+            out.query = Some(query.to_owned());
+            out.hit_count = Some(hit_count);
+            out.top_refs = top_refs;
+            out.chars_returned = Some(chars);
+            Ok(out)
         }
         "memory_read" => {
             let page_ref = req_str(args, "ref").map_err(ToolError::Execution)?;
             let page = store
                 .read_page(project_id, page_ref)
                 .map_err(ToolError::Execution)?;
-            Ok(format!(
+            let text = format!(
                 "<!-- ref: {} -->\n{}",
                 page.meta.page_ref,
                 render_markdown(&page)
-            ))
+            );
+            let chars = text.chars().count();
+            let mut out = DispatchOutcome::simple(text);
+            out.scope = Some(page.meta.scope.as_str().to_owned());
+            out.page_ref = Some(page.meta.page_ref);
+            out.chars_returned = Some(chars);
+            Ok(out)
         }
         "memory_write" => {
             let scope = match args.get("scope").and_then(Value::as_str) {
@@ -249,6 +403,7 @@ fn dispatch_tool(
                 .and_then(Value::as_str)
                 .map(str::to_owned);
 
+            let existed = store.vault().page_exists(project_id, scope, kind, &slug);
             let page = store
                 .write_page(
                     project_id,
@@ -266,14 +421,19 @@ fn dispatch_tool(
                 )
                 .map_err(ToolError::Execution)?;
 
-            serde_json::to_string_pretty(&json!({
+            let text = serde_json::to_string_pretty(&json!({
                 "page_ref": page.meta.page_ref,
                 "scope": page.meta.scope.as_str(),
                 "kind": page.meta.kind.as_str(),
                 "rel_path": page.meta.rel_path,
                 "updated_at": page.meta.updated_at
             }))
-            .map_err(|e| ToolError::Execution(e.to_string()))
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+            let mut out = DispatchOutcome::simple(text);
+            out.action = Some(if existed { "update" } else { "create" }.to_owned());
+            out.scope = Some(page.meta.scope.as_str().to_owned());
+            out.page_ref = Some(page.meta.page_ref);
+            Ok(out)
         }
         "memory_handoff" => {
             let action = req_str(args, "action")
@@ -306,35 +466,55 @@ fn dispatch_tool(
                             },
                         )
                         .map_err(ToolError::Execution)?;
-                    serde_json::to_string_pretty(&handoff)
-                        .map_err(|e| ToolError::Execution(e.to_string()))
+                    let hid = handoff.id.clone();
+                    let text = serde_json::to_string_pretty(&handoff)
+                        .map_err(|e| ToolError::Execution(e.to_string()))?;
+                    let mut out = DispatchOutcome::simple(text);
+                    out.action = Some("create".to_owned());
+                    out.page_ref = Some(hid);
+                    Ok(out)
                 }
                 "accept" => {
                     let id = args.get("id").and_then(Value::as_str);
                     let handoff = store
                         .accept_handoff(project_id, id)
                         .map_err(ToolError::Execution)?;
-                    serde_json::to_string_pretty(&handoff)
-                        .map_err(|e| ToolError::Execution(e.to_string()))
+                    let hid = handoff.id.clone();
+                    let text = serde_json::to_string_pretty(&handoff)
+                        .map_err(|e| ToolError::Execution(e.to_string()))?;
+                    let mut out = DispatchOutcome::simple(text);
+                    out.action = Some("accept".to_owned());
+                    out.page_ref = Some(hid);
+                    Ok(out)
                 }
                 "cancel" => {
                     let id = args.get("id").and_then(Value::as_str);
                     let handoff = store
                         .cancel_handoff(project_id, id)
                         .map_err(ToolError::Execution)?;
-                    serde_json::to_string_pretty(&handoff)
-                        .map_err(|e| ToolError::Execution(e.to_string()))
+                    let hid = handoff.id.clone();
+                    let text = serde_json::to_string_pretty(&handoff)
+                        .map_err(|e| ToolError::Execution(e.to_string()))?;
+                    let mut out = DispatchOutcome::simple(text);
+                    out.action = Some("cancel".to_owned());
+                    out.page_ref = Some(hid);
+                    Ok(out)
                 }
                 "list" => {
                     let handoffs = store
                         .list_handoffs(project_id, false)
                         .map_err(ToolError::Execution)?;
-                    serde_json::to_string_pretty(&json!({
+                    let count = handoffs.len();
+                    let text = serde_json::to_string_pretty(&json!({
                         "project_id": project_id,
-                        "count": handoffs.len(),
+                        "count": count,
                         "handoffs": handoffs
                     }))
-                    .map_err(|e| ToolError::Execution(e.to_string()))
+                    .map_err(|e| ToolError::Execution(e.to_string()))?;
+                    let mut out = DispatchOutcome::simple(text);
+                    out.action = Some("list".to_owned());
+                    out.hit_count = Some(count);
+                    Ok(out)
                 }
                 other => Err(ToolError::Execution(format!(
                     "invalid handoff action '{other}'; expected 'create', 'accept', 'list', or 'cancel'"

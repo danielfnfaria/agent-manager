@@ -10,6 +10,7 @@ dependencies = [
  "crossterm",
  "libc",
  "memory",
+ "memory-web",
  "monitor",
  "monitor-domain",
  "ratatui",
@@ -695,6 +696,16 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "memory-web"
+version = "0.1.0"
+dependencies = [
+ "memory",
+ "monitor",
  "serde",
  "serde_json",
 ]
