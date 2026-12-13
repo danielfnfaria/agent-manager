@@ -4,9 +4,10 @@
 //! `agent-monitor` attached to that specific session. Strictly read-only on disk
 //! (never writes temp files; communicates with tmux only via `Command`).
 
-use crate::cli::{LaunchAgent, LaunchOptions};
+use crate::cli::{DEFAULT_LAUNCH_LOG_LINES, LaunchAgent, LaunchOptions};
 use crate::discovery::snapshot_session_ids;
 use crate::opencode::default_opencode_root;
+use crate::tui::event_loop::is_pid_alive;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
@@ -16,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Default tmux prefix key bound to toggle the monitor footer (`prefix + a`).
+pub const DEFAULT_TOGGLE_KEY: &str = "a";
 /// Default steady-state footer height when logs are enabled (`--logs`, default).
 pub const DEFAULT_LOGS_FOOTER_HEIGHT: u16 = 13;
 /// Default steady-state footer height when `--boxes-only` is set.
@@ -28,6 +31,14 @@ const MIN_AGENT_ROWS: u16 = 12;
 const MAX_FOOTER_RATIO_PCT: u16 = 45;
 /// Maximum unforced initial footer height.
 const MAX_INITIAL_FOOTER_ROWS: u16 = 24;
+
+// Per-pane tmux user options used by `agent-monitor tmux-toggle`.
+const OPT_AGENT_PANE: &str = "@am_agent_pane";
+const OPT_FOOTER_PANE: &str = "@am_footer_pane";
+const OPT_HEIGHT: &str = "@am_height";
+const OPT_CWD: &str = "@am_cwd";
+const OPT_MONITOR_ARGV: &str = "@am_monitor_argv";
+const OPT_WATCH_PID: &str = "@am_watch_pid";
 
 /// How the spawned footer monitor binds to the launched agent session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +153,17 @@ pub fn is_uuid(s: &str) -> bool {
     true
 }
 
+/// Clamps a target footer height safely against `available_rows` (window or pane height),
+/// reserving [`MIN_AGENT_ROWS`] + 1 border row for the agent pane and capping at
+/// [`MAX_FOOTER_RATIO_PCT`]%.
+pub fn clamp_footer_height(target: u16, available_rows: u16) -> u16 {
+    let max_by_agent = available_rows.saturating_sub(MIN_AGENT_ROWS + 1);
+    let max_by_ratio = available_rows.saturating_mul(MAX_FOOTER_RATIO_PCT) / 100;
+    let absolute_max = available_rows.saturating_sub(2).max(1);
+    let cap = max_by_agent.min(max_by_ratio).max(4).min(absolute_max);
+    target.min(cap).max(1)
+}
+
 /// Computes the initial footer split height, clamped safely against `term_rows`.
 pub fn compute_initial_height(opts: &LaunchOptions, term_rows: u16) -> u16 {
     let target = if let Some(explicit) = opts.height {
@@ -157,11 +179,7 @@ pub fn compute_initial_height(opts: &LaunchOptions, term_rows: u16) -> u16 {
         7u16.saturating_add(log_block)
             .clamp(DEFAULT_BOXES_FOOTER_HEIGHT, MAX_INITIAL_FOOTER_ROWS)
     };
-    let max_by_agent = term_rows.saturating_sub(MIN_AGENT_ROWS + 1);
-    let max_by_ratio = term_rows.saturating_mul(MAX_FOOTER_RATIO_PCT) / 100;
-    let absolute_max = term_rows.saturating_sub(2).max(1);
-    let cap = max_by_agent.min(max_by_ratio).max(4).min(absolute_max);
-    target.min(cap).max(1)
+    clamp_footer_height(target, term_rows)
 }
 
 /// Inspects forwarded `user_args` and decides how to correlate the launched agent
@@ -420,6 +438,7 @@ pub fn build_monitor_args(
     opts: &LaunchOptions,
     binding: &SessionBinding,
     watch_pid: Option<u32>,
+    agent_pane: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec![
         "--source".to_owned(),
@@ -464,6 +483,38 @@ pub fn build_monitor_args(
     if opts.auto_resize {
         args.push("--tmux-auto-resize".to_owned());
     }
+    if let Some(pane) = agent_pane.filter(|s| !s.is_empty()) {
+        args.push("--tmux-agent-pane".to_owned());
+        args.push(pane.to_owned());
+    }
+    if let Some(pid) = watch_pid {
+        args.push("--watch-pid".to_owned());
+        args.push(pid.to_string());
+    }
+    args
+}
+
+/// Builds the CLI arguments for an ad-hoc footer monitor spawned by `tmux-toggle`
+/// on an ordinary (non-launched) tmux pane.
+pub fn build_adhoc_monitor_args(
+    cwd: &Path,
+    agent_pane: &str,
+    watch_pid: Option<u32>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--source".to_owned(),
+        "auto".to_owned(),
+        "--project".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+        "--logs".to_owned(),
+        "--log-lines".to_owned(),
+        DEFAULT_LAUNCH_LOG_LINES.to_string(),
+        "--wait".to_owned(),
+        "--follow".to_owned(),
+        "--tmux-auto-resize".to_owned(),
+        "--tmux-agent-pane".to_owned(),
+        agent_pane.to_owned(),
+    ];
     if let Some(pid) = watch_pid {
         args.push("--watch-pid".to_owned());
         args.push(pid.to_string());
@@ -529,7 +580,7 @@ pub fn build_hide_status_args(session_id: &str) -> Vec<String> {
     ]
 }
 
-/// Builds the tmux `new-window` arguments (default when already inside `$TMUX`).
+/// Builds the tmux `new-window` arguments (when `-w` / `--new-window` is passed inside `$TMUX`).
 pub fn build_new_window_args(
     window_name: &str,
     cwd: &Path,
@@ -590,7 +641,7 @@ pub fn fixed_height_resize_hook(footer_pane: &str, height: u16) -> String {
 }
 
 /// Escapes a token for `/bin/sh` using double quotes only when needed so it can
-/// be safely embedded inside a tmux single-quoted `run-shell -b '...'` string.
+/// be safely embedded inside a tmux `run-shell -b` command string.
 fn sh_double_quote_token(s: &str) -> String {
     if !s.is_empty()
         && s.bytes().all(|b| {
@@ -612,11 +663,32 @@ fn sh_double_quote_token(s: &str) -> String {
     }
 }
 
-/// Builds the agent pane's `pane-exited` teardown hook command using the resolved `tmux` binary.
-pub fn agent_exit_hook(tmux_bin: &Path, footer_pane: &str) -> String {
-    let tmux = sh_double_quote_token(&tmux_bin.to_string_lossy());
-    let pane = sh_double_quote_token(footer_pane);
-    format!("run-shell -b '{tmux} kill-pane -t {pane} >/dev/null 2>&1 || true'")
+/// Returns the effective tmux prefix key used to toggle the footer split.
+pub fn effective_toggle_key(opts: &LaunchOptions) -> &str {
+    opts.toggle_key.as_deref().unwrap_or(DEFAULT_TOGGLE_KEY)
+}
+
+/// Builds the tmux `bind-key` arguments to register the runtime footer toggle shortcut.
+pub fn build_toggle_bind_args(key: &str, monitor_bin: &Path) -> Vec<String> {
+    let bin = sh_double_quote_token(&monitor_bin.to_string_lossy());
+    let shell_cmd = format!("{bin} tmux-toggle \"#{{pane_id}}\"");
+    vec![
+        "bind-key".to_owned(),
+        "-T".to_owned(),
+        "prefix".to_owned(),
+        key.to_owned(),
+        "run-shell".to_owned(),
+        "-b".to_owned(),
+        shell_cmd,
+    ]
+}
+
+/// Decides whether the default toggle key may be bound without clobbering a user's binding.
+///
+/// Binds only when `tmux list-keys -T prefix <key>` exited non-zero (unbound) or its output
+/// already points to `tmux-toggle`.
+pub fn should_bind_default_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
+    !list_keys_ok || list_keys_stdout.contains("tmux-toggle")
 }
 
 /// Sanitizes a tmux session or window name component (keeps ASCII alphanumeric, `-`, `_`).
@@ -689,7 +761,7 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn run_tmux_output(tmux_bin: &Path, args: &[String]) -> Result<String, String> {
+fn run_tmux_raw_output(tmux_bin: &Path, args: &[String]) -> Result<String, String> {
     let output = Command::new(tmux_bin)
         .args(args)
         .output()
@@ -706,7 +778,13 @@ fn run_tmux_output(tmux_bin: &Path, args: &[String]) -> Result<String, String> {
             args.first().map(String::as_str).unwrap_or("")
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
+}
+
+fn run_tmux_output(tmux_bin: &Path, args: &[String]) -> Result<String, String> {
+    run_tmux_raw_output(tmux_bin, args).map(|s| s.trim().to_owned())
 }
 
 fn run_tmux_quiet(tmux_bin: &Path, args: &[&str]) {
@@ -782,13 +860,13 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         let initial_height = compute_initial_height(opts, term_rows);
         let session_name = default_session_name(opts, &short_id);
         let window_name = default_window_name(opts);
-        let monitor_args = build_monitor_args(opts, &plan.binding, None);
+        let monitor_args = build_monitor_args(opts, &plan.binding, None, Some("<agent_pane>"));
         let mode = if !inside_tmux {
             "outside-tmux (new-session + attach)"
-        } else if opts.in_place {
-            "inside-tmux (in-place split + exec)"
-        } else {
+        } else if opts.new_window {
             "inside-tmux (new-window)"
+        } else {
+            "inside-tmux (in-place split + exec)"
         };
         println!("mode: {mode}");
         println!("agent: {}", agent_bin.display());
@@ -817,7 +895,7 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
                     format_shell_preview(&tmux_bin, &hide_status)
                 );
             }
-        } else if !opts.in_place {
+        } else if opts.new_window {
             let create = build_new_window_args(
                 &window_name,
                 &opts.current_dir,
@@ -836,6 +914,16 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
             &monitor_args,
         );
         println!("tmux footer: {}", format_shell_preview(&tmux_bin, &split));
+        if opts.no_toggle_key {
+            println!("toggle_key: disabled");
+        } else {
+            let key = effective_toggle_key(opts);
+            let bind = build_toggle_bind_args(key, &monitor_bin);
+            println!(
+                "toggle_key: prefix + {key} ({})",
+                format_shell_preview(&tmux_bin, &bind)
+            );
+        }
         return Ok(0);
     }
 
@@ -848,12 +936,12 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         env: &env,
     };
 
-    if inside_tmux && opts.in_place {
-        return run_in_place(&ctx, term_rows);
+    if inside_tmux && opts.new_window {
+        return run_new_window(&ctx, term_rows);
     }
 
     if inside_tmux {
-        return run_new_window(&ctx, term_rows);
+        return run_in_place(&ctx, term_rows);
     }
 
     run_new_session(&ctx, &short_id, (term_cols, term_rows))
@@ -866,6 +954,137 @@ struct LaunchContext<'a> {
     opts: &'a LaunchOptions,
     plan: &'a CorrelationPlan,
     env: &'a ForwardedEnv,
+}
+
+struct PaneToggleMetadata<'a> {
+    agent_pane: &'a str,
+    footer_pane: &'a str,
+    height: u16,
+    cwd: &'a Path,
+    monitor_args: &'a [String],
+    watch_pid: Option<u32>,
+}
+
+fn store_pane_toggle_metadata(tmux_bin: &Path, meta: &PaneToggleMetadata<'_>) {
+    let height_str = meta.height.to_string();
+    let cwd_str = meta.cwd.to_string_lossy();
+    let argv_json = serde_json::to_string(meta.monitor_args).unwrap_or_else(|_| "[]".to_owned());
+
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            meta.agent_pane,
+            OPT_AGENT_PANE,
+            meta.agent_pane,
+        ],
+    );
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            meta.agent_pane,
+            OPT_FOOTER_PANE,
+            meta.footer_pane,
+        ],
+    );
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            meta.agent_pane,
+            OPT_HEIGHT,
+            &height_str,
+        ],
+    );
+    run_tmux_quiet(
+        tmux_bin,
+        &["set-option", "-p", "-t", meta.agent_pane, OPT_CWD, &cwd_str],
+    );
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            meta.agent_pane,
+            OPT_MONITOR_ARGV,
+            &argv_json,
+        ],
+    );
+    if let Some(pid) = meta.watch_pid {
+        let pid_str = pid.to_string();
+        run_tmux_quiet(
+            tmux_bin,
+            &[
+                "set-option",
+                "-p",
+                "-t",
+                meta.agent_pane,
+                OPT_WATCH_PID,
+                &pid_str,
+            ],
+        );
+    } else {
+        run_tmux_quiet(
+            tmux_bin,
+            &["set-option", "-pu", "-t", meta.agent_pane, OPT_WATCH_PID],
+        );
+    }
+
+    // Back-pointer on footer_pane so toggling while focused on the footer closes it cleanly.
+    run_tmux_quiet(
+        tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            meta.footer_pane,
+            OPT_AGENT_PANE,
+            meta.agent_pane,
+        ],
+    );
+}
+
+fn clear_pane_toggle_metadata(tmux_bin: &Path, pane_id: &str) {
+    for opt in [
+        OPT_AGENT_PANE,
+        OPT_FOOTER_PANE,
+        OPT_HEIGHT,
+        OPT_CWD,
+        OPT_MONITOR_ARGV,
+        OPT_WATCH_PID,
+    ] {
+        run_tmux_quiet(tmux_bin, &["set-option", "-pu", "-t", pane_id, opt]);
+    }
+}
+
+fn install_toggle_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchOptions) {
+    if opts.no_toggle_key {
+        return;
+    }
+    let key = effective_toggle_key(opts);
+    if opts.toggle_key.is_none() {
+        let Ok(output) = Command::new(tmux_bin)
+            .args(["list-keys", "-T", "prefix", key])
+            .output()
+        else {
+            return;
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !should_bind_default_key(output.status.success(), &stdout) {
+            return;
+        }
+    }
+    let bind_args = build_toggle_bind_args(key, monitor_bin);
+    let refs: Vec<&str> = bind_args.iter().map(String::as_str).collect();
+    run_tmux_quiet(tmux_bin, &refs);
 }
 
 fn wire_footer_and_hooks(
@@ -883,7 +1102,7 @@ fn wire_footer_and_hooks(
         &["set-option", "-p", "-t", agent_pane, "remain-on-exit", "on"],
     );
 
-    let monitor_args = build_monitor_args(opts, &ctx.plan.binding, agent_pid);
+    let monitor_args = build_monitor_args(opts, &ctx.plan.binding, agent_pid, Some(agent_pane));
     let split_args = build_split_footer_args(
         agent_pane,
         initial_height,
@@ -934,6 +1153,8 @@ fn wire_footer_and_hooks(
     }
 
     // Explicitly turn remain-on-exit off on both panes (overrides any global ~/.tmux.conf setting).
+    // Agent exit teardown relies strictly on `--watch-pid` (never tmux `pane-exited` hooks,
+    // which tmux 3.5 dispatches on the newly focused pane when unrelated panes/windows close).
     run_tmux_quiet(
         tmux_bin,
         &[
@@ -957,21 +1178,9 @@ fn wire_footer_and_hooks(
         ],
     );
 
-    // Agent exit -> kill footer cleanly (no command-error flash if footer already closed).
-    let exit_hook = agent_exit_hook(tmux_bin, &footer_pane);
-    run_tmux_quiet(
-        tmux_bin,
-        &[
-            "set-hook",
-            "-p",
-            "-t",
-            agent_pane,
-            "pane-exited",
-            &exit_hook,
-        ],
-    );
-
-    // Static window-resized hook ONLY when dynamic auto-resize is disabled.
+    // Static window-resized hook ONLY when dynamic auto-resize is disabled (dedicated 2-pane
+    // window in `new-session` / `new-window`; `resize-pane -t <dead_pane>` is a harmless no-op
+    // after the footer exits, so no `pane-exited` cleanup hook is installed).
     if !opts.auto_resize {
         let resize_hook = fixed_height_resize_hook(&footer_pane, initial_height);
         run_tmux_quiet(
@@ -985,19 +1194,20 @@ fn wire_footer_and_hooks(
                 &resize_hook,
             ],
         );
-        let cleanup_hook = format!("set-hook -wu -t {window_id} window-resized");
-        run_tmux_quiet(
-            tmux_bin,
-            &[
-                "set-hook",
-                "-p",
-                "-t",
-                &footer_pane,
-                "pane-exited",
-                &cleanup_hook,
-            ],
-        );
     }
+
+    store_pane_toggle_metadata(
+        tmux_bin,
+        &PaneToggleMetadata {
+            agent_pane,
+            footer_pane: &footer_pane,
+            height: initial_height,
+            cwd: &opts.current_dir,
+            monitor_args: &monitor_args,
+            watch_pid: agent_pid,
+        },
+    );
+    install_toggle_keybinding(tmux_bin, ctx.monitor_bin, opts);
 
     // Defensively keep focus on the top agent pane.
     run_tmux_quiet(tmux_bin, &["select-pane", "-t", agent_pane]);
@@ -1085,40 +1295,68 @@ fn run_new_window(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Str
     Ok(0)
 }
 
-fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, String> {
-    let current_pane = match std::env::var("TMUX_PANE").ok().filter(|s| !s.is_empty()) {
-        Some(p) => p,
-        None => run_tmux_output(
-            ctx.tmux_bin,
-            &[
-                "display-message".to_owned(),
-                "-p".to_owned(),
-                "#{pane_id}".to_owned(),
-            ],
-        )?,
-    };
-    let geom = run_tmux_output(
-        ctx.tmux_bin,
-        &[
-            "display-message".to_owned(),
-            "-p".to_owned(),
-            "-t".to_owned(),
-            current_pane.clone(),
-            "#{window_id} #{pane_height}".to_owned(),
-        ],
-    )?;
+fn parse_pane_target_geometry(geom: &str, fallback_rows: u16) -> Option<(String, String, u16)> {
     let mut parts = geom.split_whitespace();
+    let pane_id = parts.next().filter(|s| !s.is_empty())?.to_owned();
     let window_id = parts.next().unwrap_or_default().to_owned();
     let pane_rows = parts
         .next()
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(fallback_rows);
+    Some((pane_id, window_id, pane_rows))
+}
+
+fn resolve_current_pane_geometry(
+    tmux_bin: &Path,
+    env_tmux_pane: Option<&str>,
+    fallback_rows: u16,
+) -> Result<(String, String, u16), String> {
+    let fmt = "#{pane_id} #{window_id} #{pane_height}";
+    let candidate = env_tmux_pane.map(str::trim).filter(|s| !s.is_empty());
+    let validated = candidate.and_then(|pane| {
+        run_tmux_output(
+            tmux_bin,
+            &[
+                "display-message".to_owned(),
+                "-p".to_owned(),
+                "-t".to_owned(),
+                pane.to_owned(),
+                fmt.to_owned(),
+            ],
+        )
+        .ok()
+        .and_then(|raw| parse_pane_target_geometry(&raw, fallback_rows))
+    });
+    if let Some(geom) = validated {
+        return Ok(geom);
+    }
+    let raw = run_tmux_output(
+        tmux_bin,
+        &[
+            "display-message".to_owned(),
+            "-p".to_owned(),
+            fmt.to_owned(),
+        ],
+    )?;
+    parse_pane_target_geometry(&raw, fallback_rows)
+        .ok_or_else(|| format!("unexpected tmux display-message output: {raw:?}"))
+}
+
+fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, String> {
+    let env_pane = std::env::var("TMUX_PANE").ok();
+    let (current_pane, _window_id, pane_rows) =
+        resolve_current_pane_geometry(ctx.tmux_bin, env_pane.as_deref(), fallback_rows)?;
 
     let initial_height = compute_initial_height(ctx.opts, pane_rows);
     // `exec` below keeps the same PID for the agent process, so `--watch-pid`
     // cleanly closes the footer when the agent finishes and returns to the shell.
     let our_pid = std::process::id();
-    let monitor_args = build_monitor_args(ctx.opts, &ctx.plan.binding, Some(our_pid));
+    let monitor_args = build_monitor_args(
+        ctx.opts,
+        &ctx.plan.binding,
+        Some(our_pid),
+        Some(&current_pane),
+    );
     let split_args = build_split_footer_args(
         &current_pane,
         initial_height,
@@ -1139,39 +1377,312 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
             "off",
         ],
     );
-    if !ctx.opts.auto_resize && !window_id.is_empty() {
-        let resize_hook = fixed_height_resize_hook(&footer_pane, initial_height);
-        run_tmux_quiet(
-            ctx.tmux_bin,
-            &[
-                "set-hook",
-                "-w",
-                "-t",
-                &window_id,
-                "window-resized",
-                &resize_hook,
-            ],
-        );
-        let cleanup_hook = format!("set-hook -wu -t {window_id} window-resized");
-        run_tmux_quiet(
-            ctx.tmux_bin,
-            &[
-                "set-hook",
-                "-p",
-                "-t",
-                &footer_pane,
-                "pane-exited",
-                &cleanup_hook,
-            ],
-        );
-    }
+    store_pane_toggle_metadata(
+        ctx.tmux_bin,
+        &PaneToggleMetadata {
+            agent_pane: &current_pane,
+            footer_pane: &footer_pane,
+            height: initial_height,
+            cwd: &ctx.opts.current_dir,
+            monitor_args: &monitor_args,
+            watch_pid: Some(our_pid),
+        },
+    );
+    install_toggle_keybinding(ctx.tmux_bin, ctx.monitor_bin, ctx.opts);
     run_tmux_quiet(ctx.tmux_bin, &["select-pane", "-t", &current_pane]);
 
     let err = Command::new(ctx.agent_bin)
         .args(&ctx.plan.agent_args)
         .exec();
     run_tmux_quiet(ctx.tmux_bin, &["kill-pane", "-t", &footer_pane]);
+    clear_pane_toggle_metadata(ctx.tmux_bin, &current_pane);
     Err(format!("failed to exec {}: {err}", ctx.agent_bin.display()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TogglePaneState {
+    pane_id: String,
+    window_id: String,
+    pane_height: u16,
+    pane_pid: Option<u32>,
+    agent_pane: Option<String>,
+    footer_pane: Option<String>,
+    stored_height: Option<u16>,
+    watch_pid: Option<u32>,
+}
+
+fn parse_toggle_pane_state(raw: &str) -> Option<TogglePaneState> {
+    let mut parts = raw.split('|');
+    let pane_id = parts.next()?.trim();
+    if pane_id.is_empty() {
+        return None;
+    }
+    let window_id = parts.next()?.trim();
+    let pane_height = parts.next()?.trim().parse::<u16>().ok()?;
+    let pane_pid = parts.next()?.trim().parse::<u32>().ok();
+    let non_empty = |s: &str| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let agent_pane = non_empty(parts.next()?);
+    let footer_pane = non_empty(parts.next()?);
+    let stored_height = parts.next()?.trim().parse::<u16>().ok();
+    let watch_pid = parts.next()?.trim().parse::<u32>().ok();
+    Some(TogglePaneState {
+        pane_id: pane_id.to_owned(),
+        window_id: window_id.to_owned(),
+        pane_height,
+        pane_pid,
+        agent_pane,
+        footer_pane,
+        stored_height,
+        watch_pid,
+    })
+}
+
+fn pane_exists_in_list(list_panes_stdout: &str, target_pane: &str) -> bool {
+    list_panes_stdout
+        .lines()
+        .any(|line| line.trim() == target_pane)
+}
+
+fn query_toggle_pane_state(
+    tmux_bin: &Path,
+    pane_id: Option<&str>,
+) -> Result<TogglePaneState, String> {
+    let fmt = "#{pane_id}|#{window_id}|#{pane_height}|#{pane_pid}|#{@am_agent_pane}|#{@am_footer_pane}|#{@am_height}|#{@am_watch_pid}";
+    let explicit = pane_id.map(str::trim).filter(|s| !s.is_empty());
+    let env_pane = std::env::var("TMUX_PANE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let raw = if let Some(p) = explicit {
+        run_tmux_output(
+            tmux_bin,
+            &[
+                "display-message".to_owned(),
+                "-p".to_owned(),
+                "-t".to_owned(),
+                p.to_owned(),
+                fmt.to_owned(),
+            ],
+        )?
+    } else if let Some(p) = env_pane {
+        run_tmux_output(
+            tmux_bin,
+            &[
+                "display-message".to_owned(),
+                "-p".to_owned(),
+                "-t".to_owned(),
+                p,
+                fmt.to_owned(),
+            ],
+        )
+        .or_else(|_| {
+            run_tmux_output(
+                tmux_bin,
+                &[
+                    "display-message".to_owned(),
+                    "-p".to_owned(),
+                    fmt.to_owned(),
+                ],
+            )
+        })?
+    } else {
+        run_tmux_output(
+            tmux_bin,
+            &[
+                "display-message".to_owned(),
+                "-p".to_owned(),
+                fmt.to_owned(),
+            ],
+        )?
+    };
+    parse_toggle_pane_state(&raw).ok_or_else(|| format!("unexpected tmux pane metadata: {raw:?}"))
+}
+
+fn query_pane_format(tmux_bin: &Path, pane_id: &str, format: &str) -> Option<String> {
+    run_tmux_raw_output(
+        tmux_bin,
+        &[
+            "display-message".to_owned(),
+            "-p".to_owned(),
+            "-t".to_owned(),
+            pane_id.to_owned(),
+            format.to_owned(),
+        ],
+    )
+    .ok()
+    .filter(|s| !s.is_empty())
+}
+
+/// Toggles the `agent-monitor` tmux footer split for `pane_id` (or the active pane).
+///
+/// Handles three cases:
+/// 1. Focused on a `footer_pane` (`@am_agent_pane != pane_id`): closes the footer and focuses its agent pane.
+/// 2. Focused on a launched `agent_pane` (`@am_agent_pane == pane_id`): closes the footer if alive,
+///    otherwise respawns it with the stored `@am_monitor_argv` while `@am_watch_pid` is alive.
+/// 3. Ordinary pane (or stale `@am_watch_pid` already exited): spawns an ad-hoc footer right below
+///    `pane_id` watching its current working directory and records `@am_*` options for clean toggling.
+pub fn run_tmux_toggle(pane_id: Option<&str>) -> Result<u8, String> {
+    let path_env: Option<OsString> = std::env::var_os("PATH");
+    let tmux_bin = resolve_in_path("tmux", path_env.as_deref()).ok_or_else(|| {
+        "tmux not found in PATH; `agent-monitor tmux-toggle` requires tmux".to_owned()
+    })?;
+    let monitor_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-monitor"));
+    let env = ForwardedEnv::from_current_env();
+
+    let state = query_toggle_pane_state(&tmux_bin, pane_id)?;
+
+    // Case 1: Focused on a footer pane (`@am_agent_pane` points to a different pane).
+    if let Some(ref agent_pane) = state.agent_pane {
+        if agent_pane != &state.pane_id {
+            run_tmux_quiet(
+                &tmux_bin,
+                &["set-option", "-pu", "-t", agent_pane, OPT_FOOTER_PANE],
+            );
+            run_tmux_quiet(&tmux_bin, &["select-pane", "-t", agent_pane]);
+            run_tmux_quiet(&tmux_bin, &["kill-pane", "-t", &state.pane_id]);
+            return Ok(0);
+        }
+    }
+
+    // Case 2: Focused on an agent pane with `@am_agent_pane == pane_id`.
+    if state.agent_pane.as_deref() == Some(state.pane_id.as_str()) {
+        if let Some(ref footer_pane) = state.footer_pane {
+            let panes = run_tmux_output(
+                &tmux_bin,
+                &[
+                    "list-panes".to_owned(),
+                    "-t".to_owned(),
+                    state.window_id.clone(),
+                    "-F".to_owned(),
+                    "#{pane_id}".to_owned(),
+                ],
+            )
+            .unwrap_or_default();
+            if pane_exists_in_list(&panes, footer_pane) {
+                run_tmux_quiet(&tmux_bin, &["kill-pane", "-t", footer_pane]);
+                run_tmux_quiet(
+                    &tmux_bin,
+                    &["set-option", "-pu", "-t", &state.pane_id, OPT_FOOTER_PANE],
+                );
+                return Ok(0);
+            }
+        }
+
+        // Footer is currently closed: check `@am_watch_pid` before respawning.
+        let watched_alive = state.watch_pid.is_none_or(is_pid_alive);
+        if watched_alive {
+            if let Some(argv_json) =
+                query_pane_format(&tmux_bin, &state.pane_id, "#{@am_monitor_argv}")
+            {
+                if let Ok(monitor_args) = serde_json::from_str::<Vec<String>>(&argv_json) {
+                    if !monitor_args.is_empty() {
+                        let cwd = query_pane_format(&tmux_bin, &state.pane_id, "#{@am_cwd}")
+                            .or_else(|| {
+                                query_pane_format(&tmux_bin, &state.pane_id, "#{pane_current_path}")
+                            })
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| {
+                                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+                            });
+                        let target_height =
+                            state.stored_height.unwrap_or(DEFAULT_LOGS_FOOTER_HEIGHT);
+                        let height = clamp_footer_height(target_height, state.pane_height);
+                        let split_args = build_split_footer_args(
+                            &state.pane_id,
+                            height,
+                            &cwd,
+                            &env,
+                            &monitor_bin,
+                            &monitor_args,
+                        );
+                        let new_footer = run_tmux_output(&tmux_bin, &split_args)?;
+                        run_tmux_quiet(
+                            &tmux_bin,
+                            &[
+                                "set-option",
+                                "-p",
+                                "-t",
+                                &new_footer,
+                                "remain-on-exit",
+                                "off",
+                            ],
+                        );
+                        run_tmux_quiet(
+                            &tmux_bin,
+                            &[
+                                "set-option",
+                                "-p",
+                                "-t",
+                                &state.pane_id,
+                                OPT_FOOTER_PANE,
+                                &new_footer,
+                            ],
+                        );
+                        run_tmux_quiet(
+                            &tmux_bin,
+                            &[
+                                "set-option",
+                                "-p",
+                                "-t",
+                                &new_footer,
+                                OPT_AGENT_PANE,
+                                &state.pane_id,
+                            ],
+                        );
+                        run_tmux_quiet(&tmux_bin, &["select-pane", "-t", &state.pane_id]);
+                        return Ok(0);
+                    }
+                }
+            }
+        }
+
+        // Stale metadata (watched process exited or invalid saved argv): clear and fall through.
+        clear_pane_toggle_metadata(&tmux_bin, &state.pane_id);
+    }
+
+    // Case 3: Ordinary pane — spawn an ad-hoc footer right below `pane_id`.
+    let cwd = query_pane_format(&tmux_bin, &state.pane_id, "#{pane_current_path}")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+    let monitor_args = build_adhoc_monitor_args(&cwd, &state.pane_id, state.pane_pid);
+    let height = clamp_footer_height(DEFAULT_LOGS_FOOTER_HEIGHT, state.pane_height);
+    let split_args = build_split_footer_args(
+        &state.pane_id,
+        height,
+        &cwd,
+        &env,
+        &monitor_bin,
+        &monitor_args,
+    );
+    let new_footer = run_tmux_output(&tmux_bin, &split_args)?;
+    run_tmux_quiet(
+        &tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            &new_footer,
+            "remain-on-exit",
+            "off",
+        ],
+    );
+    store_pane_toggle_metadata(
+        &tmux_bin,
+        &PaneToggleMetadata {
+            agent_pane: &state.pane_id,
+            footer_pane: &new_footer,
+            height,
+            cwd: &cwd,
+            monitor_args: &monitor_args,
+            watch_pid: state.pane_pid,
+        },
+    );
+    run_tmux_quiet(&tmux_bin, &["select-pane", "-t", &state.pane_id]);
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -1188,6 +1699,9 @@ mod tests {
             no_follow: false,
             boxes_only: false,
             in_place: false,
+            new_window: false,
+            toggle_key: None,
+            no_toggle_key: false,
             session_name: None,
             log_lines: 5,
             tmux_status: false,
@@ -1505,18 +2019,20 @@ mod tests {
             &["/usr/bin/env", "/Users/me/.local/bin/agy"]
         );
 
-        // Footer monitor args include --logs, --tmux-auto-resize, --watch-pid.
+        // Footer monitor args include --logs, --tmux-auto-resize, --tmux-agent-pane, --watch-pid.
         let mut opts = base_opts(LaunchAgent::Claude);
         let mon = build_monitor_args(
             &opts,
             &SessionBinding::ExplicitSession("uuid-1".to_owned()),
             Some(999),
+            Some("%1"),
         );
         assert!(mon.contains(&"--logs".to_owned()));
         assert!(!mon.contains(&"--boxes-only".to_owned()));
         assert!(mon.contains(&"--wait".to_owned()));
         assert!(mon.contains(&"--follow".to_owned()));
         assert!(mon.contains(&"--tmux-auto-resize".to_owned()));
+        assert!(mon.windows(2).any(|w| w == ["--tmux-agent-pane", "%1"]));
         assert!(mon.windows(2).any(|w| w == ["--watch-pid", "999"]));
 
         // `--no-follow` omits `--follow` from the footer monitor args.
@@ -1525,8 +2041,10 @@ mod tests {
             &opts,
             &SessionBinding::ExplicitSession("uuid-1".to_owned()),
             None,
+            None,
         );
         assert!(!mon_no_follow.contains(&"--follow".to_owned()));
+        assert!(!mon_no_follow.contains(&"--tmux-agent-pane".to_owned()));
         opts.no_follow = false;
 
         // `--boxes-only` explicitly passes `--boxes-only` (never `--logs`) to override config.toml.
@@ -1535,6 +2053,7 @@ mod tests {
             &opts,
             &SessionBinding::ExplicitSession("uuid-1".to_owned()),
             None,
+            Some("%1"),
         );
         assert!(mon_boxes.contains(&"--boxes-only".to_owned()));
         assert!(!mon_boxes.contains(&"--logs".to_owned()));
@@ -1552,16 +2071,32 @@ mod tests {
         assert!(split.windows(2).any(|w| w == ["-l", "13"]));
         assert!(split.windows(2).any(|w| w == ["-t", "%1"]));
 
-        // Teardown hook uses resolved tmux binary path (and quotes paths with spaces).
-        let hook = agent_exit_hook(Path::new("/opt/homebrew/bin/tmux"), "%12");
+        // Toggle keybinding uses resolved binary path (quoting paths with spaces safely).
+        let bind = build_toggle_bind_args("a", Path::new("/usr/local/bin/agent-monitor"));
         assert_eq!(
-            hook,
-            "run-shell -b '/opt/homebrew/bin/tmux kill-pane -t %12 >/dev/null 2>&1 || true'"
+            bind,
+            vec![
+                "bind-key",
+                "-T",
+                "prefix",
+                "a",
+                "run-shell",
+                "-b",
+                "/usr/local/bin/agent-monitor tmux-toggle \"#{pane_id}\"",
+            ]
         );
-        let spaced = agent_exit_hook(Path::new("/opt/my tools/tmux"), "%12");
+        let bind_spaced = build_toggle_bind_args("M-m", Path::new("/opt/my tools/agent-monitor"));
         assert_eq!(
-            spaced,
-            "run-shell -b '\"/opt/my tools/tmux\" kill-pane -t %12 >/dev/null 2>&1 || true'"
+            bind_spaced,
+            vec![
+                "bind-key",
+                "-T",
+                "prefix",
+                "M-m",
+                "run-shell",
+                "-b",
+                "\"/opt/my tools/agent-monitor\" tmux-toggle \"#{pane_id}\"",
+            ]
         );
 
         // Session-scoped status bar hide uses `-t <session_id>` with no `-g` or `-s`.
@@ -1569,6 +2104,74 @@ mod tests {
         assert_eq!(hide_status, vec!["set-option", "-t", "$7", "status", "off"]);
         assert!(!hide_status.contains(&"-g".to_owned()));
         assert!(!hide_status.contains(&"-s".to_owned()));
+    }
+
+    #[test]
+    fn default_toggle_key_guard_never_clobbers_user_bindings() {
+        // Exit code != 0 (unbound) -> bind.
+        assert!(should_bind_default_key(false, ""));
+        // Already bound to our own tmux-toggle -> safe to refresh binary path.
+        assert!(should_bind_default_key(
+            true,
+            "bind-key -T prefix a run-shell -b '/usr/local/bin/agent-monitor tmux-toggle \"#{pane_id}\"'"
+        ));
+        // Bound to an unrelated user command -> do NOT clobber.
+        assert!(!should_bind_default_key(
+            true,
+            "bind-key -T prefix a send-prefix"
+        ));
+    }
+
+    #[test]
+    fn adhoc_monitor_args_are_valid_cli_panel_arguments() {
+        let args = build_adhoc_monitor_args(Path::new("/tmp/my repo"), "%7", Some(4242));
+        assert!(args.windows(2).any(|w| w == ["--source", "auto"]));
+        assert!(args.windows(2).any(|w| w == ["--project", "/tmp/my repo"]));
+        assert!(args.contains(&"--logs".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["--log-lines", "5"]));
+        assert!(args.contains(&"--wait".to_owned()));
+        assert!(args.contains(&"--follow".to_owned()));
+        assert!(args.contains(&"--tmux-auto-resize".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["--tmux-agent-pane", "%7"]));
+        assert!(args.windows(2).any(|w| w == ["--watch-pid", "4242"]));
+
+        let parsed = crate::cli::parse(args, PathBuf::from("/tmp")).expect("valid panel args");
+        assert!(matches!(parsed, crate::cli::Command::Panel(_, _)));
+    }
+
+    #[test]
+    fn toggle_pane_state_and_pane_list_parsing() {
+        // Ordinary pane with all `@am_*` options unset.
+        let ordinary = parse_toggle_pane_state("%3|@1|42|8888||||").unwrap();
+        assert_eq!(ordinary.pane_id, "%3");
+        assert_eq!(ordinary.window_id, "@1");
+        assert_eq!(ordinary.pane_height, 42);
+        assert_eq!(ordinary.pane_pid, Some(8888));
+        assert_eq!(ordinary.agent_pane, None);
+        assert_eq!(ordinary.footer_pane, None);
+        assert_eq!(ordinary.stored_height, None);
+        assert_eq!(ordinary.watch_pid, None);
+
+        // Footer pane back-pointer (`@am_agent_pane != pane_id`).
+        let footer = parse_toggle_pane_state("%4|@1|13|9999|%3|||").unwrap();
+        assert_eq!(footer.pane_id, "%4");
+        assert_eq!(footer.agent_pane.as_deref(), Some("%3"));
+        assert_eq!(footer.footer_pane, None);
+
+        // Launched agent pane with active footer and watch PID.
+        let agent = parse_toggle_pane_state("%3|@1|28|8888|%3|%4|13|8888").unwrap();
+        assert_eq!(agent.agent_pane.as_deref(), Some("%3"));
+        assert_eq!(agent.footer_pane.as_deref(), Some("%4"));
+        assert_eq!(agent.stored_height, Some(13));
+        assert_eq!(agent.watch_pid, Some(8888));
+
+        assert!(pane_exists_in_list("%1\n%3\n%4\n", "%4"));
+        assert!(!pane_exists_in_list("%1\n%3\n", "%4"));
+
+        let geom = parse_pane_target_geometry("%5 @2 36", 40).unwrap();
+        assert_eq!(geom, ("%5".to_owned(), "@2".to_owned(), 36));
+        let geom_fallback = parse_pane_target_geometry("%5 @2", 40).unwrap();
+        assert_eq!(geom_fallback, ("%5".to_owned(), "@2".to_owned(), 40));
     }
 
     #[test]

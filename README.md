@@ -23,6 +23,7 @@ agent-monitor --auto                     # auto-detect active source/session and
 ```
 usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
        agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
+       agent-monitor tmux-toggle [PANE_ID]
        agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
        agent-monitor --help | --version
 ```
@@ -37,14 +38,16 @@ agent-monitor launch claude                      # opens tmux with claude on top
 agent-monitor launch agy --model gemini-4-neon-high
 agent-monitor launch opencode                    # works with opencode too
 agent-monitor launch --height 12 claude -- --resume <session-id>
-agent-monitor launch --in-place claude           # inside tmux: split current pane instead of new window
+agent-monitor launch -w claude                   # inside tmux: open a new window instead of splitting in place
+agent-monitor launch --toggle-key M-m claude     # customize the tmux prefix keybinding to toggle the footer
 ```
 
 - **Outside tmux**: creates a dedicated tmux session sized to your terminal, hides its tmux status bar (`status off`, session-scoped — pass `--tmux-status` to keep it visible), and attaches to it.
-- **Inside tmux**: opens a clean new window by default (pass `--in-place` / `--here` to split the current pane) without modifying your session's tmux status bar.
+- **Inside tmux**: splits the current pane in place by default (staying in the current window without modifying your session's tmux status bar); pass `-w` / `--new-window` to open a new tmux window instead (`--in-place` / `--here` remains accepted as an explicit alias).
 - **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
+- **Runtime footer toggle (`prefix + a`)**: `launch` binds `prefix + a` (customizable via `--toggle-key KEY`, or disabled via `--no-toggle-key`; the default key is only bound when unbound or already pointing to `agent-monitor tmux-toggle`, never clobbering an existing user binding) to `agent-monitor tmux-toggle "#{pane_id}"`. Press `prefix + a` from either the agent pane or the footer pane to hide/restore the footer split cleanly — and on any ordinary tmux pane it toggles an ad-hoc footer watching that pane's working directory.
 - **Session binding & auto-follow**: assigns a fresh `--session-id` UUID for new `claude` sessions, extracts explicit resume/session IDs when provided, and uses pre-launch snapshot + `--wait-new` correlation for fresh `agy` / `opencode` sessions (100% read-only, no temp files). Enables `--follow` by default so running `/clear` or starting a new conversation in the launched agent seamlessly reattaches the footer; pass `--no-follow` to stay pinned to the initial session.
-- **Clean lifecycle**: closing the agent auto-closes the footer split cleanly; closing the footer (`q`) leaves the running agent intact. Run `agent-monitor launch --help` for all options.
+- **Clean lifecycle**: closing the agent auto-closes the footer split cleanly via `--watch-pid` without reacting to unrelated panes or windows closing; closing the footer (`q` or `prefix + a`) leaves the running agent intact. Run `agent-monitor launch --help` for all options.
 
 `--auto` detects the active source (**Claude Code** or **Antigravity CLI**) and best matching
 session for the current directory (or `--project`) and attaches immediately. It resolves symlinks,

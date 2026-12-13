@@ -107,7 +107,10 @@ fn launch_help_and_usage_errors() {
         "--height",
         "--no-follow",
         "--boxes-only",
+        "--new-window",
         "--in-place",
+        "--toggle-key",
+        "--no-toggle-key",
         "--tmux-status",
         "--dry-run",
     ] {
@@ -123,6 +126,28 @@ fn launch_help_and_usage_errors() {
     assert_eq!(output.status.code(), Some(2));
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("unknown agent: unknown-cli"), "{err}");
+
+    let output = binary()
+        .args(["launch", "--in-place", "--new-window", "claude"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("--in-place cannot be combined with --new-window"),
+        "{err}"
+    );
+
+    let output = binary()
+        .args(["launch", "--toggle-key", "a", "--no-toggle-key", "claude"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("--toggle-key cannot be combined with --no-toggle-key"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -167,7 +192,10 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("--logs"), "{text}");
     assert!(text.contains("--follow"), "{text}");
     assert!(text.contains("--tmux-auto-resize"), "{text}");
+    assert!(text.contains("--tmux-agent-pane '<agent_pane>'"), "{text}");
     assert!(text.contains("--wait"), "{text}");
+    assert!(text.contains("toggle_key: prefix + a"), "{text}");
+    assert!(text.contains("bind-key -T prefix a run-shell -b"), "{text}");
     // Outside tmux hides the tmux status bar on the new session before splitting the footer.
     let status_line = text
         .lines()
@@ -205,9 +233,15 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(!text.contains("tmux status:"), "{text}");
     assert!(!text.contains("status off"), "{text}");
 
-    // `--no-follow` omits `--follow` from the spawned footer monitor command.
+    // `--no-follow`, `--no-toggle-key`, and `--toggle-key` reflect cleanly in dry-run output.
     let output = binary()
-        .args(["launch", "--dry-run", "--no-follow", "claude"])
+        .args([
+            "launch",
+            "--dry-run",
+            "--no-follow",
+            "--no-toggle-key",
+            "claude",
+        ])
         .current_dir(&proj_dir)
         .env("PATH", &bin_dir)
         .env("HOME", tmp.path())
@@ -224,8 +258,25 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         !footer_line.contains("--follow"),
         "expected --no-follow to omit --follow from footer:\n{footer_line}"
     );
+    assert!(text.contains("toggle_key: disabled"), "{text}");
 
-    // Inside tmux: agy defaults to new-window and --wait-new.
+    let output = binary()
+        .args(["launch", "--dry-run", "--toggle-key", "M-m", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("toggle_key: prefix + M-m"), "{text}");
+    assert!(
+        text.contains("bind-key -T prefix M-m run-shell -b"),
+        "{text}"
+    );
+
+    // Inside tmux: agy defaults to in-place split (same window) and --wait-new.
     let output = binary()
         .args([
             "launch",
@@ -243,8 +294,11 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("inside-tmux (new-window)"), "{text}");
-    assert!(text.contains("new-window"), "{text}");
+    assert!(
+        text.contains("inside-tmux (in-place split + exec)"),
+        "{text}"
+    );
+    assert!(!text.contains("tmux create:"), "{text}");
     assert!(text.contains("auto_resize=false"), "{text}");
     assert!(text.contains("--wait-new"), "{text}");
     assert!(text.contains("--follow"), "{text}");
@@ -254,7 +308,24 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(!text.contains("tmux status:"), "{text}");
     assert!(!text.contains("status off"), "{text}");
 
-    // Inside tmux with --in-place: opencode uses in-place mode.
+    // Inside tmux with `-w` / `--new-window`: opens a new tmux window.
+    let output = binary()
+        .args(["launch", "--dry-run", "-w", "agy"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("inside-tmux (new-window)"), "{text}");
+    assert!(text.contains("tmux create:"), "{text}");
+    assert!(text.contains("new-window"), "{text}");
+    assert!(!text.contains("tmux status:"), "{text}");
+    assert!(!text.contains("status off"), "{text}");
+
+    // Inside tmux with explicit `--in-place`: still accepted as alias for in-place mode.
     let output = binary()
         .args([
             "launch",
@@ -741,5 +812,313 @@ fn waiting_tui_transitions_to_live_session_when_transcript_appears() {
     assert!(
         screen.contains("attached live!") || screen.contains("opus-4.6"),
         "expected live transcript content after attach:\n{screen}"
+    );
+}
+
+#[test]
+fn tmux_toggle_handles_footer_agent_respawn_stale_pid_and_ordinary_panes() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let log_file = tmp.path().join("tmux.log");
+
+    // Fake `tmux` script driven by env vars so we verify exact command sequences without a socket.
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        r##"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
+case "$1" in
+  display-message)
+    fmt=""
+    for arg in "$@"; do fmt="$arg"; done
+    case "$fmt" in
+      *"|#{@am_agent_pane}|"*)
+        printf '%s\n' "$FAKE_STATE"
+        ;;
+      "#{@am_monitor_argv}")
+        printf '%s\n' "$FAKE_ARGV"
+        ;;
+      "#{@am_cwd}")
+        printf '%s\n' "$FAKE_CWD"
+        ;;
+      "#{pane_current_path}")
+        printf '%s\n' "$FAKE_PANE_PATH"
+        ;;
+    esac
+    ;;
+  list-panes)
+    printf '%b' "$FAKE_PANES"
+    ;;
+  split-window)
+    printf '%s\n' "${FAKE_NEW_FOOTER:-%99}"
+    ;;
+esac
+exit 0
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run_case = |state: &str, panes: &str, argv: &str, cwd: &str, pane_path: &str| -> String {
+        let _ = fs::remove_file(&log_file);
+        let output = binary()
+            .args(["tmux-toggle", "%10"])
+            .env("PATH", &bin_dir)
+            .env("FAKE_TMUX_LOG", &log_file)
+            .env("FAKE_STATE", state)
+            .env("FAKE_PANES", panes)
+            .env("FAKE_ARGV", argv)
+            .env("FAKE_CWD", cwd)
+            .env("FAKE_PANE_PATH", pane_path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(&log_file).unwrap_or_default()
+    };
+
+    // Case 1: Focused on footer pane (`@am_agent_pane=%5 != %10`).
+    let log = run_case("%10|@1|13|2000|%5|||", "", "", "", "");
+    assert!(
+        log.contains("set-option -pu -t %5 @am_footer_pane"),
+        "{log}"
+    );
+    assert!(log.contains("select-pane -t %5"), "{log}");
+    assert!(log.contains("kill-pane -t %10"), "{log}");
+
+    // Case 2a: Focused on launched agent pane (`@am_agent_pane=%10`) with alive footer `%11`.
+    let log = run_case("%10|@1|28|2000|%10|%11|13|2000", "%10\n%11\n", "", "", "");
+    assert!(log.contains("kill-pane -t %11"), "{log}");
+    assert!(
+        log.contains("set-option -pu -t %10 @am_footer_pane"),
+        "{log}"
+    );
+    assert!(!log.contains("split-window"), "{log}");
+
+    // Case 2b: Focused on launched agent pane (`%10`), footer `%11` closed, `@am_watch_pid` alive (our own PID).
+    let my_pid = std::process::id();
+    let saved_argv = r#"["--source","claude","--project","/tmp/my proj","--logs","--wait"]"#;
+    let log = run_case(
+        &format!("%10|@1|40|{my_pid}|%10|%11|15|{my_pid}"),
+        "%10\n",
+        saved_argv,
+        "/tmp/my proj",
+        "/tmp/other",
+    );
+    assert!(log.contains("split-window -d -v -l 15 -t %10"), "{log}");
+    assert!(
+        log.contains("--source claude --project /tmp/my proj"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %99 remain-on-exit off"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %10 @am_footer_pane %99"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %99 @am_agent_pane %10"),
+        "{log}"
+    );
+    assert!(log.contains("select-pane -t %10"), "{log}");
+
+    // Case 2b -> stale dead PID (`999999` unlikely/dead -> use a reaped child PID for 100% determinism).
+    let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+    let dead_pid = child.id();
+    let _ = child.wait();
+    let log = run_case(
+        &format!("%10|@1|40|{my_pid}|%10|%11|15|{dead_pid}"),
+        "%10\n",
+        saved_argv,
+        "/tmp/old",
+        "/tmp/current-dir",
+    );
+    assert!(
+        log.contains("set-option -pu -t %10 @am_agent_pane"),
+        "{log}"
+    );
+    assert!(
+        log.contains("--source auto --project /tmp/current-dir --logs --log-lines 5 --wait --follow --tmux-auto-resize --tmux-agent-pane %10"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %10 @am_footer_pane %99"),
+        "{log}"
+    );
+
+    // Case 3: Ordinary pane (no `@am_agent_pane`) spawns ad-hoc footer & stores metadata.
+    let log = run_case(
+        &format!("%10|@1|40|{my_pid}||||"),
+        "%10\n",
+        "",
+        "",
+        "/tmp/ordinary",
+    );
+    assert!(log.contains("split-window -d -v -l 13 -t %10"), "{log}");
+    assert!(
+        log.contains("--source auto --project /tmp/ordinary --logs --log-lines 5 --wait --follow --tmux-auto-resize --tmux-agent-pane %10"),
+        "{log}"
+    );
+    assert!(log.contains(&format!("--watch-pid {my_pid}")), "{log}");
+    assert!(
+        log.contains("set-option -p -t %10 @am_agent_pane %10"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %99 @am_agent_pane %10"),
+        "{log}"
+    );
+}
+
+#[test]
+fn launch_never_registers_pane_exited_hook_and_respects_existing_toggle_key() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let log_file = tmp.path().join("tmux.log");
+
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        r##"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
+case "$1" in
+  display-message)
+    fmt=""
+    target=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "-t" ]; then target="$arg"; fi
+      prev="$arg"
+      fmt="$arg"
+    done
+    if [ "$target" = "%stale" ]; then
+      exit 1
+    fi
+    case "$fmt" in
+      "#{pane_id} #{window_id} #{pane_height}")
+        printf '%%7 @2 40\n'
+        ;;
+      "#{window_height}")
+        printf '40\n'
+        ;;
+      "#{pane_dead}")
+        printf '0\n'
+        ;;
+    esac
+    ;;
+  new-window)
+    printf '@9 %%20 5555\n'
+    ;;
+  split-window)
+    printf '%%21\n'
+    ;;
+  list-keys)
+    if [ "$FAKE_KEY_BOUND" = "user" ]; then
+      printf 'bind-key -T prefix a send-prefix\n'
+      exit 0
+    fi
+    exit 1
+    ;;
+esac
+exit 0
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_claude = bin_dir.join("claude");
+    fs::write(&fake_claude, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let proj_dir = tmp.path().join("repo");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // 1. Inside tmux default (`in-place`) with stale `$TMUX_PANE=%stale`:
+    //    falls back to active pane `%7`, registers zero `pane-exited` hooks, stores `@am_*`,
+    //    and binds `prefix + a` when unbound.
+    let output = binary()
+        .args(["launch", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .env("TMUX_PANE", "%stale")
+        .env("FAKE_TMUX_LOG", &log_file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        !log.contains("pane-exited"),
+        "must never register pane-exited hook:\n{log}"
+    );
+    assert!(
+        !log.contains("window-resized"),
+        "in-place must not install window-resized hook:\n{log}"
+    );
+    assert!(log.contains("split-window -d -v -l 13 -t %7"), "{log}");
+    assert!(log.contains("--tmux-agent-pane %7"), "{log}");
+    assert!(
+        log.contains("set-option -p -t %7 @am_agent_pane %7"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %7 @am_footer_pane %21"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -p -t %21 @am_agent_pane %7"),
+        "{log}"
+    );
+    assert!(log.contains("bind-key -T prefix a run-shell -b"), "{log}");
+
+    // 2. Inside tmux `-w` (`new-window`) when user already bound `prefix + a`:
+    //    never clobbers user's binding, and never installs `pane-exited` hooks (even with `-H 12`).
+    let _ = fs::remove_file(&log_file);
+    let output = binary()
+        .args(["launch", "-w", "-H", "12", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_KEY_BOUND", "user")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        !log.contains("pane-exited"),
+        "must never register pane-exited hook:\n{log}"
+    );
+    assert!(log.contains("set-hook -w -t @9 window-resized"), "{log}");
+    assert!(log.contains("--tmux-agent-pane %20"), "{log}");
+    assert!(
+        !log.contains("bind-key -T prefix a"),
+        "must not clobber existing user binding on default key:\n{log}"
     );
 }

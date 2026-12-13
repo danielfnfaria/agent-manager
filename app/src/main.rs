@@ -108,6 +108,9 @@ fn run() -> Result<u8, Failure> {
             Ok(0)
         }
         Command::Launch(opts) => launch::run(&opts).map_err(Failure::Execution),
+        Command::TmuxToggle(pane_id) => {
+            launch::run_tmux_toggle(pane_id.as_deref()).map_err(Failure::Execution)
+        }
         Command::Headless(target, config) => {
             let chosen = choose(&target)?;
             let out = &mut io::stdout().lock();
@@ -444,6 +447,8 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     } else if opts.boxes_only {
         parameters.initial_view.boxes_only = true;
     }
+    // Parsed `--tmux-agent-pane` is forwarded to `RuntimeOptions` once column-scoped auto-resize lands.
+    let _tmux_agent_pane = opts.tmux_agent_pane.as_deref();
     let runtime_options = RuntimeOptions {
         tmux_auto_resize: opts.tmux_auto_resize,
         tmux_pane: opts.tmux_pane.clone(),

@@ -11,9 +11,11 @@ use std::time::Duration;
 pub const NAME: &str = "agent-monitor";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
+pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor tmux-toggle [PANE_ID]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
 
-pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [--in-place|--here] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+
+pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-monitor tmux-toggle [PANE_ID]";
 
 /// Default number of visible log lines in the tmux footer.
 pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
@@ -82,6 +84,9 @@ pub struct LaunchOptions {
     pub no_follow: bool,
     pub boxes_only: bool,
     pub in_place: bool,
+    pub new_window: bool,
+    pub toggle_key: Option<String>,
+    pub no_toggle_key: bool,
     pub session_name: Option<String>,
     pub log_lines: u16,
     pub tmux_status: bool,
@@ -101,6 +106,7 @@ pub struct PanelOptions {
     pub exclude_sessions: Vec<String>,
     pub tmux_auto_resize: bool,
     pub tmux_pane: Option<String>,
+    pub tmux_agent_pane: Option<String>,
     pub log_lines: Option<u16>,
     pub watch_pid: Option<u32>,
 }
@@ -117,6 +123,8 @@ pub enum Command {
     Headless(Target, headless::Config),
     /// Launches an agent CLI inside tmux with an attached monitor footer split.
     Launch(LaunchOptions),
+    /// Toggles the agent-monitor tmux footer split for the given (or active) pane.
+    TmuxToggle(Option<String>),
 }
 
 /// Which session to observe.
@@ -139,9 +147,11 @@ pub fn help_text() -> String {
          {USAGE}\n\
          \n\
          Subcommands:\n\
-         \x20 launch <agent>  launch claude, agy (antigravity), or opencode in tmux with a\n\
-         \x20                 footer split running agent-monitor attached to that session\n\
-         \x20                 (run `agent-monitor launch --help` for launch options)\n\
+         \x20 launch <agent>         launch claude, agy (antigravity), or opencode in tmux with a\n\
+         \x20                        footer split running agent-monitor attached to that session\n\
+         \x20                        (run `agent-monitor launch --help` for launch options)\n\
+         \x20 tmux-toggle [PANE_ID]  toggle the agent-monitor tmux footer split for PANE_ID\n\
+         \x20                        (defaults to the active tmux pane; bound to prefix + a by launch)\n\
          \n\
          TARGET (optional): path of a .jsonl transcript / opencode.db, or a session identifier.\n\
          Without a target, observes the most recent session of the current directory.\n\
@@ -164,9 +174,10 @@ pub fn help_text() -> String {
          \x20 --follow               auto-reattach when a new session appears in the same project (e.g. /clear or /new)\n\
          \x20 --after EPOCH_MS       launch timestamp filter in Unix epoch milliseconds (with --wait-new)\n\
          \x20 --exclude-session ID   session ID to ignore in --wait-new (repeatable)\n\
-         \x20 --tmux-auto-resize     dynamically resize the tmux footer pane to fit content\n\
-         \x20 --tmux-pane PANE_ID    explicit tmux pane ID to resize (defaults to $TMUX_PANE)\n\
-         \x20 --watch-pid PID        exit cleanly when the watched process exits\n\
+         \x20 --tmux-auto-resize       dynamically resize the tmux footer pane to fit content\n\
+         \x20 --tmux-pane PANE_ID      explicit tmux pane ID to resize (defaults to $TMUX_PANE)\n\
+         \x20 --tmux-agent-pane ID     partner agent tmux pane ID for column-scoped auto-resizing\n\
+         \x20 --watch-pid PID          exit cleanly when the watched process exits\n\
          \n\
          Headless mode (no panel; prints a summary per round and the CPU measurement):\n\
          \x20 --headless          enables headless mode\n\
@@ -238,7 +249,10 @@ pub fn launch_help_text() -> String {
          \x20 --no-auto-resize     keep footer at a fixed height instead of auto-fitting content\n\
          \x20 --no-follow          stay pinned to the initial session instead of auto-following /clear or new conversations\n\
          \x20 --boxes-only         start the footer in compact boxes-only mode (logs hidden)\n\
-         \x20 --in-place, --here   inside tmux, split the current pane instead of opening a new window\n\
+         \x20 -w, --new-window     inside tmux, open a new window instead of splitting the current pane\n\
+         \x20 --in-place, --here   inside tmux, split the current pane (default inside tmux)\n\
+         \x20 --toggle-key KEY     tmux prefix key to toggle the footer split (default: a -> prefix + a)\n\
+         \x20 --no-toggle-key      do not register a tmux prefix keybinding to toggle the footer\n\
          \x20 --session-name NAME  custom tmux session (outside tmux) or window (inside tmux) name\n\
          \x20 --log-lines N        target visible log lines in the footer (default {DEFAULT_LAUNCH_LOG_LINES})\n\
          \x20 --tmux-status        keep the tmux status bar visible on new standalone sessions (hidden by default)\n\
@@ -249,7 +263,8 @@ pub fn launch_help_text() -> String {
          \x20 agent-monitor launch claude\n\
          \x20 agent-monitor launch agy --model gemini-4-neon-high\n\
          \x20 agent-monitor launch --height 12 claude -- --resume <session-id>\n\
-         \x20 agent-monitor launch --in-place opencode\n"
+         \x20 agent-monitor launch -w opencode\n\
+         \x20 agent-monitor launch --toggle-key M-m claude\n"
     )
 }
 
@@ -267,6 +282,10 @@ pub fn parse(
     if args.peek().map(String::as_str) == Some("launch") {
         let _ = args.next();
         return parse_launch(args, current_dir);
+    }
+    if args.peek().map(String::as_str) == Some("tmux-toggle") {
+        let _ = args.next();
+        return parse_tmux_toggle(args);
     }
 
     let mut request = Request {
@@ -351,6 +370,14 @@ pub fn parse(
                 panel_opts.tmux_pane = Some(pane);
                 panel_option.get_or_insert(flag.clone());
             }
+            "--tmux-agent-pane" => {
+                let pane = value()?;
+                if pane.is_empty() {
+                    return Err(format!("--tmux-agent-pane cannot be empty\n{USAGE}"));
+                }
+                panel_opts.tmux_agent_pane = Some(pane);
+                panel_option.get_or_insert(flag.clone());
+            }
             "--log-lines" => {
                 panel_opts.log_lines = Some(parse_positive_u16("--log-lines", &value()?, USAGE)?);
                 panel_option.get_or_insert(flag.clone());
@@ -419,6 +446,27 @@ pub fn parse(
     }
 }
 
+fn parse_tmux_toggle(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let Some(first) = args.next() else {
+        return Ok(Command::TmuxToggle(None));
+    };
+    if first == "-h" || first == "--help" {
+        return Ok(Command::Help);
+    }
+    if first.starts_with('-') {
+        return Err(format!(
+            "unknown tmux-toggle option: {first}\n{TMUX_TOGGLE_USAGE}"
+        ));
+    }
+    if first.trim().is_empty() {
+        return Err(format!("pane ID cannot be empty\n{TMUX_TOGGLE_USAGE}"));
+    }
+    if let Some(extra) = args.next() {
+        return Err(format!("unexpected argument: {extra}\n{TMUX_TOGGLE_USAGE}"));
+    }
+    Ok(Command::TmuxToggle(Some(first)))
+}
+
 fn parse_launch(
     mut args: impl Iterator<Item = String>,
     current_dir: PathBuf,
@@ -428,6 +476,9 @@ fn parse_launch(
     let mut no_follow = false;
     let mut boxes_only = false;
     let mut in_place = false;
+    let mut new_window = false;
+    let mut toggle_key: Option<String> = None;
+    let mut no_toggle_key = false;
     let mut session_name: Option<String> = None;
     let mut log_lines: u16 = DEFAULT_LAUNCH_LOG_LINES;
     let mut tmux_status = false;
@@ -450,6 +501,15 @@ fn parse_launch(
             "--no-follow" => no_follow = true,
             "--boxes-only" => boxes_only = true,
             "--in-place" | "--here" => in_place = true,
+            "-w" | "--new-window" => new_window = true,
+            "--toggle-key" => {
+                let key = value()?;
+                if key.trim().is_empty() {
+                    return Err(format!("--toggle-key cannot be empty\n{LAUNCH_USAGE}"));
+                }
+                toggle_key = Some(key);
+            }
+            "--no-toggle-key" => no_toggle_key = true,
             "--session-name" => {
                 let name = value()?;
                 if name.trim().is_empty() {
@@ -476,6 +536,17 @@ fn parse_launch(
         }
     }
 
+    if in_place && new_window {
+        return Err(format!(
+            "--in-place cannot be combined with --new-window\n{LAUNCH_USAGE}"
+        ));
+    }
+    if toggle_key.is_some() && no_toggle_key {
+        return Err(format!(
+            "--toggle-key cannot be combined with --no-toggle-key\n{LAUNCH_USAGE}"
+        ));
+    }
+
     let Some(agent) = agent else {
         return Err(format!(
             "missing agent to launch (expected claude, agy, antigravity, or opencode)\n{LAUNCH_USAGE}"
@@ -500,6 +571,9 @@ fn parse_launch(
         no_follow,
         boxes_only,
         in_place,
+        new_window,
+        toggle_key,
+        no_toggle_key,
         session_name,
         log_lines,
         tmux_status,
@@ -632,6 +706,7 @@ mod tests {
         let help = help_text();
         for expected in [
             "launch <agent>",
+            "tmux-toggle [PANE_ID]",
             "--auto",
             "--logs",
             "--wait",
@@ -641,6 +716,7 @@ mod tests {
             "--exclude-session",
             "--tmux-auto-resize",
             "--tmux-pane",
+            "--tmux-agent-pane",
             "--log-lines",
             "--watch-pid",
             "--headless",
@@ -675,7 +751,10 @@ mod tests {
             "--no-auto-resize",
             "--no-follow",
             "--boxes-only",
+            "--new-window",
             "--in-place",
+            "--toggle-key",
+            "--no-toggle-key",
             "--session-name",
             "--log-lines",
             "--tmux-status",
@@ -809,6 +888,8 @@ mod tests {
             "--tmux-auto-resize",
             "--tmux-pane",
             "%42",
+            "--tmux-agent-pane",
+            "%41",
             "--log-lines",
             "6",
             "--watch-pid",
@@ -824,6 +905,7 @@ mod tests {
         assert_eq!(opts.exclude_sessions, vec!["s1", "s2"]);
         assert!(opts.tmux_auto_resize);
         assert_eq!(opts.tmux_pane.as_deref(), Some("%42"));
+        assert_eq!(opts.tmux_agent_pane.as_deref(), Some("%41"));
         assert_eq!(opts.log_lines, Some(6));
         assert_eq!(opts.watch_pid, Some(12345));
     }
@@ -844,6 +926,15 @@ mod tests {
             err.contains("--tmux-auto-resize only applies to the panel"),
             "{err}"
         );
+
+        let err = parse_args(&["--headless", "--tmux-agent-pane", "%1"]).unwrap_err();
+        assert!(
+            err.contains("--tmux-agent-pane only applies to the panel"),
+            "{err}"
+        );
+
+        let err = parse_args(&["--tmux-agent-pane", ""]).unwrap_err();
+        assert!(err.contains("--tmux-agent-pane cannot be empty"), "{err}");
     }
 
     #[test]
@@ -858,6 +949,9 @@ mod tests {
         assert!(!o.no_follow);
         assert!(!o.boxes_only);
         assert!(!o.in_place);
+        assert!(!o.new_window);
+        assert_eq!(o.toggle_key, None);
+        assert!(!o.no_toggle_key);
         assert_eq!(o.log_lines, DEFAULT_LAUNCH_LOG_LINES);
         assert!(!o.tmux_status);
         assert!(!o.dry_run);
@@ -939,6 +1033,27 @@ mod tests {
         };
         assert!(!o.no_follow);
         assert_eq!(o.agent_args, vec!["--no-follow"]);
+
+        // `-w` / `--new-window`, `--toggle-key`, and `--no-toggle-key` before vs after `<agent>`.
+        let Ok(Command::Launch(o)) =
+            parse_args(&["launch", "-w", "--toggle-key", "M-m", "claude", "-w"])
+        else {
+            panic!("expected launch");
+        };
+        assert!(o.new_window);
+        assert!(!o.in_place);
+        assert_eq!(o.toggle_key.as_deref(), Some("M-m"));
+        assert!(!o.no_toggle_key);
+        assert_eq!(o.agent_args, vec!["-w"]);
+
+        let Ok(Command::Launch(o)) =
+            parse_args(&["launch", "--new-window", "--no-toggle-key", "opencode"])
+        else {
+            panic!("expected launch");
+        };
+        assert!(o.new_window);
+        assert!(o.no_toggle_key);
+        assert_eq!(o.toggle_key, None);
     }
 
     #[test]
@@ -957,6 +1072,54 @@ mod tests {
 
         let err = parse_args(&["launch", "--height", "0", "claude"]).unwrap_err();
         assert!(err.contains("invalid --height"), "{err}");
+
+        let err = parse_args(&["launch", "--in-place", "--new-window", "claude"]).unwrap_err();
+        assert!(
+            err.contains("--in-place cannot be combined with --new-window"),
+            "{err}"
+        );
+
+        let err = parse_args(&["launch", "--here", "-w", "claude"]).unwrap_err();
+        assert!(
+            err.contains("--in-place cannot be combined with --new-window"),
+            "{err}"
+        );
+
+        let err =
+            parse_args(&["launch", "--toggle-key", "a", "--no-toggle-key", "claude"]).unwrap_err();
+        assert!(
+            err.contains("--toggle-key cannot be combined with --no-toggle-key"),
+            "{err}"
+        );
+
+        let err = parse_args(&["launch", "--toggle-key", "  ", "claude"]).unwrap_err();
+        assert!(err.contains("--toggle-key cannot be empty"), "{err}");
+    }
+
+    #[test]
+    fn tmux_toggle_subcommand_parses_optional_pane_id_and_validates() {
+        assert!(matches!(
+            parse_args(&["tmux-toggle"]),
+            Ok(Command::TmuxToggle(None))
+        ));
+        let Ok(Command::TmuxToggle(pane)) = parse_args(&["tmux-toggle", "%42"]) else {
+            panic!("expected tmux-toggle");
+        };
+        assert_eq!(pane.as_deref(), Some("%42"));
+
+        assert!(matches!(
+            parse_args(&["tmux-toggle", "--help"]),
+            Ok(Command::Help)
+        ));
+
+        let err = parse_args(&["tmux-toggle", "--bogus"]).unwrap_err();
+        assert!(err.contains("unknown tmux-toggle option"), "{err}");
+
+        let err = parse_args(&["tmux-toggle", ""]).unwrap_err();
+        assert!(err.contains("pane ID cannot be empty"), "{err}");
+
+        let err = parse_args(&["tmux-toggle", "%1", "%2"]).unwrap_err();
+        assert!(err.contains("unexpected argument: %2"), "{err}");
     }
 
     #[test]
