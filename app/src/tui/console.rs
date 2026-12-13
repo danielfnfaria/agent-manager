@@ -7,6 +7,7 @@
 //! Commands:
 //! - `color <name> | auto` — overrides the outline color for the current run.
 //! - `fit` — re-enables tmux auto-resize (clears manual resize override) and fits the pane.
+//! - `follow [on|off]` — toggles or sets live session following (auto-reattach to new conversations).
 
 use super::frame::graphemes_with_width;
 use super::keys::Key;
@@ -53,6 +54,9 @@ pub enum Effect {
     SetColor(Option<SessionColor>),
     /// Re-enables tmux pane auto-resizing (clears manual override) and fits the pane to content.
     Fit,
+    /// `Some(true)` enables live session following, `Some(false)` disables it,
+    /// and `None` toggles the current state.
+    SetFollow(Option<bool>),
 }
 
 /// One key over the console. With it closed nothing happens: it is the loop that
@@ -142,10 +146,24 @@ fn execute(input: &str) -> (Console, Effect) {
         ("color", None) => (refused(input, usage()), Effect::Nothing),
         ("fit", None) => (Console::Closed, Effect::Fit),
         ("fit", Some(_)) => (refused(input, "usage: fit".to_owned()), Effect::Nothing),
+        ("follow", None) => (Console::Closed, Effect::SetFollow(None)),
+        ("follow", Some("on")) if words.next().is_none() => {
+            (Console::Closed, Effect::SetFollow(Some(true)))
+        }
+        ("follow", Some("off")) if words.next().is_none() => {
+            (Console::Closed, Effect::SetFollow(Some(false)))
+        }
+        ("follow", _) => (
+            refused(input, "usage: follow [on|off]".to_owned()),
+            Effect::Nothing,
+        ),
         (other, _) => (
             refused(
                 input,
-                format!("unknown command: {other}; {} | fit", usage()),
+                format!(
+                    "unknown command: {other}; {} | fit | follow [on|off]",
+                    usage()
+                ),
             ),
             Effect::Nothing,
         ),
@@ -281,6 +299,31 @@ mod tests {
         assert_eq!(effect, Effect::Nothing);
         assert!(console.is_open());
         assert_eq!(message_of(&console), Some("usage: fit"));
+    }
+
+    #[test]
+    fn follow_command_toggles_sets_and_refuses_invalid_arguments() {
+        let valid = [
+            ("follow", Effect::SetFollow(None)),
+            ("follow on", Effect::SetFollow(Some(true))),
+            ("follow off", Effect::SetFollow(Some(false))),
+        ];
+        for (line, expected) in valid {
+            let (console, effect) = step(typed(Console::open(), line).0, Key::Enter, false);
+            assert_eq!(effect, expected, "{line}");
+            assert_eq!(console, Console::Closed, "{line} closes the console");
+        }
+
+        for invalid in ["follow maybe", "follow on extra", "follow off extra"] {
+            let (console, effect) = step(typed(Console::open(), invalid).0, Key::Enter, false);
+            assert_eq!(effect, Effect::Nothing, "{invalid}");
+            assert!(console.is_open(), "{invalid} keeps the console open");
+            assert_eq!(
+                message_of(&console),
+                Some("usage: follow [on|off]"),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

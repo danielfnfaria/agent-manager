@@ -189,6 +189,13 @@ impl Policy {
         &self.scheduler
     }
 
+    /// Clears cached session keys so the next cycle is guaranteed to treat the
+    /// attached session as changed (e.g. after hot-swapping observers).
+    pub fn invalidate(&mut self) {
+        self.revision = None;
+        self.time_key = None;
+    }
+
     pub fn decide(&mut self, e: CycleInput<'_>) -> Decision {
         // The first cycle has not seen anything yet: draws.
         let changed = self.revision != Some(e.revision)
@@ -253,6 +260,8 @@ impl Parameters {
 pub const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Interval for checking whether a watched agent PID is still alive.
 pub const WATCH_PID_INTERVAL: Duration = Duration::from_millis(500);
+/// Polling interval for checking whether a newer session should be hot-swapped in (`--follow`).
+pub const FOLLOW_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Optional runtime features for managed/tmux launches (auto-resize, PID watching).
 ///
@@ -450,6 +459,44 @@ where
     L: FnMut() -> Option<Duration>,
     W: io::Write,
 {
+    run_with_options_and_follow(
+        terminal,
+        environment,
+        poller,
+        observer,
+        meter,
+        parameters,
+        options,
+        gfx,
+        false,
+        |_| Ok(None),
+    )
+}
+
+/// Runs an already-attached panel with optional managed runtime features and
+/// live session hot-swap (`--follow`), polling `follow_probe` every
+/// [`FOLLOW_POLL_INTERVAL`] while `follow_enabled` is true.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_options_and_follow<B, A, L, W, G>(
+    terminal: &mut Terminal<B>,
+    environment: &mut A,
+    poller: &mut Poller,
+    observer: &mut Observer,
+    meter: &mut Meter<L>,
+    parameters: &Parameters,
+    options: &RuntimeOptions,
+    gfx: Option<&mut GfxSession<W>>,
+    follow_enabled: bool,
+    mut follow_probe: G,
+) -> io::Result<Outcome>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    A: Environment,
+    L: FnMut() -> Option<Duration>,
+    W: io::Write,
+    G: FnMut(bool) -> io::Result<Option<(Poller, Observer)>>,
+{
     let mut resizer =
         TmuxAutoResizer::from_env(options.tmux_auto_resize, options.tmux_pane.as_deref());
     let mut no_probe = || -> io::Result<Option<(Poller, Observer)>> { Ok(None) };
@@ -458,6 +505,8 @@ where
         environment,
         SessionSlot::Borrowed { poller, observer },
         &mut no_probe,
+        follow_enabled,
+        &mut follow_probe,
         meter,
         parameters,
         options,
@@ -475,7 +524,7 @@ pub fn run_waiting<B, A, L, W, F>(
     terminal: &mut Terminal<B>,
     environment: &mut A,
     waiting: WaitingInfo,
-    mut probe: F,
+    probe: F,
     meter: &mut Meter<L>,
     parameters: &Parameters,
     options: &RuntimeOptions,
@@ -489,13 +538,55 @@ where
     W: io::Write,
     F: FnMut() -> io::Result<Option<(Poller, Observer)>>,
 {
+    run_waiting_with_follow(
+        terminal,
+        environment,
+        waiting,
+        probe,
+        meter,
+        parameters,
+        options,
+        gfx,
+        false,
+        |_| Ok(None),
+    )
+}
+
+/// Starts the panel in waiting/late-attach mode before a session transcript
+/// exists, polling `wait_probe` every [`WAIT_POLL_INTERVAL`] to attach in-place,
+/// and once attached polling `follow_probe` every [`FOLLOW_POLL_INTERVAL`] while
+/// `follow_enabled` is true to hot-swap onto newer sessions seamlessly.
+#[allow(clippy::too_many_arguments)]
+pub fn run_waiting_with_follow<B, A, L, W, F, G>(
+    terminal: &mut Terminal<B>,
+    environment: &mut A,
+    waiting: WaitingInfo,
+    mut wait_probe: F,
+    meter: &mut Meter<L>,
+    parameters: &Parameters,
+    options: &RuntimeOptions,
+    gfx: Option<&mut GfxSession<W>>,
+    follow_enabled: bool,
+    mut follow_probe: G,
+) -> io::Result<Outcome>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    A: Environment,
+    L: FnMut() -> Option<Duration>,
+    W: io::Write,
+    F: FnMut() -> io::Result<Option<(Poller, Observer)>>,
+    G: FnMut(bool) -> io::Result<Option<(Poller, Observer)>>,
+{
     let mut resizer =
         TmuxAutoResizer::from_env(options.tmux_auto_resize, options.tmux_pane.as_deref());
     run_core(
         terminal,
         environment,
         SessionSlot::Waiting(waiting),
-        &mut probe,
+        &mut wait_probe,
+        follow_enabled,
+        &mut follow_probe,
         meter,
         parameters,
         options,
@@ -540,14 +631,35 @@ impl SessionSlot<'_> {
             _ => None,
         }
     }
+
+    fn replace(&mut self, new_poller: Poller, new_observer: Observer) {
+        match self {
+            Self::Borrowed { poller, observer } => {
+                **poller = new_poller;
+                **observer = new_observer;
+            }
+            Self::Owned { poller, observer } => {
+                **poller = new_poller;
+                **observer = new_observer;
+            }
+            Self::Waiting(_) => {
+                *self = Self::Owned {
+                    poller: Box::new(new_poller),
+                    observer: Box::new(new_observer),
+                };
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_core<B, A, L, W, F, R, P>(
+fn run_core<B, A, L, W, F, G, R, P>(
     terminal: &mut Terminal<B>,
     environment: &mut A,
     mut session: SessionSlot<'_>,
     probe: &mut F,
+    mut follow_enabled: bool,
+    follow_probe: &mut G,
     meter: &mut Meter<L>,
     parameters: &Parameters,
     options: &RuntimeOptions,
@@ -562,6 +674,7 @@ where
     L: FnMut() -> Option<Duration>,
     W: io::Write,
     F: FnMut() -> io::Result<Option<(Poller, Observer)>>,
+    G: FnMut(bool) -> io::Result<Option<(Poller, Observer)>>,
     R: TmuxBackend,
     P: FnMut(u32) -> bool,
 {
@@ -586,6 +699,11 @@ where
         start + session.poll_interval()
     };
     let mut next_pid_check = options.watch_pid.map(|_| start + WATCH_PID_INTERVAL);
+    let mut next_follow_poll = if follow_enabled && session.observer().is_some() {
+        Some(start + FOLLOW_POLL_INTERVAL)
+    } else {
+        None
+    };
     let mut resized = false;
     let mut pending_sigwinch = false;
     let mut key = false;
@@ -653,6 +771,11 @@ where
                             observer: Box::new(observer),
                         };
                         next_poll = now + interval;
+                        next_follow_poll = follow_enabled.then_some(now + FOLLOW_POLL_INTERVAL);
+                        view = view.resume();
+                        divider.cancel_drag();
+                        policy.invalidate();
+                        corner_logo_shown = true;
                         force_draw = true;
                     } else {
                         next_poll = now + WAIT_POLL_INTERVAL;
@@ -661,11 +784,34 @@ where
             }
         }
 
+        let utc = environment.now_utc();
+
+        if follow_enabled {
+            if let Some(check_at) = next_follow_poll {
+                if now >= check_at && session.observer().is_some() {
+                    let current_is_idle = session
+                        .observer()
+                        .is_some_and(|obs| !has_work(obs.time_key(utc)));
+                    // Transient follow probe errors are non-fatal and retried next interval.
+                    if let Ok(Some((new_poller, new_observer))) = follow_probe(current_is_idle) {
+                        let interval = new_poller.interval();
+                        session.replace(new_poller, new_observer);
+                        next_poll = now + interval;
+                        view = view.resume();
+                        divider.cancel_drag();
+                        policy.invalidate();
+                        corner_logo_shown = true;
+                        force_draw = true;
+                    }
+                    next_follow_poll = Some(now + FOLLOW_POLL_INTERVAL);
+                }
+            }
+        }
+
         if let Some(r) = resizer.as_deref_mut() {
             r.poll(now);
         }
 
-        let utc = environment.now_utc();
         let cpu = meter.sample(now);
         let cpu_text = indicator_text(cpu);
         let (revision, time_key, has_provider) = match session.observer() {
@@ -799,7 +945,7 @@ where
             }
         }
 
-        // The deadline is the nearest between polling, animation ticks, PID watch, and resize debounce.
+        // The deadline is the nearest between polling, animation ticks, PID watch, follow probe, and resize debounce.
         let now = environment.now();
         let mut limit = next_poll.saturating_sub(now);
         if let Some(tick) = policy.scheduler().deadline(now) {
@@ -810,6 +956,11 @@ where
         }
         if let Some(check_at) = next_pid_check {
             limit = limit.min(check_at.saturating_sub(now));
+        }
+        if follow_enabled && session.observer().is_some() {
+            if let Some(check_at) = next_follow_poll {
+                limit = limit.min(check_at.saturating_sub(now));
+            }
         }
         if let Some(r) = resizer.as_deref() {
             if let Some(due) = r.next_deadline(now) {
@@ -841,6 +992,19 @@ where
                         Effect::Fit => {
                             if let Some(r) = resizer.as_deref_mut() {
                                 r.request_fit_on_next_frame();
+                            }
+                            key = true;
+                        }
+                        Effect::SetFollow(choice) => {
+                            let new_follow = choice.unwrap_or(!follow_enabled);
+                            if new_follow != follow_enabled {
+                                follow_enabled = new_follow;
+                                next_follow_poll = if follow_enabled && session.observer().is_some()
+                                {
+                                    Some(environment.now())
+                                } else {
+                                    None
+                                };
                             }
                             key = true;
                         }
@@ -1102,8 +1266,9 @@ mod tests {
             ..RuntimeOptions::default()
         };
         let mut probe = || Ok(None);
+        let mut no_follow = |_| Ok(None);
 
-        let outcome = run_core::<_, _, _, io::Sink, _, MockTmux, _>(
+        let outcome = run_core::<_, _, _, io::Sink, _, _, MockTmux, _>(
             &mut terminal,
             &mut env,
             SessionSlot::Waiting(WaitingInfo::new(
@@ -1112,6 +1277,8 @@ mod tests {
                 "waiting for agy session...",
             )),
             &mut probe,
+            false,
+            &mut no_follow,
             &mut meter,
             &barless_params(),
             &options,
@@ -1185,8 +1352,9 @@ mod tests {
             },
         );
         let mut probe = || Ok(None);
+        let mut no_follow = |_| Ok(None);
 
-        let outcome = run_core::<_, _, _, io::Sink, _, _, _>(
+        let outcome = run_core::<_, _, _, io::Sink, _, _, _, _>(
             &mut terminal,
             &mut env,
             SessionSlot::Waiting(WaitingInfo::new(
@@ -1195,6 +1363,8 @@ mod tests {
                 "waiting for claude session...",
             )),
             &mut probe,
+            false,
+            &mut no_follow,
             &mut meter,
             &barless_params(),
             &options,
@@ -1222,5 +1392,507 @@ mod tests {
     fn is_pid_alive_checks_current_process() {
         assert!(is_pid_alive(std::process::id()));
         assert!(!is_pid_alive(0));
+    }
+
+    fn synthetic_session(
+        id: &str,
+        title: &str,
+        prompt: &str,
+        base: DateTime<Utc>,
+    ) -> (Poller, Observer) {
+        let (poller, _) = Poller::start_external("/nonexistent", Duration::from_millis(200));
+        let mut observer = Observer::new(
+            "/nonexistent",
+            crate::observer::STALENESS_INTERVAL,
+            crate::observer::DEFAULT_LOG_CAP,
+        );
+        observer.update(crate::reader::Round {
+            events: vec![
+                domain::Event::SessionStart {
+                    timestamp: base,
+                    session: domain::SessionId::new(id),
+                    directory: Some("/tmp/project".to_owned()),
+                    git_branch: None,
+                    version: None,
+                    platform: Some(SessionPlatform::ClaudeCode),
+                },
+                domain::Event::SessionTitle {
+                    session: domain::SessionId::new(id),
+                    title: title.to_owned(),
+                    explicit: true,
+                },
+                domain::Event::UserPrompt {
+                    timestamp: base,
+                    summary: prompt.to_owned(),
+                },
+                domain::Event::TurnEnd { timestamp: base },
+            ],
+            ..crate::reader::Round::default()
+        });
+        (poller, observer)
+    }
+
+    fn type_console_command(events: &mut Vec<(u64, KeyInput)>, start_ms: u64, command: &str) {
+        events.push((start_ms, KeyInput::character('/')));
+        let mut t = start_ms + 10;
+        for c in command.chars() {
+            events.push((t, KeyInput::character(c)));
+            t += 10;
+        }
+        events.push((
+            t,
+            KeyInput::Key {
+                key: super::super::keys::Key::Enter,
+                ctrl: false,
+            },
+        ));
+    }
+
+    #[test]
+    fn live_hot_swap_updates_screen_and_preserves_view_mode() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let base = DateTime::from_timestamp(1_800_000_000, 0).expect("valid ts");
+        let (mut poller, mut observer) =
+            synthetic_session("sess-a", "alpha-session", "alpha prompt", base);
+        let mut env = ScriptEnv::new(vec![
+            // Toggle boxes_only (`b`) before hot-swap to verify view mode is preserved across swaps.
+            (200, KeyInput::character('b')),
+            (1_500, KeyInput::character('q')),
+        ]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut swapped = false;
+        let mut saw_idle = Vec::new();
+
+        let outcome = run_with_options_and_follow::<_, _, _, io::Sink, _>(
+            &mut terminal,
+            &mut env,
+            &mut poller,
+            &mut observer,
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+            true,
+            |is_idle| {
+                saw_idle.push(is_idle);
+                if !swapped {
+                    swapped = true;
+                    Ok(Some(synthetic_session(
+                        "sess-b",
+                        "beta-session",
+                        "beta prompt",
+                        base,
+                    )))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .expect("run_with_options_and_follow");
+
+        assert_eq!(outcome.code, 0);
+        assert!(swapped, "expected follow_probe to trigger hot-swap");
+        assert_eq!(saw_idle, vec![true]);
+        assert_eq!(observer.session_title(), Some("beta-session"));
+
+        let screen = buffer_text(&terminal);
+        assert!(
+            screen.contains("beta-session"),
+            "expected new session title on screen:\n{screen}"
+        );
+        assert!(
+            !screen.contains("alpha-session"),
+            "old session title should be replaced:\n{screen}"
+        );
+        // `boxes_only` was enabled before the swap, so the log area and its divider stay hidden.
+        assert!(
+            !screen.contains('┈'),
+            "boxes_only view should be preserved across hot-swap:\n{screen}"
+        );
+        assert!(
+            !screen.contains("beta prompt"),
+            "boxes_only should keep logs hidden after hot-swap:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn live_hot_swap_resets_paused_log_scroll_and_switches_multiple_times() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let base = DateTime::from_timestamp(1_800_000_000, 0).expect("valid ts");
+        let (mut poller, mut observer) =
+            synthetic_session("sess-a", "session-a", "first prompt A", base);
+        let mut env = ScriptEnv::new(vec![
+            // Pause log scroll in session A; hot-swap should resume scrolling for B and C.
+            (200, KeyInput::character('p')),
+            (2_500, KeyInput::character('q')),
+        ]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut swap_count = 0u32;
+
+        let outcome = run_with_options_and_follow::<_, _, _, io::Sink, _>(
+            &mut terminal,
+            &mut env,
+            &mut poller,
+            &mut observer,
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+            true,
+            |_is_idle| {
+                swap_count += 1;
+                match swap_count {
+                    1 => Ok(Some(synthetic_session(
+                        "sess-b",
+                        "session-b",
+                        "second prompt B",
+                        base + chrono::TimeDelta::seconds(1),
+                    ))),
+                    2 => Ok(Some(synthetic_session(
+                        "sess-c",
+                        "session-c",
+                        "third prompt C",
+                        base + chrono::TimeDelta::seconds(2),
+                    ))),
+                    _ => Ok(None),
+                }
+            },
+        )
+        .expect("run_with_options_and_follow");
+
+        assert_eq!(outcome.code, 0);
+        assert_eq!(swap_count, 2, "expected A -> B -> C swaps at 1s and 2s");
+        assert_eq!(observer.session_title(), Some("session-c"));
+
+        let screen = buffer_text(&terminal);
+        assert!(screen.contains("session-c"), "screen:\n{screen}");
+        assert!(
+            screen.contains("third prompt C"),
+            "expected resumed log of session C on screen:\n{screen}"
+        );
+        assert!(
+            !screen.contains("session-a") && !screen.contains("session-b"),
+            "stale session titles should be gone:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn follow_console_command_stops_and_resumes_follow_polling() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let base = DateTime::from_timestamp(1_800_000_000, 0).expect("valid ts");
+        let (mut poller, mut observer) =
+            synthetic_session("sess-a", "initial-session", "initial prompt", base);
+
+        let mut events = Vec::new();
+        // Disable follow before the first 1s probe fires.
+        type_console_command(&mut events, 200, "follow off");
+        // Re-enable follow after 3s (while off, 0 probes should have occurred).
+        type_console_command(&mut events, 3_000, "follow on");
+        events.push((3_500, KeyInput::character('q')));
+
+        let mut env = ScriptEnv::new(events);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut probe_times = Vec::new();
+        let mut swapped = false;
+
+        let outcome = run_with_options_and_follow::<_, _, _, io::Sink, _>(
+            &mut terminal,
+            &mut env,
+            &mut poller,
+            &mut observer,
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+            true,
+            |_is_idle| {
+                probe_times.push(1);
+                if !swapped {
+                    swapped = true;
+                    Ok(Some(synthetic_session(
+                        "sess-b",
+                        "resumed-session",
+                        "resumed prompt",
+                        base,
+                    )))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .expect("run_with_options_and_follow");
+
+        assert_eq!(outcome.code, 0);
+        assert_eq!(
+            probe_times.len(),
+            1,
+            "should not probe while disabled, then probe once after `/follow on`"
+        );
+        assert_eq!(observer.session_title(), Some("resumed-session"));
+        let screen = buffer_text(&terminal);
+        assert!(screen.contains("resumed-session"), "screen:\n{screen}");
+    }
+
+    #[test]
+    fn waiting_attach_then_live_hot_swap_works_end_to_end() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let base = DateTime::from_timestamp(1_800_000_000, 0).expect("valid ts");
+        let mut env = ScriptEnv::new(vec![(2_000, KeyInput::character('q'))]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut wait_probes = 0u32;
+        let mut follow_probes = 0u32;
+
+        let outcome = run_waiting_with_follow::<_, _, _, io::Sink, _, _>(
+            &mut terminal,
+            &mut env,
+            WaitingInfo::new(
+                "claude",
+                Some(SessionPlatform::ClaudeCode),
+                "waiting for claude session...",
+            ),
+            || {
+                wait_probes += 1;
+                if wait_probes == 2 {
+                    Ok(Some(synthetic_session(
+                        "sess-a",
+                        "attached-a",
+                        "prompt A",
+                        base,
+                    )))
+                } else {
+                    Ok(None)
+                }
+            },
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+            true,
+            |_is_idle| {
+                follow_probes += 1;
+                if follow_probes == 1 {
+                    Ok(Some(synthetic_session(
+                        "sess-b",
+                        "followed-b",
+                        "prompt B",
+                        base + chrono::TimeDelta::seconds(1),
+                    )))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .expect("run_waiting_with_follow");
+
+        assert_eq!(outcome.code, 0);
+        assert_eq!(wait_probes, 2, "wait_probe stops once attached to A");
+        assert!(follow_probes >= 1, "follow_probe runs after attach");
+        let screen = buffer_text(&terminal);
+        assert!(
+            screen.contains("followed-b"),
+            "screen should show hot-swapped session B:\n{screen}"
+        );
+        assert!(
+            !screen.contains("waiting for claude session...") && !screen.contains("attached-a"),
+            "waiting text and session A should be replaced:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn follow_probe_error_is_non_fatal_and_retries_next_interval() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let base = DateTime::from_timestamp(1_800_000_000, 0).expect("valid ts");
+        let (mut poller, mut observer) =
+            synthetic_session("sess-a", "before-err", "before prompt", base);
+        let mut env = ScriptEnv::new(vec![(2_500, KeyInput::character('q'))]);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut attempts = 0u32;
+
+        let outcome = run_with_options_and_follow::<_, _, _, io::Sink, _>(
+            &mut terminal,
+            &mut env,
+            &mut poller,
+            &mut observer,
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+            true,
+            |_is_idle| {
+                attempts += 1;
+                match attempts {
+                    1 => Err(io::Error::other("transient read error")),
+                    2 => Ok(Some(synthetic_session(
+                        "sess-b",
+                        "after-recovery",
+                        "recovered prompt",
+                        base,
+                    ))),
+                    _ => Ok(None),
+                }
+            },
+        )
+        .expect("transient follow_probe errors must not crash the loop");
+
+        assert_eq!(outcome.code, 0);
+        assert_eq!(attempts, 2);
+        assert_eq!(observer.session_title(), Some("after-recovery"));
+        let screen = buffer_text(&terminal);
+        assert!(screen.contains("after-recovery"), "screen:\n{screen}");
+    }
+
+    #[test]
+    fn follow_probe_receives_false_while_session_is_busy() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("terminal");
+        let existing_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let file_mtime = DateTime::<Utc>::from(
+            std::fs::metadata(&existing_file)
+                .expect("Cargo.toml metadata")
+                .modified()
+                .expect("Cargo.toml mtime"),
+        );
+        let (mut poller, _) = Poller::start_external(&existing_file, Duration::from_millis(200));
+        let mut observer = Observer::new(
+            &existing_file,
+            crate::observer::STALENESS_INTERVAL,
+            crate::observer::DEFAULT_LOG_CAP,
+        );
+        // Open turn (UserPrompt without TurnEnd) + recent transcript mtime => busy!
+        observer.update(crate::reader::Round {
+            events: vec![
+                domain::Event::SessionStart {
+                    timestamp: file_mtime,
+                    session: domain::SessionId::new("busy-sess"),
+                    directory: Some("/tmp/project".to_owned()),
+                    git_branch: None,
+                    version: None,
+                    platform: Some(SessionPlatform::ClaudeCode),
+                },
+                domain::Event::UserPrompt {
+                    timestamp: file_mtime,
+                    summary: "still working".to_owned(),
+                },
+            ],
+            ..crate::reader::Round::default()
+        });
+
+        let mut env = ScriptEnv {
+            now: Duration::ZERO,
+            base: file_mtime,
+            events: VecDeque::from([(Duration::from_millis(1_500), KeyInput::character('q'))]),
+        };
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let mut idle_flags = Vec::new();
+
+        let outcome = run_with_options_and_follow::<_, _, _, io::Sink, _>(
+            &mut terminal,
+            &mut env,
+            &mut poller,
+            &mut observer,
+            &mut meter,
+            &barless_params(),
+            &RuntimeOptions::default(),
+            None,
+            true,
+            |is_idle| {
+                idle_flags.push(is_idle);
+                Ok(None)
+            },
+        )
+        .expect("run_with_options_and_follow");
+
+        assert_eq!(outcome.code, 0);
+        assert_eq!(idle_flags, vec![false]);
+    }
+
+    #[test]
+    fn follow_toggle_without_args_flips_state_and_resizer_preserves_manual_override() {
+        let mut terminal = Terminal::new(TestBackend::new(120, 14)).expect("terminal");
+        let base = DateTime::from_timestamp(1_800_000_000, 0).expect("valid ts");
+        let (mut poller, mut observer) = synthetic_session("sess-a", "session-a", "prompt a", base);
+
+        let mut events = Vec::new();
+        // Start with follow disabled, then toggle on with bare `/follow`.
+        type_console_command(&mut events, 200, "follow");
+        events.push((1_500, KeyInput::character('q')));
+
+        let mut env = ScriptEnv::new(events);
+        let mut meter = Meter::new(|| None, Duration::from_secs(1));
+        let options = RuntimeOptions {
+            tmux_auto_resize: true,
+            tmux_pane: Some("%9".to_owned()),
+            target_log_lines: 5,
+            watch_pid: None,
+        };
+        let mut resizer = TmuxAutoResizer::with_backend(
+            "%9",
+            MockTmux {
+                geo: PaneGeometry {
+                    window_height: 50,
+                    pane_height: 14,
+                    window_zoomed: false,
+                    window_panes: 2,
+                    pane_width: 120,
+                    window_width: 120,
+                    pane_at_bottom: true,
+                },
+                resizes: Vec::new(),
+            },
+        );
+        // Simulate a user manual pane resize (pane height changed while outer window stayed 50).
+        resizer.backend_mut().geo.pane_height = 18;
+        resizer.on_sigwinch(Duration::ZERO, 120, 18, 14);
+        assert!(
+            resizer.is_manual_override(),
+            "expected manual_override before hot-swap"
+        );
+
+        let mut no_wait = || Ok(None);
+        let mut swapped = false;
+        let mut follow = |_is_idle: bool| {
+            if !swapped {
+                swapped = true;
+                Ok(Some(synthetic_session(
+                    "sess-b",
+                    "session-b",
+                    "prompt b",
+                    base,
+                )))
+            } else {
+                Ok(None)
+            }
+        };
+
+        let outcome = run_core::<_, _, _, io::Sink, _, _, _, _>(
+            &mut terminal,
+            &mut env,
+            SessionSlot::Borrowed {
+                poller: &mut poller,
+                observer: &mut observer,
+            },
+            &mut no_wait,
+            false,
+            &mut follow,
+            &mut meter,
+            &barless_params(),
+            &options,
+            None,
+            Some(&mut resizer),
+            |_| true,
+        )
+        .expect("run_core");
+
+        assert_eq!(outcome.code, 0);
+        assert!(swapped, "bare `/follow` should enable follow polling");
+        assert_eq!(observer.session_title(), Some("session-b"));
+        assert!(
+            resizer.is_manual_override(),
+            "manual_override must remain active after hot-swap"
+        );
+        assert!(
+            resizer.backend().resizes.is_empty(),
+            "manual_override should prevent automatic resize across hot-swap: {:?}",
+            resizer.backend().resizes
+        );
     }
 }
