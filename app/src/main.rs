@@ -447,11 +447,10 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     } else if opts.boxes_only {
         parameters.initial_view.boxes_only = true;
     }
-    // Parsed `--tmux-agent-pane` is forwarded to `RuntimeOptions` once column-scoped auto-resize lands.
-    let _tmux_agent_pane = opts.tmux_agent_pane.as_deref();
     let runtime_options = RuntimeOptions {
         tmux_auto_resize: opts.tmux_auto_resize,
         tmux_pane: opts.tmux_pane.clone(),
+        tmux_agent_pane: opts.tmux_agent_pane.clone(),
         target_log_lines: opts.log_lines.unwrap_or(DEFAULT_TARGET_LOG_LINES),
         watch_pid: opts.watch_pid,
     };
