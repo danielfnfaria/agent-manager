@@ -1,6 +1,8 @@
 <div align="center">
 
-# agent-manager
+<img src="assets/logo.png" alt="agent-manager" width="440">
+
+<br>
 
 **A local memory manager, tmux launcher, and read-only terminal monitor for AI coding agents — Claude Code, Antigravity CLI (`agy`), and OpenCode.**
 

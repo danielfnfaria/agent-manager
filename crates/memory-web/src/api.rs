@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
+const FAVICON_SVG: &str = include_str!("../assets/favicon.svg");
 
 /// Read-only runtime context shared across HTTP worker threads.
 #[derive(Debug, Clone)]
@@ -34,6 +35,7 @@ pub fn dispatch(ctx: &WebContext, req: &HttpRequest) -> HttpResponse {
 
     match req.path.as_str() {
         "/" | "/index.html" => HttpResponse::html(INDEX_HTML.as_bytes()),
+        "/favicon.svg" => HttpResponse::svg(FAVICON_SVG.as_bytes()),
         "/api/health" => HttpResponse::json(&json!({
             "status": "ok",
             "version": env!("CARGO_PKG_VERSION"),

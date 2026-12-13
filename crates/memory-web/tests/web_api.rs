@@ -179,6 +179,7 @@ fn loopback_web_server_serves_dashboard_and_read_only_apis() {
     assert!(head.contains("Content-Security-Policy:"));
     assert!(head.contains("Cache-Control: no-store"));
     assert!(body.contains("agent-manager"));
+    assert!(body.contains("href=\"/favicon.svg\""));
     assert!(body.contains("Daily Memory Activity"));
     assert!(body.contains("data-tab=\"dashboard\""));
     assert!(body.contains("data-tab=\"memories\""));
@@ -189,6 +190,13 @@ fn loopback_web_server_serves_dashboard_and_read_only_apis() {
         !body.contains("https://") && !body.contains("http://"),
         "embedded SPA must remain 100% offline with zero external URLs"
     );
+
+    // 1b. Embedded SVG favicon route.
+    let (status, head, body) = http_request(port, "GET", "/favicon.svg");
+    assert_eq!(status, 200);
+    assert!(head.contains("Content-Type: image/svg+xml; charset=utf-8"));
+    assert!(body.contains("<svg"));
+    assert!(body.contains("#ffd43b"));
 
     // 2. Write methods are rejected (read-only guarantee).
     let (status, _, _) = http_request(port, "POST", "/api/overview");

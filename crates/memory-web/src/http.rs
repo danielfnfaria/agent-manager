@@ -34,6 +34,15 @@ impl HttpResponse {
         }
     }
 
+    pub fn svg(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type: "image/svg+xml; charset=utf-8",
+            body: body.into(),
+        }
+    }
+
     pub fn json<T: serde::Serialize>(value: &T) -> Self {
         match serde_json::to_vec(value) {
             Ok(body) => Self {
