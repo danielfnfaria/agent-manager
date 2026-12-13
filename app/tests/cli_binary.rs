@@ -1163,6 +1163,8 @@ exit 0
     );
     assert!(log.contains("bind-key -T prefix a run-shell -b"), "{log}");
     assert!(log.contains("bind-key -T prefix A run-shell -b"), "{log}");
+    assert!(log.contains("bind-key -T prefix S-a run-shell -b"), "{log}");
+    assert!(log.contains("bind-key -T prefix S-A run-shell -b"), "{log}");
     assert!(
         log.contains("bind-key -T prefix b if-shell -F #{==:#{status},off} set-option status on set-option status off"),
         "{log}"

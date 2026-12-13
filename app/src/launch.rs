@@ -1012,6 +1012,23 @@ pub fn build_status_bind_args(key: &str) -> Vec<String> {
     ]
 }
 
+/// Returns tmux `extended-keys` (`modifyOtherKeys` / `csi-u`) shift key aliases for a single
+/// uppercase ASCII letter (e.g. `"A"` -> `["S-a", "S-A"]`).
+///
+/// When terminals with `extkeys` enabled (such as Ghostty, Kitty, or WezTerm with tmux
+/// `extended-keys on`) send `Shift+a` after the prefix, tmux 3.5 parses `CSI 27;2;65~` as `S-A`
+/// and `CSI 97;2u` as `S-a` instead of plain `A`. Binding these aliases (guarded so existing user
+/// bindings are never clobbered) ensures `prefix + A` works consistently across all terminals.
+pub fn extended_shift_key_aliases(key: &str) -> Vec<String> {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) if ch.is_ascii_uppercase() => {
+            vec![format!("S-{}", ch.to_ascii_lowercase()), format!("S-{ch}")]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Decides whether the default status-bar toggle key may be bound without clobbering a user's binding.
 ///
 /// Binds only when `tmux list-keys -T prefix <key>` exited non-zero (unbound) or its output
@@ -1444,12 +1461,17 @@ fn clear_pane_toggle_metadata(tmux_bin: &Path, pane_id: &str) {
     }
 }
 
-fn install_toggle_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchOptions) {
-    if opts.no_toggle_key {
-        return;
-    }
-    let key = effective_toggle_key(opts);
-    if opts.toggle_key.is_none() {
+fn install_guarded_prefix_key<F, G>(
+    tmux_bin: &Path,
+    key: &str,
+    check_guard: bool,
+    guard: &F,
+    build_args: &G,
+) where
+    F: Fn(bool, &str) -> bool,
+    G: Fn(&str) -> Vec<String>,
+{
+    if check_guard {
         let Ok(output) = Command::new(tmux_bin)
             .args(["list-keys", "-T", "prefix", key])
             .output()
@@ -1457,13 +1479,42 @@ fn install_toggle_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchO
             return;
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
-        if !should_bind_default_key(output.status.success(), &stdout) {
+        if !guard(output.status.success(), &stdout) {
             return;
         }
     }
-    let bind_args = build_toggle_bind_args(key, monitor_bin);
-    let refs: Vec<&str> = bind_args.iter().map(String::as_str).collect();
-    run_tmux_quiet(tmux_bin, &refs);
+    let bind_args = build_args(key);
+    run_tmux_vec_quiet(tmux_bin, &bind_args);
+}
+
+fn install_prefix_key_with_shift_aliases<F, G>(
+    tmux_bin: &Path,
+    key: &str,
+    is_default: bool,
+    guard: F,
+    build_args: G,
+) where
+    F: Fn(bool, &str) -> bool,
+    G: Fn(&str) -> Vec<String>,
+{
+    install_guarded_prefix_key(tmux_bin, key, is_default, &guard, &build_args);
+    for alias in extended_shift_key_aliases(key) {
+        install_guarded_prefix_key(tmux_bin, &alias, true, &guard, &build_args);
+    }
+}
+
+fn install_toggle_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchOptions) {
+    if opts.no_toggle_key {
+        return;
+    }
+    let key = effective_toggle_key(opts);
+    install_prefix_key_with_shift_aliases(
+        tmux_bin,
+        key,
+        opts.toggle_key.is_none(),
+        should_bind_default_key,
+        |k| build_toggle_bind_args(k, monitor_bin),
+    );
 }
 
 fn install_popup_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchOptions) {
@@ -1471,21 +1522,13 @@ fn install_popup_keybinding(tmux_bin: &Path, monitor_bin: &Path, opts: &LaunchOp
         return;
     }
     let key = effective_popup_key(opts);
-    if opts.popup_key.is_none() {
-        let Ok(output) = Command::new(tmux_bin)
-            .args(["list-keys", "-T", "prefix", key])
-            .output()
-        else {
-            return;
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if !should_bind_default_popup_key(output.status.success(), &stdout) {
-            return;
-        }
-    }
-    let bind_args = build_popup_bind_args(key, monitor_bin);
-    let refs: Vec<&str> = bind_args.iter().map(String::as_str).collect();
-    run_tmux_quiet(tmux_bin, &refs);
+    install_prefix_key_with_shift_aliases(
+        tmux_bin,
+        key,
+        opts.popup_key.is_none(),
+        should_bind_default_popup_key,
+        |k| build_popup_bind_args(k, monitor_bin),
+    );
 }
 
 fn install_status_keybinding(tmux_bin: &Path, opts: &LaunchOptions) {
@@ -1493,21 +1536,13 @@ fn install_status_keybinding(tmux_bin: &Path, opts: &LaunchOptions) {
         return;
     }
     let key = effective_status_key(opts);
-    if opts.status_key.is_none() {
-        let Ok(output) = Command::new(tmux_bin)
-            .args(["list-keys", "-T", "prefix", key])
-            .output()
-        else {
-            return;
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if !should_bind_default_status_key(output.status.success(), &stdout) {
-            return;
-        }
-    }
-    let bind_args = build_status_bind_args(key);
-    let refs: Vec<&str> = bind_args.iter().map(String::as_str).collect();
-    run_tmux_quiet(tmux_bin, &refs);
+    install_prefix_key_with_shift_aliases(
+        tmux_bin,
+        key,
+        opts.status_key.is_none(),
+        should_bind_default_status_key,
+        build_status_bind_args,
+    );
 }
 
 fn query_session_option(tmux_bin: &Path, session_id: &str, option: &str) -> Option<String> {
@@ -2912,6 +2947,13 @@ mod tests {
             true,
             "bind-key -T prefix b last-window"
         ));
+
+        // Extended-keys (`modifyOtherKeys` / `csi-u`) shift aliases for single uppercase letters.
+        assert_eq!(extended_shift_key_aliases("A"), vec!["S-a", "S-A"]);
+        assert_eq!(extended_shift_key_aliases("P"), vec!["S-p", "S-P"]);
+        assert!(extended_shift_key_aliases("a").is_empty());
+        assert!(extended_shift_key_aliases("M-a").is_empty());
+        assert!(extended_shift_key_aliases("S-a").is_empty());
     }
 
     #[test]
