@@ -10,7 +10,7 @@ use crate::opencode::{
 use crate::translation::SourceKind;
 use crate::translation::antigravity::is_valid_id;
 use chrono::{DateTime, Utc};
-use domain::SessionId;
+use domain::{SessionId, SessionPlatform};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -35,6 +35,26 @@ pub enum SourceChoice {
     Claude,
     Antigravity,
     OpenCode,
+}
+
+impl SourceChoice {
+    /// Converts a concrete transcript [`SourceKind`] into its matching [`SourceChoice`].
+    pub const fn from_source_kind(kind: SourceKind) -> Self {
+        match kind {
+            SourceKind::Claude => Self::Claude,
+            SourceKind::Antigravity => Self::Antigravity,
+            SourceKind::OpenCode => Self::OpenCode,
+        }
+    }
+
+    /// Converts a concrete [`SessionPlatform`] into its matching [`SourceChoice`].
+    pub const fn from_platform(platform: SessionPlatform) -> Self {
+        match platform {
+            SessionPlatform::ClaudeCode => Self::Claude,
+            SessionPlatform::Antigravity => Self::Antigravity,
+            SessionPlatform::OpenCode => Self::OpenCode,
+        }
+    }
 }
 
 /// What the user asked for, in order of precedence.
@@ -1179,5 +1199,168 @@ pub fn try_resolve_waiting_all(
             }
             Ok(best.map(|(c, _)| c))
         }
+    }
+}
+
+/// Grace tolerance (ms) applied when setting `FollowTracker::after_ms`, covering
+/// fast `/clear` transitions and Antigravity 1-turn `history.jsonl` timestamp alignment.
+const FOLLOW_TOLERANCE_MS: u64 = 2_000;
+
+fn current_epoch_ms_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Strictly read-only in-memory session tracker for `--follow`.
+///
+/// Snapshots every pre-existing session ID for `(source, project_dir)` into an
+/// unbounded `HashSet<String>` (no CLI argument cap) so sibling sessions in the
+/// same workspace are never falsely jumped to, while brand-new sessions created
+/// after `/clear` or `/new` are detected cleanly across Claude Code,
+/// Antigravity CLI, and OpenCode.
+#[derive(Debug, Clone)]
+pub struct FollowTracker {
+    claude_root: Option<PathBuf>,
+    antigravity_root: Option<PathBuf>,
+    opencode_root: Option<PathBuf>,
+    source: SourceChoice,
+    project_dir: PathBuf,
+    seen_sessions: HashSet<String>,
+    after_ms: u64,
+}
+
+impl FollowTracker {
+    /// Creates a new read-only tracker, snapshotting all pre-existing session IDs
+    /// for `(source, project_dir)` alongside `initial_excludes` and `initial_session_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        claude_root: Option<PathBuf>,
+        antigravity_root: Option<PathBuf>,
+        opencode_root: Option<PathBuf>,
+        source: SourceChoice,
+        project_dir: PathBuf,
+        initial_excludes: &[String],
+        initial_session_id: Option<&str>,
+        now_ms: u64,
+    ) -> Self {
+        let mut seen_sessions: HashSet<String> = snapshot_session_ids(
+            claude_root.as_deref(),
+            antigravity_root.as_deref(),
+            opencode_root.as_deref(),
+            source,
+            &project_dir,
+        )
+        .into_iter()
+        .collect();
+        for id in initial_excludes {
+            if !id.is_empty() {
+                seen_sessions.insert(id.clone());
+            }
+        }
+        if let Some(id) = initial_session_id {
+            if !id.is_empty() {
+                seen_sessions.insert(id.to_owned());
+            }
+        }
+        Self {
+            claude_root,
+            antigravity_root,
+            opencode_root,
+            source,
+            project_dir,
+            seen_sessions,
+            after_ms: now_ms.saturating_sub(FOLLOW_TOLERANCE_MS),
+        }
+    }
+
+    /// Records a newly attached session ID and advances `after_ms` with tolerance,
+    /// preserving all previously seen sibling session IDs.
+    pub fn record_attached(&mut self, session_id: &str, now_ms: u64) {
+        if !session_id.is_empty() {
+            self.seen_sessions.insert(session_id.to_owned());
+        }
+        self.after_ms = now_ms.saturating_sub(FOLLOW_TOLERANCE_MS);
+    }
+
+    /// Narrows `SourceChoice::Auto` to a concrete source once a session attaches,
+    /// so following one agent never jumps to an unrelated agent in the same directory.
+    pub fn pin_source(&mut self, source: SourceChoice) {
+        if self.source == SourceChoice::Auto && source != SourceChoice::Auto {
+            self.source = source;
+        }
+    }
+
+    /// Convenience wrapper around [`Self::pin_source`] using a [`SourceKind`].
+    pub fn pin_source_from_kind(&mut self, kind: SourceKind) {
+        self.pin_source(SourceChoice::from_source_kind(kind));
+    }
+
+    /// Convenience wrapper around [`Self::pin_source`] using a [`SessionPlatform`].
+    pub fn pin_source_from_platform(&mut self, platform: SessionPlatform) {
+        self.pin_source(SourceChoice::from_platform(platform));
+    }
+
+    /// Removes `session_id` from `seen_sessions` so a transient attach failure
+    /// (e.g. file not yet readable) can be retried on the next poll tick.
+    pub fn unsee(&mut self, session_id: &str) {
+        self.seen_sessions.remove(session_id);
+    }
+
+    pub fn source(&self) -> SourceChoice {
+        self.source
+    }
+
+    pub fn seen_sessions(&self) -> &HashSet<String> {
+        &self.seen_sessions
+    }
+
+    pub fn after_ms(&self) -> u64 {
+        self.after_ms
+    }
+
+    /// Polls for a brand-new unseen session in `project_dir` using the current wall clock.
+    pub fn poll_next(&mut self) -> Result<Option<ChosenSession>, String> {
+        self.poll_next_at(current_epoch_ms_u64())
+    }
+
+    /// Polls for a brand-new unseen session in `project_dir`, advancing `after_ms`
+    /// relative to `now_ms` when a new session is detected.
+    pub fn poll_next_at(&mut self, now_ms: u64) -> Result<Option<ChosenSession>, String> {
+        let request = Request {
+            project: Some(self.project_dir.clone()),
+            current_dir: self.project_dir.clone(),
+            ..Request::default()
+        };
+        let filter = WaitFilter {
+            wait_new: true,
+            after_ms: i64::try_from(self.after_ms).ok(),
+            exclude_sessions: self.seen_sessions.clone(),
+        };
+        let found = try_resolve_waiting_all(
+            self.claude_root.as_deref(),
+            self.antigravity_root.as_deref(),
+            self.opencode_root.as_deref(),
+            self.source,
+            &request,
+            &filter,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let Some(chosen) = found else {
+            return Ok(None);
+        };
+        if self.seen_sessions.contains(chosen.session.as_str()) {
+            return Ok(None);
+        }
+        self.seen_sessions
+            .insert(chosen.session.as_str().to_owned());
+        self.pin_source_from_kind(chosen.source);
+        self.after_ms = self
+            .after_ms
+            .max(now_ms.saturating_sub(FOLLOW_TOLERANCE_MS));
+        Ok(Some(chosen))
     }
 }

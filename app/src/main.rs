@@ -2,7 +2,7 @@ use app::auto_discovery;
 use app::cli::{self, Command, PanelOptions, Target};
 use app::cpu::process_cpu_time;
 use app::discovery::{
-    ChosenSession, SourceChoice, WaitFilter, resolve_all, resolve_with_root,
+    ChosenSession, FollowTracker, SourceChoice, WaitFilter, resolve_all, resolve_with_root,
     try_resolve_waiting_all, try_resolve_waiting_with_root,
 };
 use app::headless;
@@ -20,11 +20,13 @@ use app::tui::terminal::{Guard, RealEnvironment, install_panic_hook, install_sig
 use domain::SessionPlatform;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// What the panel measured about itself (`--stats`).
 struct Measure {
@@ -287,6 +289,115 @@ fn read_error(chosen: &ChosenSession, e: &io::Error) -> String {
     }
 }
 
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Builds a read-only [`FollowTracker`] scoped to `target`'s project directory
+/// and concrete source (narrowing `SourceChoice::Auto` from `initial_chosen` when
+/// already attached so following one platform never jumps to another).
+fn build_follow_tracker(
+    target: &Target,
+    opts: &PanelOptions,
+    initial_chosen: Option<&ChosenSession>,
+) -> Option<FollowTracker> {
+    let source = match (target.source, initial_chosen) {
+        (SourceChoice::Auto, Some(chosen)) => SourceChoice::from_source_kind(chosen.source),
+        (other, _) => other,
+    };
+    let (claude_root, antigravity_root, opencode_root) = if let Some(root) = &target.root {
+        match source {
+            SourceChoice::Claude => (Some(root.clone()), None, None),
+            SourceChoice::Antigravity => (None, Some(root.clone()), None),
+            SourceChoice::OpenCode => (None, None, Some(root.clone())),
+            SourceChoice::Auto => (Some(root.clone()), Some(root.clone()), Some(root.clone())),
+        }
+    } else {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+        let claude = home.as_ref().map(|h| h.join(".claude"));
+        let agy = home
+            .as_ref()
+            .map(|h| h.join(".gemini").join("antigravity-cli"));
+        let opencode = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
+        if claude.is_none() && agy.is_none() && opencode.is_none() {
+            return None;
+        }
+        (claude, agy, opencode)
+    };
+    let project_dir = target
+        .request
+        .project
+        .clone()
+        .or_else(|| {
+            initial_chosen
+                .and_then(|c| c.directory.as_deref())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| target.request.current_dir.clone());
+    let initial_session_id = initial_chosen
+        .map(|c| c.session.as_str())
+        .or(target.request.session.as_deref());
+
+    Some(FollowTracker::new(
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        source,
+        project_dir,
+        &opts.exclude_sessions,
+        initial_session_id,
+        now_epoch_ms(),
+    ))
+}
+
+/// Builds the live `--follow` probe closure for `event_loop::run_with_options_and_follow`
+/// and `event_loop::run_waiting_with_follow`.
+///
+/// Defers switching whenever `current_is_idle` is `false` so a sibling terminal
+/// starting a new session in the same directory never hijacks an actively working session.
+#[allow(dead_code)]
+fn make_follow_probe(
+    tracker: Option<Rc<RefCell<FollowTracker>>>,
+) -> impl FnMut(bool) -> io::Result<Option<(Poller, Observer)>> {
+    move |current_is_idle: bool| {
+        if !current_is_idle {
+            return Ok(None);
+        }
+        let Some(tracker) = tracker.as_ref() else {
+            return Ok(None);
+        };
+        let chosen = {
+            let mut guard = tracker.borrow_mut();
+            match guard.poll_next() {
+                Ok(Some(chosen)) => chosen,
+                Ok(None) => return Ok(None),
+                Err(msg) => return Err(io::Error::other(msg)),
+            }
+        };
+        match Observer::start_for_session(
+            &chosen,
+            POLL_INTERVAL,
+            STALENESS_INTERVAL,
+            DEFAULT_LOG_CAP,
+        ) {
+            Ok(pair) => Ok(Some(pair)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                tracker.borrow_mut().unsee(chosen.session.as_str());
+                Ok(None)
+            }
+            Err(e) => {
+                tracker.borrow_mut().unsee(chosen.session.as_str());
+                Err(io::Error::new(e.kind(), read_error(&chosen, &e)))
+            }
+        }
+    }
+}
+
 fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     let waiting_mode = opts.wait || opts.wait_new;
     let wait_filter = waiting_mode.then(|| build_wait_filter(opts));
@@ -307,6 +418,11 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let configuracao = config_from_environment(xdg.as_deref(), home.as_deref());
+
+    // Snapshot pre-existing sessions for `--follow` (and live `/follow on`) before
+    // entering the terminal loop so sibling sessions in the same project are never jumped to.
+    let follow_tracker = build_follow_tracker(target, opts, initial_chosen.as_ref())
+        .map(|t| Rc::new(RefCell::new(t)));
 
     // When a session already exists, load its history before taking over the terminal:
     // an error here comes out on the normal screen, readable.
@@ -365,7 +481,8 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
             None => {
                 let waiting = build_waiting_info(target, opts);
                 let filter = wait_filter.as_ref().expect("waiting_mode implies filter");
-                let probe = || -> io::Result<Option<(Poller, Observer)>> {
+                let wait_tracker = follow_tracker.clone();
+                let probe = move || -> io::Result<Option<(Poller, Observer)>> {
                     let chosen = match try_choose_waiting(target, filter) {
                         Ok(Some(chosen)) => chosen,
                         Ok(None) => return Ok(None),
@@ -379,7 +496,14 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
                         STALENESS_INTERVAL,
                         DEFAULT_LOG_CAP,
                     ) {
-                        Ok(pair) => Ok(Some(pair)),
+                        Ok(pair) => {
+                            if let Some(tracker) = wait_tracker.as_ref() {
+                                let mut guard = tracker.borrow_mut();
+                                guard.pin_source_from_kind(chosen.source);
+                                guard.record_attached(chosen.session.as_str(), now_epoch_ms());
+                            }
+                            Ok(Some(pair))
+                        }
                         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
                         Err(e) => Err(io::Error::new(e.kind(), read_error(&chosen, &e))),
                     }
@@ -422,4 +546,63 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
         let _ = writeln!(io::stderr(), "{}", statistics_line(&measure, &output));
     }
     Ok(u8::try_from(output.code).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app::discovery::{Precedence, Request};
+    use app::translation::SourceKind;
+    use domain::SessionId;
+
+    #[test]
+    fn build_follow_tracker_pins_auto_source_from_initial_session() {
+        let target = Target {
+            request: Request {
+                project: Some(PathBuf::from("/does/not/exist/proj")),
+                current_dir: PathBuf::from("/does/not/exist/proj"),
+                ..Request::default()
+            },
+            root: Some(PathBuf::from("/does/not/exist/root")),
+            source: SourceChoice::Auto,
+            auto: false,
+        };
+        let opts = PanelOptions {
+            follow: true,
+            exclude_sessions: vec!["pre-existing".to_owned()],
+            ..PanelOptions::default()
+        };
+        let chosen = ChosenSession {
+            path: PathBuf::from("/does/not/exist/root/projects/p/sess-a.jsonl"),
+            session: SessionId::new("sess-a"),
+            precedence: Precedence::ProjectDirectory,
+            source: SourceKind::Claude,
+            directory: None,
+        };
+        let tracker = build_follow_tracker(&target, &opts, Some(&chosen)).expect("tracker");
+        assert_eq!(tracker.source(), SourceChoice::Claude);
+        assert!(tracker.seen_sessions().contains("sess-a"));
+        assert!(tracker.seen_sessions().contains("pre-existing"));
+    }
+
+    #[test]
+    fn make_follow_probe_defers_while_busy_and_handles_missing_tracker() {
+        let mut probe_none = make_follow_probe(None);
+        assert!(probe_none(false).unwrap().is_none());
+        assert!(probe_none(true).unwrap().is_none());
+
+        let tracker = FollowTracker::new(
+            Some(PathBuf::from("/does/not/exist")),
+            None,
+            None,
+            SourceChoice::Claude,
+            PathBuf::from("/does/not/exist/proj"),
+            &[],
+            Some("sess-a"),
+            now_epoch_ms(),
+        );
+        let mut probe = make_follow_probe(Some(Rc::new(RefCell::new(tracker))));
+        assert!(probe(false).unwrap().is_none());
+        assert!(probe(true).unwrap().is_none());
+    }
 }

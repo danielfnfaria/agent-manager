@@ -21,7 +21,7 @@ agent-monitor --auto                     # auto-detect active source/session and
 ```
 
 ```
-usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs] [--wait | --wait-new] [--stats] [TARGET]
+usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
        agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
        agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
        agent-monitor --help | --version
@@ -43,7 +43,7 @@ agent-monitor launch --in-place claude           # inside tmux: split current pa
 - **Outside tmux**: creates a dedicated tmux session sized to your terminal, hides its tmux status bar (`status off`, session-scoped — pass `--tmux-status` to keep it visible), and attaches to it.
 - **Inside tmux**: opens a clean new window by default (pass `--in-place` / `--here` to split the current pane) without modifying your session's tmux status bar.
 - **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
-- **Session binding**: assigns a fresh `--session-id` UUID for new `claude` sessions, extracts explicit resume/session IDs when provided, and uses pre-launch snapshot + `--wait-new` correlation for fresh `agy` / `opencode` sessions (100% read-only, no temp files).
+- **Session binding & auto-follow**: assigns a fresh `--session-id` UUID for new `claude` sessions, extracts explicit resume/session IDs when provided, and uses pre-launch snapshot + `--wait-new` correlation for fresh `agy` / `opencode` sessions (100% read-only, no temp files). Enables `--follow` by default so running `/clear` or starting a new conversation in the launched agent seamlessly reattaches the footer; pass `--no-follow` to stay pinned to the initial session.
 - **Clean lifecycle**: closing the agent auto-closes the footer split cleanly; closing the footer (`q`) leaves the running agent intact. Run `agent-monitor launch --help` for all options.
 
 `--auto` detects the active source (**Claude Code** or **Antigravity CLI**) and best matching
@@ -58,6 +58,12 @@ or a positional `TARGET`).
 for the target project and watches whichever was updated most recently. Pass `--source claude`
 or `--source antigravity` to restrict discovery to one platform. `--file PATH` auto-detects the
 transcript format.
+
+`--follow` keeps the panel attached across session resets (`/clear` in Claude Code, `/new` in
+Antigravity CLI or OpenCode): when the current session is idle and a brand-new unseen session for
+the same project and platform appears on disk, the panel hot-swaps to it in place while preserving
+view settings and ignoring pre-existing sibling sessions. It is enabled by default under
+`agent-monitor launch` (disable with `--no-follow`), and can be toggled live from the `/` console.
 
 `--stats` prints, on exit and after the terminal is restored, the average CPU of the panel
 itself. `--headless` prints the observed state as text, without a TUI — useful for checking
@@ -87,11 +93,12 @@ session name on the top border. Defaults can be overridden under `[view]` in `co
 The divider also takes the mouse: press on the dotted rule and drag.
 
 The console commands the panel, never the observed session: nothing is sent to it and nothing
-under `~/.claude` is written. It has one command, `color`. `color pink` paints the outline and
-the log ruler; `color default` goes back to the theme; `color auto` undoes the choice, and the
-outline follows the color the session itself picked with `/color`. A refused name keeps the
-console open and changes nothing. `Esc` closes it, `Ctrl+C` still quits, and the color in
-effect is named in the status bar, because color is never the only carrier.
+under `~/.claude` is written. It supports two commands: `color` and `follow`. `color pink` paints
+the outline and the log ruler; `color default` goes back to the theme; `color auto` undoes the
+choice, and the outline follows the color the session itself picked with `/color`. `follow`
+toggles auto-reattach live (`follow on` / `follow off` set it explicitly). A refused argument
+keeps the console open and changes nothing. `Esc` closes it, `Ctrl+C` still quits, and the color
+in effect is named in the status bar, because color is never the only carrier.
 
 ## What it costs
 

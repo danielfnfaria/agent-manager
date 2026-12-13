@@ -11,9 +11,9 @@ use std::time::Duration;
 pub const NAME: &str = "agent-monitor";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
+pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
 
-pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--boxes-only] [--in-place|--here] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [--in-place|--here] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
 /// Default number of visible log lines in the tmux footer.
 pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
@@ -79,6 +79,7 @@ pub struct LaunchOptions {
     pub current_dir: PathBuf,
     pub height: Option<u16>,
     pub auto_resize: bool,
+    pub no_follow: bool,
     pub boxes_only: bool,
     pub in_place: bool,
     pub session_name: Option<String>,
@@ -95,6 +96,7 @@ pub struct PanelOptions {
     pub boxes_only: bool,
     pub wait: bool,
     pub wait_new: bool,
+    pub follow: bool,
     pub after_ms: Option<i64>,
     pub exclude_sessions: Vec<String>,
     pub tmux_auto_resize: bool,
@@ -159,6 +161,7 @@ pub fn help_text() -> String {
          \x20 --log-lines N          target visible log lines when auto-resizing (default {launch_log_lines})\n\
          \x20 --wait                 wait for the target session to appear on disk instead of exiting\n\
          \x20 --wait-new             wait for a new/updated project session after --after\n\
+         \x20 --follow               auto-reattach when a new session appears in the same project (e.g. /clear or /new)\n\
          \x20 --after EPOCH_MS       launch timestamp filter in Unix epoch milliseconds (with --wait-new)\n\
          \x20 --exclude-session ID   session ID to ignore in --wait-new (repeatable)\n\
          \x20 --tmux-auto-resize     dynamically resize the tmux footer pane to fit content\n\
@@ -233,6 +236,7 @@ pub fn launch_help_text() -> String {
          Launch options (must appear before <agent>; everything after <agent> is forwarded):\n\
          \x20 -H, --height N       fixed footer height in lines (disables dynamic auto-resize)\n\
          \x20 --no-auto-resize     keep footer at a fixed height instead of auto-fitting content\n\
+         \x20 --no-follow          stay pinned to the initial session instead of auto-following /clear or new conversations\n\
          \x20 --boxes-only         start the footer in compact boxes-only mode (logs hidden)\n\
          \x20 --in-place, --here   inside tmux, split the current pane instead of opening a new window\n\
          \x20 --session-name NAME  custom tmux session (outside tmux) or window (inside tmux) name\n\
@@ -317,6 +321,10 @@ pub fn parse(
             }
             "--wait-new" => {
                 panel_opts.wait_new = true;
+                panel_option.get_or_insert(flag.clone());
+            }
+            "--follow" => {
+                panel_opts.follow = true;
                 panel_option.get_or_insert(flag.clone());
             }
             "--after" => {
@@ -417,6 +425,7 @@ fn parse_launch(
 ) -> Result<Command, String> {
     let mut height: Option<u16> = None;
     let mut auto_resize = true;
+    let mut no_follow = false;
     let mut boxes_only = false;
     let mut in_place = false;
     let mut session_name: Option<String> = None;
@@ -438,6 +447,7 @@ fn parse_launch(
                 auto_resize = false;
             }
             "--no-auto-resize" => auto_resize = false,
+            "--no-follow" => no_follow = true,
             "--boxes-only" => boxes_only = true,
             "--in-place" | "--here" => in_place = true,
             "--session-name" => {
@@ -487,6 +497,7 @@ fn parse_launch(
         current_dir,
         height,
         auto_resize,
+        no_follow,
         boxes_only,
         in_place,
         session_name,
@@ -625,6 +636,7 @@ mod tests {
             "--logs",
             "--wait",
             "--wait-new",
+            "--follow",
             "--after",
             "--exclude-session",
             "--tmux-auto-resize",
@@ -661,6 +673,7 @@ mod tests {
             "opencode",
             "--height",
             "--no-auto-resize",
+            "--no-follow",
             "--boxes-only",
             "--in-place",
             "--session-name",
@@ -842,6 +855,7 @@ mod tests {
         assert!(o.agent_args.is_empty());
         assert_eq!(o.height, None);
         assert!(o.auto_resize);
+        assert!(!o.no_follow);
         assert!(!o.boxes_only);
         assert!(!o.in_place);
         assert_eq!(o.log_lines, DEFAULT_LAUNCH_LOG_LINES);
@@ -912,6 +926,19 @@ mod tests {
         };
         assert!(!o.tmux_status);
         assert_eq!(o.agent_args, vec!["--tmux-status"]);
+
+        // `--no-follow` before `<agent>` sets `no_follow = true`; after `<agent>` is forwarded.
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "--no-follow", "claude"]) else {
+            panic!("expected launch");
+        };
+        assert!(o.no_follow);
+        assert!(o.agent_args.is_empty());
+
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude", "--no-follow"]) else {
+            panic!("expected launch");
+        };
+        assert!(!o.no_follow);
+        assert_eq!(o.agent_args, vec!["--no-follow"]);
     }
 
     #[test]
@@ -959,5 +986,42 @@ mod tests {
             err.contains("--boxes-only only applies to the panel"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn panel_follow_parses_and_rejects_headless() {
+        let Ok(Command::Panel(_, opts)) = parse_args(&[]) else {
+            panic!("expected panel");
+        };
+        assert!(!opts.follow);
+
+        let Ok(Command::Panel(t, opts)) = parse_args(&[
+            "--source",
+            "claude",
+            "--project",
+            "/tmp/proj",
+            "--session",
+            "11111111-2222-4333-8444-555555555555",
+            "--wait",
+            "--follow",
+        ]) else {
+            panic!("expected panel");
+        };
+        assert!(opts.follow);
+        assert!(opts.wait);
+        assert_eq!(t.source, SourceChoice::Claude);
+        assert_eq!(
+            t.request.session.as_deref(),
+            Some("11111111-2222-4333-8444-555555555555")
+        );
+
+        let Ok(Command::Panel(t, opts)) = parse_args(&["--auto", "--follow"]) else {
+            panic!("expected panel");
+        };
+        assert!(t.auto);
+        assert!(opts.follow);
+
+        let err = parse_args(&["--headless", "--follow"]).unwrap_err();
+        assert!(err.contains("--follow only applies to the panel"), "{err}");
     }
 }

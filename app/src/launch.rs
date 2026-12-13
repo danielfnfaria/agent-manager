@@ -458,6 +458,9 @@ pub fn build_monitor_args(
         }
     }
 
+    if !opts.no_follow {
+        args.push("--follow".to_owned());
+    }
     if opts.auto_resize {
         args.push("--tmux-auto-resize".to_owned());
     }
@@ -1182,6 +1185,7 @@ mod tests {
             current_dir: PathBuf::from("/Users/dev/my-project"),
             height: None,
             auto_resize: true,
+            no_follow: false,
             boxes_only: false,
             in_place: false,
             session_name: None,
@@ -1511,8 +1515,19 @@ mod tests {
         assert!(mon.contains(&"--logs".to_owned()));
         assert!(!mon.contains(&"--boxes-only".to_owned()));
         assert!(mon.contains(&"--wait".to_owned()));
+        assert!(mon.contains(&"--follow".to_owned()));
         assert!(mon.contains(&"--tmux-auto-resize".to_owned()));
         assert!(mon.windows(2).any(|w| w == ["--watch-pid", "999"]));
+
+        // `--no-follow` omits `--follow` from the footer monitor args.
+        opts.no_follow = true;
+        let mon_no_follow = build_monitor_args(
+            &opts,
+            &SessionBinding::ExplicitSession("uuid-1".to_owned()),
+            None,
+        );
+        assert!(!mon_no_follow.contains(&"--follow".to_owned()));
+        opts.no_follow = false;
 
         // `--boxes-only` explicitly passes `--boxes-only` (never `--logs`) to override config.toml.
         opts.boxes_only = true;

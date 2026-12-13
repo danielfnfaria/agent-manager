@@ -22,6 +22,7 @@ fn help_exits_with_zero_and_documents_the_configuration() {
             "XDG_CONFIG_HOME",
             "--headless",
             "--file",
+            "--follow",
             "q, Esc, Ctrl+C",
             // 18.7: the unit of the CPU indicator in the title bar.
             "cpu N.N%",
@@ -104,6 +105,7 @@ fn launch_help_and_usage_errors() {
         "agy, antigravity",
         "opencode",
         "--height",
+        "--no-follow",
         "--boxes-only",
         "--in-place",
         "--tmux-status",
@@ -163,6 +165,7 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("--session-id"), "{text}");
     assert!(text.contains("--model opus"), "{text}");
     assert!(text.contains("--logs"), "{text}");
+    assert!(text.contains("--follow"), "{text}");
     assert!(text.contains("--tmux-auto-resize"), "{text}");
     assert!(text.contains("--wait"), "{text}");
     // Outside tmux hides the tmux status bar on the new session before splitting the footer.
@@ -202,6 +205,26 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(!text.contains("tmux status:"), "{text}");
     assert!(!text.contains("status off"), "{text}");
 
+    // `--no-follow` omits `--follow` from the spawned footer monitor command.
+    let output = binary()
+        .args(["launch", "--dry-run", "--no-follow", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    let footer_line = text
+        .lines()
+        .find(|line| line.starts_with("tmux footer:"))
+        .unwrap_or_else(|| panic!("expected tmux footer line in:\n{text}"));
+    assert!(
+        !footer_line.contains("--follow"),
+        "expected --no-follow to omit --follow from footer:\n{footer_line}"
+    );
+
     // Inside tmux: agy defaults to new-window and --wait-new.
     let output = binary()
         .args([
@@ -224,6 +247,7 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("new-window"), "{text}");
     assert!(text.contains("auto_resize=false"), "{text}");
     assert!(text.contains("--wait-new"), "{text}");
+    assert!(text.contains("--follow"), "{text}");
     assert!(text.contains("--boxes-only"), "{text}");
     assert!(!text.contains("--logs"), "{text}");
     assert!(!text.contains("--tmux-auto-resize"), "{text}");
