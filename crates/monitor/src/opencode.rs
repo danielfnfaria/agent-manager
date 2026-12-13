@@ -424,7 +424,10 @@ pub fn find_new_opencode_session(
         }
         if let Some(t0) = after_ms {
             let threshold = t0.saturating_sub(grace_ms);
-            if s.time_created < threshold && s.time_updated < threshold {
+            // A fresh session must have been *created* at or after launch; checking
+            // `time_updated` would falsely match an older sibling session in the same
+            // directory that happened to receive a new message after `t0`.
+            if s.time_created < threshold {
                 return false;
             }
         }

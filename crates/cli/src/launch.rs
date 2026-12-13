@@ -11,6 +11,7 @@ use monitor::discovery::snapshot_session_ids;
 use monitor::opencode::default_opencode_root;
 use monitor::tui::config::config_from_environment;
 use monitor::tui::event_loop::is_pid_alive;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
@@ -58,6 +59,7 @@ const OPT_HEIGHT: &str = "@am_height";
 const OPT_CWD: &str = "@am_cwd";
 const OPT_MONITOR_ARGV: &str = "@am_monitor_argv";
 const OPT_WATCH_PID: &str = "@am_watch_pid";
+const OPT_SESSION_ID: &str = "@am_session_id";
 
 /// How the spawned footer monitor binds to the launched agent session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1287,13 +1289,26 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         .map(|h| h.join(".gemini").join("antigravity-cli"));
     let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
 
-    let snapshot_ids = snapshot_session_ids(
+    let mut snapshot_ids = snapshot_session_ids(
         claude_root.as_deref(),
         agy_root.as_deref(),
         opencode_root.as_deref(),
         opts.agent.source_choice(),
         &opts.current_dir,
     );
+    // Prioritize session IDs already claimed by other live tmux panes so they are
+    // never dropped by `MAX_EXCLUDE_SESSIONS` or missed by unindexed 1-turn history.
+    let sibling_claims = query_sibling_pane_claims(None, &opts.current_dir);
+    if !sibling_claims.claimed_sessions.is_empty() {
+        let mut merged: Vec<String> = sibling_claims.claimed_sessions.into_iter().collect();
+        merged.sort();
+        for id in snapshot_ids {
+            if !merged.contains(&id) {
+                merged.push(id);
+            }
+        }
+        snapshot_ids = merged;
+    }
     let now_ms = now_epoch_ms();
     let uuid = generate_uuid_v4()
         .map_err(|e| format!("failed to generate session UUID from /dev/urandom: {e}"))?;
@@ -1516,6 +1531,7 @@ struct PaneToggleMetadata<'a> {
     cwd: &'a Path,
     monitor_args: &'a [String],
     watch_pid: Option<u32>,
+    session_id: Option<&'a str>,
 }
 
 fn store_pane_toggle_metadata(tmux_bin: &Path, meta: &PaneToggleMetadata<'_>) {
@@ -1590,6 +1606,24 @@ fn store_pane_toggle_metadata(tmux_bin: &Path, meta: &PaneToggleMetadata<'_>) {
             &["set-option", "-pu", "-t", meta.agent_pane, OPT_WATCH_PID],
         );
     }
+    if let Some(session_id) = meta.session_id.filter(|s| !s.is_empty()) {
+        run_tmux_quiet(
+            tmux_bin,
+            &[
+                "set-option",
+                "-p",
+                "-t",
+                meta.agent_pane,
+                OPT_SESSION_ID,
+                session_id,
+            ],
+        );
+    } else {
+        run_tmux_quiet(
+            tmux_bin,
+            &["set-option", "-pu", "-t", meta.agent_pane, OPT_SESSION_ID],
+        );
+    }
 
     // Back-pointer on footer_pane so toggling while focused on the footer closes it cleanly.
     run_tmux_quiet(
@@ -1613,6 +1647,7 @@ fn clear_pane_toggle_metadata(tmux_bin: &Path, pane_id: &str) {
         OPT_CWD,
         OPT_MONITOR_ARGV,
         OPT_WATCH_PID,
+        OPT_SESSION_ID,
     ] {
         run_tmux_quiet(tmux_bin, &["set-option", "-pu", "-t", pane_id, opt]);
     }
@@ -1910,6 +1945,10 @@ fn wire_footer_and_hooks(
         );
     }
 
+    let explicit_session_id = match &ctx.plan.binding {
+        SessionBinding::ExplicitSession(id) => Some(id.as_str()),
+        _ => None,
+    };
     store_pane_toggle_metadata(
         tmux_bin,
         &PaneToggleMetadata {
@@ -1919,6 +1958,7 @@ fn wire_footer_and_hooks(
             cwd: &opts.current_dir,
             monitor_args: &monitor_args,
             watch_pid: agent_pid,
+            session_id: explicit_session_id,
         },
     );
     install_toggle_keybinding(tmux_bin, ctx.monitor_bin, opts);
@@ -2095,6 +2135,10 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
             "off",
         ],
     );
+    let explicit_session_id = match &ctx.plan.binding {
+        SessionBinding::ExplicitSession(id) => Some(id.as_str()),
+        _ => None,
+    };
     store_pane_toggle_metadata(
         ctx.tmux_bin,
         &PaneToggleMetadata {
@@ -2104,6 +2148,7 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
             cwd: &ctx.opts.current_dir,
             monitor_args: &monitor_args,
             watch_pid: Some(our_pid),
+            session_id: explicit_session_id,
         },
     );
     if let Some(session_id) = query_pane_session_id(ctx.tmux_bin, &current_pane) {
@@ -2405,6 +2450,7 @@ pub fn run_tmux_toggle(pane_id: Option<&str>) -> Result<u8, String> {
             cwd: &cwd,
             monitor_args: &monitor_args,
             watch_pid: state.pane_pid,
+            session_id: None,
         },
     );
     run_tmux_quiet(&tmux_bin, &["select-pane", "-t", &state.pane_id]);
@@ -2504,10 +2550,229 @@ fn resolve_popup_launch_args(tmux_bin: &Path, state: &TogglePaneState) -> (PathB
 pub(crate) struct PaneStatusContext {
     pub cwd: Option<PathBuf>,
     pub monitor_argv: Option<Vec<String>>,
+    pub session_id: Option<String>,
+}
+
+/// Session ownership information gathered from sibling `agent-manager` tmux panes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SiblingPaneClaims {
+    /// Session IDs already claimed by other live agent panes.
+    pub claimed_sessions: HashSet<String>,
+    /// True when another live agent pane in the same workspace is still waiting
+    /// (`--wait-new` without an attached `@am_session_id`) for its own brand-new session.
+    pub has_waiting_sibling_in_project: bool,
+}
+
+fn normalize_path_key(path: &str) -> String {
+    let trimmed = path.trim().trim_end_matches('/');
+    if trimmed.is_empty() && path.trim().starts_with('/') {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn workspace_keys_for_path(path: &Path) -> Vec<String> {
+    let raw = normalize_path_key(&path.to_string_lossy());
+    let mut keys = vec![raw.clone()];
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let c = normalize_path_key(&canon.to_string_lossy());
+        if c != raw {
+            keys.push(c);
+        }
+    }
+    keys
+}
+
+fn extract_argv_session_and_wait_new(argv: &[String]) -> (Option<String>, bool) {
+    let mut session = None;
+    let mut wait_new = false;
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--session" => {
+                if let Some(val) = argv.get(i + 1) {
+                    if !val.is_empty() {
+                        session = Some(val.clone());
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            "--wait-new" => wait_new = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    (session, wait_new)
+}
+
+/// Rewrites a saved footer `@am_monitor_argv` so it is pinned to `--session <session_id> --wait`,
+/// stripping any `--wait-new`, `--after`, `--exclude-session`, or previous `--session` flags.
+pub fn pin_monitor_argv_to_session(argv: &[String], session_id: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(argv.len() + 3);
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--wait-new" | "--wait" => {
+                i += 1;
+            }
+            "--after" | "--exclude-session" | "--session" => {
+                i += 2;
+            }
+            _ => {
+                out.push(argv[i].clone());
+                i += 1;
+            }
+        }
+    }
+    out.push("--session".to_owned());
+    out.push(session_id.to_owned());
+    out.push("--wait".to_owned());
+    out
+}
+
+/// Pins `agent_pane` in tmux to `session_id` by updating `@am_session_id` and rewriting
+/// `@am_monitor_argv` to `--session <session_id> --wait`. Best-effort no-op outside tmux.
+pub fn pin_pane_session_id(agent_pane: &str, session_id: &str) {
+    let agent_pane = agent_pane.trim();
+    let session_id = session_id.trim();
+    if agent_pane.is_empty() || session_id.is_empty() {
+        return;
+    }
+    let path_env: Option<OsString> = std::env::var_os("PATH");
+    let Some(tmux_bin) = resolve_in_path("tmux", path_env.as_deref()) else {
+        return;
+    };
+    run_tmux_quiet(
+        &tmux_bin,
+        &[
+            "set-option",
+            "-p",
+            "-t",
+            agent_pane,
+            OPT_SESSION_ID,
+            session_id,
+        ],
+    );
+    if let Some(argv_json) = query_pane_format(&tmux_bin, agent_pane, "#{@am_monitor_argv}") {
+        if let Ok(saved) = serde_json::from_str::<Vec<String>>(&argv_json) {
+            if !saved.is_empty() {
+                let pinned = pin_monitor_argv_to_session(&saved, session_id);
+                if let Ok(updated_json) = serde_json::to_string(&pinned) {
+                    run_tmux_quiet(
+                        &tmux_bin,
+                        &[
+                            "set-option",
+                            "-p",
+                            "-t",
+                            agent_pane,
+                            OPT_MONITOR_ARGV,
+                            &updated_json,
+                        ],
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Parses `tmux list-panes -a` tab-separated lines
+/// (`pane_id \t @am_agent_pane \t @am_session_id \t @am_cwd \t @am_monitor_argv`)
+/// into [`SiblingPaneClaims`], excluding `my_agent_pane`.
+pub fn parse_sibling_pane_claims(
+    raw: &str,
+    my_agent_pane: Option<&str>,
+    project_dir: &Path,
+) -> SiblingPaneClaims {
+    let mut claims = SiblingPaneClaims::default();
+    let my_pane = my_agent_pane.map(str::trim).filter(|s| !s.is_empty());
+    let target_keys = workspace_keys_for_path(project_dir);
+
+    for line in raw.lines() {
+        let mut fields = line.splitn(5, '\t');
+        let Some(pane_id) = fields.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(agent_pane) = fields.next().map(str::trim) else {
+            continue;
+        };
+        let Some(session_opt) = fields.next().map(str::trim) else {
+            continue;
+        };
+        let Some(cwd_opt) = fields.next().map(str::trim) else {
+            continue;
+        };
+        let argv_opt = fields.next().map(str::trim).unwrap_or("");
+
+        // Only consider launched agent panes (ignore ordinary panes and footer back-pointers).
+        if agent_pane != pane_id {
+            continue;
+        }
+        if my_pane == Some(pane_id) {
+            continue;
+        }
+
+        let parsed_argv = if argv_opt.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str::<Vec<String>>(argv_opt).unwrap_or_default()
+        };
+        let (argv_session, argv_wait_new) = extract_argv_session_and_wait_new(&parsed_argv);
+
+        let effective_session = if !session_opt.is_empty() {
+            Some(session_opt.to_owned())
+        } else {
+            argv_session
+        };
+
+        if let Some(sid) = effective_session {
+            claims.claimed_sessions.insert(sid);
+        } else if argv_wait_new && !cwd_opt.is_empty() {
+            let cwd_keys = workspace_keys_for_path(Path::new(cwd_opt));
+            if cwd_keys.iter().any(|k| target_keys.iter().any(|t| t == k)) {
+                claims.has_waiting_sibling_in_project = true;
+            }
+        }
+    }
+
+    claims
+}
+
+/// Queries all live tmux panes for sessions already claimed or awaited by sibling
+/// `agent-manager` panes. Returns empty claims outside tmux or when `tmux` is unavailable.
+pub fn query_sibling_pane_claims(
+    my_agent_pane: Option<&str>,
+    project_dir: &Path,
+) -> SiblingPaneClaims {
+    let has_tmux_env = std::env::var("TMUX")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if !has_tmux_env && my_agent_pane.is_none() {
+        return SiblingPaneClaims::default();
+    }
+    let path_env: Option<OsString> = std::env::var_os("PATH");
+    let Some(tmux_bin) = resolve_in_path("tmux", path_env.as_deref()) else {
+        return SiblingPaneClaims::default();
+    };
+    let fmt = "#{pane_id}\t#{@am_agent_pane}\t#{@am_session_id}\t#{@am_cwd}\t#{@am_monitor_argv}";
+    let Ok(raw) = run_tmux_output(
+        &tmux_bin,
+        &[
+            "list-panes".to_owned(),
+            "-a".to_owned(),
+            "-F".to_owned(),
+            fmt.to_owned(),
+        ],
+    ) else {
+        return SiblingPaneClaims::default();
+    };
+    parse_sibling_pane_claims(&raw, my_agent_pane, project_dir)
 }
 
 /// Queries a tmux pane's working directory and (if launched & still alive) its saved
-/// `@am_monitor_argv` so `tmux-status` can attach to the exact session bound to that pane.
+/// `@am_monitor_argv` and `@am_session_id` so `tmux-status` can attach to the exact
+/// session bound to that pane.
 pub(crate) fn query_pane_status_context(pane_id: &str) -> Option<PaneStatusContext> {
     let path_env: Option<OsString> = std::env::var_os("PATH");
     let tmux_bin = resolve_in_path("tmux", path_env.as_deref())?;
@@ -2523,12 +2788,17 @@ pub(crate) fn query_pane_status_context(pane_id: &str) -> Option<PaneStatusConte
     };
 
     let watched_alive = target_state.watch_pid.is_none_or(is_pid_alive);
-    let monitor_argv = if target_state.agent_pane.as_deref() == Some(target_state.pane_id.as_str())
-        && watched_alive
-    {
+    let is_live_launched =
+        target_state.agent_pane.as_deref() == Some(target_state.pane_id.as_str()) && watched_alive;
+    let monitor_argv = if is_live_launched {
         query_pane_format(&tmux_bin, &target_state.pane_id, "#{@am_monitor_argv}")
             .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
             .filter(|v| !v.is_empty())
+    } else {
+        None
+    };
+    let session_id = if is_live_launched {
+        query_pane_format(&tmux_bin, &target_state.pane_id, "#{@am_session_id}")
     } else {
         None
     };
@@ -2537,7 +2807,11 @@ pub(crate) fn query_pane_status_context(pane_id: &str) -> Option<PaneStatusConte
         .or_else(|| query_pane_format(&tmux_bin, &target_state.pane_id, "#{pane_current_path}"))
         .map(PathBuf::from);
 
-    Some(PaneStatusContext { cwd, monitor_argv })
+    Some(PaneStatusContext {
+        cwd,
+        monitor_argv,
+        session_id,
+    })
 }
 
 #[cfg(test)]
@@ -3488,5 +3762,88 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("Antigravity memory bundle directory"), "{err}");
+    }
+
+    #[test]
+    fn pin_monitor_argv_to_session_rewrites_wait_new_and_parses_cleanly() {
+        let initial = vec![
+            "--source".to_owned(),
+            "antigravity".to_owned(),
+            "--project".to_owned(),
+            "/Users/dev/repo".to_owned(),
+            "--logs".to_owned(),
+            "--wait-new".to_owned(),
+            "--after".to_owned(),
+            "1700000000000".to_owned(),
+            "--exclude-session".to_owned(),
+            "old-1".to_owned(),
+            "--exclude-session".to_owned(),
+            "old-2".to_owned(),
+            "--follow".to_owned(),
+            "--tmux-agent-pane".to_owned(),
+            "%12".to_owned(),
+        ];
+        let pinned = pin_monitor_argv_to_session(&initial, "new-conv-42");
+        assert!(!pinned.iter().any(|a| a == "--wait-new"));
+        assert!(!pinned.iter().any(|a| a == "--after"));
+        assert!(!pinned.iter().any(|a| a == "--exclude-session"));
+        assert!(pinned.windows(2).any(|w| w == ["--session", "new-conv-42"]));
+        assert!(pinned.iter().any(|a| a == "--wait"));
+
+        let parsed =
+            crate::cli::parse(pinned.clone(), PathBuf::from("/tmp")).expect("valid pinned argv");
+        assert!(
+            matches!(parsed, crate::cli::Command::Panel(t, o) if t.request.session.as_deref() == Some("new-conv-42") && o.wait && !o.wait_new)
+        );
+
+        // Re-pinning after `/clear` replaces the old session ID cleanly.
+        let repinned = pin_monitor_argv_to_session(&pinned, "newer-conv-99");
+        assert_eq!(
+            repinned
+                .iter()
+                .filter(|a| a.as_str() == "--session")
+                .count(),
+            1
+        );
+        assert!(
+            repinned
+                .windows(2)
+                .any(|w| w == ["--session", "newer-conv-99"])
+        );
+    }
+
+    #[test]
+    fn parse_sibling_pane_claims_tracks_other_panes_and_waiting_siblings() {
+        let argv_pinned = serde_json::to_string(&[
+            "--source",
+            "claude",
+            "--session",
+            "uuid-from-argv",
+            "--wait",
+        ])
+        .unwrap();
+        let argv_waiting =
+            serde_json::to_string(&["--source", "antigravity", "--wait-new", "--after", "100"])
+                .unwrap();
+        let raw = format!(
+            "%1\t%1\tuuid-mine\t/work/repo\t{argv_pinned}\n\
+             %2\t%1\t\t\t\n\
+             %3\t%3\tuuid-sibling-1\t/work/repo\t{argv_waiting}\n\
+             %4\t%4\t\t/work/repo\t{argv_pinned}\n\
+             %5\t%5\t\t/work/repo\t{argv_waiting}\n\
+             %6\t%6\t\t/work/other-repo\t{argv_waiting}\n"
+        );
+
+        let claims = parse_sibling_pane_claims(&raw, Some("%1"), Path::new("/work/repo"));
+        assert!(!claims.claimed_sessions.contains("uuid-mine"));
+        assert!(claims.claimed_sessions.contains("uuid-sibling-1"));
+        assert!(claims.claimed_sessions.contains("uuid-from-argv"));
+        assert!(claims.has_waiting_sibling_in_project);
+
+        // Excluding `%5` leaves no waiting sibling in `/work/repo` (`%6` is in another repo).
+        let claims_from_5 = parse_sibling_pane_claims(&raw, Some("%5"), Path::new("/work/repo"));
+        assert!(claims_from_5.claimed_sessions.contains("uuid-mine"));
+        assert!(claims_from_5.claimed_sessions.contains("uuid-sibling-1"));
+        assert!(!claims_from_5.has_waiting_sibling_in_project);
     }
 }

@@ -1215,3 +1215,207 @@ exit 0
         "must not clobber existing user binding on default key:\n{log}"
     );
 }
+
+#[test]
+fn wait_new_ignores_updated_older_sessions_when_unexcluded_across_all_platforms() {
+    use chrono::{DateTime, Duration as ChronoDuration, Utc};
+    use monitor::discovery::{
+        Request, SourceChoice, WaitFilter, project_dir_name, try_resolve_waiting_all,
+    };
+    use std::collections::HashSet;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let tmp = TempDir::new();
+    let project = tmp.path().join("shared-dir");
+    fs::create_dir_all(&project).unwrap();
+    let ws = project.to_string_lossy().into_owned();
+
+    let now_utc = DateTime::<Utc>::from(SystemTime::now());
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let old_utc = (now_utc - ChronoDuration::seconds(60)).to_rfc3339();
+    let fresh_utc = now_utc.to_rfc3339();
+
+    let req = Request {
+        project: Some(project.clone()),
+        current_dir: project.clone(),
+        ..Request::default()
+    };
+    // Simulate a pre-existing session that was NOT in `exclude_sessions` (e.g., past the
+    // 64-item cap or unlinked turn 1), while another sentinel ID makes `exclude_sessions` non-empty.
+    let filter = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: HashSet::from(["some-other-preexisting".to_owned()]),
+    };
+
+    // 1. Antigravity: pre-existing conversation created 60s ago receives a new write (mtime = now)
+    //    -> MUST NOT be matched; only the brand-new conversation created at now matches.
+    let agy_root = tmp.path().join("agy");
+    let old_conv = "aaaaaaaa-0000-4000-8000-000000000010";
+    let new_conv = "bbbbbbbb-0000-4000-8000-000000000020";
+    let old_logs = agy_root
+        .join("brain")
+        .join(old_conv)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&old_logs).unwrap();
+    fs::write(
+        old_logs.join("transcript.jsonl"),
+        format!(
+            "{{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"{old_utc}\",\"content\":\"old session\"}}\n\
+             {{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"{fresh_utc}\"}}\n"
+        ),
+    )
+    .unwrap();
+    let old_hist = format!(
+        "{{\"display\":\"old session\",\"timestamp\":{old_ms},\"workspace\":\"{ws}\",\"conversationId\":\"{old_conv}\"}}\n",
+        old_ms = now_ms - 60_000,
+    );
+    fs::write(agy_root.join("history.jsonl"), &old_hist).unwrap();
+
+    assert_eq!(
+        try_resolve_waiting_all(
+            None,
+            Some(&agy_root),
+            None,
+            SourceChoice::Antigravity,
+            &req,
+            &filter,
+        )
+        .unwrap(),
+        None,
+        "updated pre-existing Antigravity session must not match --wait-new"
+    );
+
+    let new_logs = agy_root
+        .join("brain")
+        .join(new_conv)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&new_logs).unwrap();
+    fs::write(
+        new_logs.join("transcript.jsonl"),
+        format!(
+            "{{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"{fresh_utc}\",\"content\":\"brand new session\"}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        agy_root.join("history.jsonl"),
+        format!(
+            "{old_hist}{{\"display\":\"brand new session\",\"timestamp\":{now_ms},\"workspace\":\"{ws}\",\"conversationId\":\"{new_conv}\"}}\n"
+        ),
+    )
+    .unwrap();
+
+    let found_agy = try_resolve_waiting_all(
+        None,
+        Some(&agy_root),
+        None,
+        SourceChoice::Antigravity,
+        &req,
+        &filter,
+    )
+    .unwrap()
+    .expect("should match brand-new Antigravity session");
+    assert_eq!(found_agy.session.as_str(), new_conv);
+
+    // 2. Claude: pre-existing transcript with old first timestamp updated at now -> ignored;
+    //    brand-new transcript created at now -> matched.
+    let claude_root = tmp.path().join("claude");
+    let claude_proj = claude_root
+        .join("projects")
+        .join(project_dir_name(&project.to_string_lossy()));
+    fs::create_dir_all(&claude_proj).unwrap();
+    fs::write(
+        claude_proj.join("old-claude.jsonl"),
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{old_utc}\"}}\n\
+             {{\"type\":\"assistant\",\"timestamp\":\"{fresh_utc}\"}}\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        try_resolve_waiting_all(
+            Some(&claude_root),
+            None,
+            None,
+            SourceChoice::Claude,
+            &req,
+            &filter,
+        )
+        .unwrap(),
+        None,
+        "updated pre-existing Claude session must not match --wait-new"
+    );
+
+    fs::write(
+        claude_proj.join("new-claude.jsonl"),
+        format!("{{\"type\":\"user\",\"timestamp\":\"{fresh_utc}\"}}\n"),
+    )
+    .unwrap();
+    let found_claude = try_resolve_waiting_all(
+        Some(&claude_root),
+        None,
+        None,
+        SourceChoice::Claude,
+        &req,
+        &filter,
+    )
+    .unwrap()
+    .expect("should match brand-new Claude session");
+    assert_eq!(found_claude.session.as_str(), "new-claude");
+
+    // 3. OpenCode: pre-existing session created 60s ago with `time_updated = now` -> ignored;
+    //    brand-new session with `time_created = now` -> matched.
+    let oc_root = tmp.path().join("opencode");
+    fs::create_dir_all(&oc_root).unwrap();
+    let db_path = oc_root.join("opencode.db");
+    let status = Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER); \
+             INSERT INTO session VALUES ('ses_old_active', 'p1', NULL, 's1', '{ws}', 'Old Active', '1.0', {old_ms}, {now_ms});",
+            old_ms = now_ms - 60_000,
+        ))
+        .status()
+        .expect("run sqlite3");
+    assert!(status.success());
+    assert_eq!(
+        try_resolve_waiting_all(
+            None,
+            None,
+            Some(&oc_root),
+            SourceChoice::OpenCode,
+            &req,
+            &filter,
+        )
+        .unwrap(),
+        None,
+        "updated pre-existing OpenCode session must not match --wait-new"
+    );
+
+    let status = Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "INSERT INTO session VALUES ('ses_brand_new', 'p1', NULL, 's2', '{ws}', 'Brand New', '1.0', {now_ms}, {now_ms});"
+        ))
+        .status()
+        .expect("run sqlite3");
+    assert!(status.success());
+    let found_oc = try_resolve_waiting_all(
+        None,
+        None,
+        Some(&oc_root),
+        SourceChoice::OpenCode,
+        &req,
+        &filter,
+    )
+    .unwrap()
+    .expect("should match brand-new OpenCode session");
+    assert_eq!(found_oc.session.as_str(), "ses_brand_new");
+}

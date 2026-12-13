@@ -388,9 +388,19 @@ fn build_follow_tracker(
 ///
 /// Defers switching whenever `current_is_idle` is `false` so a sibling terminal
 /// starting a new session in the same directory never hijacks an actively working session.
-fn make_follow_probe(
+/// When a candidate new session appears while idle, checks sibling tmux pane claims:
+/// - If already claimed by another live pane, permanently ignores it.
+/// - If another live pane in the same workspace is still waiting (`--wait-new`) for its
+///   brand-new session, yields (`unsee`) so the newly launched pane claims it first.
+fn make_follow_probe_with_claims<F, G>(
     tracker: Option<Rc<RefCell<FollowTracker>>>,
-) -> impl FnMut(bool) -> io::Result<Option<(Poller, Observer)>> {
+    mut check_claims: F,
+    mut on_attached: G,
+) -> impl FnMut(bool) -> io::Result<Option<(Poller, Observer)>>
+where
+    F: FnMut() -> launch::SiblingPaneClaims,
+    G: FnMut(&str),
+{
     move |current_is_idle: bool| {
         if !current_is_idle {
             return Ok(None);
@@ -406,13 +416,27 @@ fn make_follow_probe(
                 Err(msg) => return Err(io::Error::other(msg)),
             }
         };
+        let claims = check_claims();
+        if claims.claimed_sessions.contains(chosen.session.as_str()) {
+            // Claimed by a sibling pane: keep it in `seen_sessions` so it is ignored forever.
+            return Ok(None);
+        }
+        if claims.has_waiting_sibling_in_project {
+            // Another pane in this directory is waiting for a brand-new session: yield
+            // so the waiting sibling claims it before we consider following it.
+            tracker.borrow_mut().unsee(chosen.session.as_str());
+            return Ok(None);
+        }
         match Observer::start_for_session(
             &chosen,
             POLL_INTERVAL,
             STALENESS_INTERVAL,
             DEFAULT_LOG_CAP,
         ) {
-            Ok(pair) => Ok(Some(pair)),
+            Ok(pair) => {
+                on_attached(chosen.session.as_str());
+                Ok(Some(pair))
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 tracker.borrow_mut().unsee(chosen.session.as_str());
                 Ok(None)
@@ -425,14 +449,45 @@ fn make_follow_probe(
     }
 }
 
+fn make_follow_probe(
+    tracker: Option<Rc<RefCell<FollowTracker>>>,
+    agent_pane: Option<String>,
+    project_dir: PathBuf,
+) -> impl FnMut(bool) -> io::Result<Option<(Poller, Observer)>> {
+    let claim_pane = agent_pane.clone();
+    let pin_pane = agent_pane;
+    make_follow_probe_with_claims(
+        tracker,
+        move || launch::query_sibling_pane_claims(claim_pane.as_deref(), &project_dir),
+        move |session_id| {
+            if let Some(pane) = pin_pane.as_deref() {
+                launch::pin_pane_session_id(pane, session_id);
+            }
+        },
+    )
+}
+
 fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     let waiting_mode = opts.wait || opts.wait_new;
-    let wait_filter = waiting_mode.then(|| build_wait_filter(opts));
+    let project_dir = target
+        .request
+        .project
+        .clone()
+        .unwrap_or_else(|| target.request.current_dir.clone());
+    let mut wait_filter = waiting_mode.then(|| build_wait_filter(opts));
+    if let Some(filter) = wait_filter.as_mut().filter(|f| f.wait_new) {
+        let claims =
+            launch::query_sibling_pane_claims(opts.tmux_agent_pane.as_deref(), &project_dir);
+        filter.exclude_sessions.extend(claims.claimed_sessions);
+    }
     let initial_chosen = if let Some(filter) = wait_filter.as_ref() {
         try_choose_waiting(target, filter)?
     } else {
         Some(choose(target)?)
     };
+    if let (Some(chosen), Some(pane)) = (initial_chosen.as_ref(), opts.tmux_agent_pane.as_deref()) {
+        launch::pin_pane_session_id(pane, chosen.session.as_str());
+    }
     // Without an interactive terminal, the escape sequences would end up in a file
     // or pipe: refuses with a readable line.
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
@@ -497,7 +552,11 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
         let start = Instant::now();
         let loop_result = match attached.as_mut() {
             Some((poller, observer)) => {
-                let follow_probe = make_follow_probe(follow_tracker);
+                let follow_probe = make_follow_probe(
+                    follow_tracker,
+                    opts.tmux_agent_pane.clone(),
+                    project_dir.clone(),
+                );
                 event_loop::run_with_options_and_follow(
                     &mut terminal,
                     &mut environment,
@@ -513,17 +572,38 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
             }
             None => {
                 let waiting = build_waiting_info(target, opts);
-                let filter = wait_filter.as_ref().expect("waiting_mode implies filter");
+                let mut live_filter = wait_filter
+                    .as_ref()
+                    .expect("waiting_mode implies filter")
+                    .clone();
                 let wait_tracker = follow_tracker.clone();
-                let follow_probe = make_follow_probe(follow_tracker);
+                let wait_agent_pane = opts.tmux_agent_pane.clone();
+                let wait_project_dir = project_dir.clone();
+                let follow_probe = make_follow_probe(
+                    follow_tracker,
+                    opts.tmux_agent_pane.clone(),
+                    project_dir.clone(),
+                );
                 let probe = move || -> io::Result<Option<(Poller, Observer)>> {
-                    let chosen = match try_choose_waiting(target, filter) {
+                    let chosen = match try_choose_waiting(target, &live_filter) {
                         Ok(Some(chosen)) => chosen,
                         Ok(None) => return Ok(None),
                         Err(Failure::Execution(msg) | Failure::Usage(msg)) => {
                             return Err(io::Error::other(msg));
                         }
                     };
+                    if live_filter.wait_new {
+                        let claims = launch::query_sibling_pane_claims(
+                            wait_agent_pane.as_deref(),
+                            &wait_project_dir,
+                        );
+                        if claims.claimed_sessions.contains(chosen.session.as_str()) {
+                            live_filter
+                                .exclude_sessions
+                                .insert(chosen.session.as_str().to_owned());
+                            return Ok(None);
+                        }
+                    }
                     match Observer::start_for_session(
                         &chosen,
                         POLL_INTERVAL,
@@ -531,6 +611,9 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
                         DEFAULT_LOG_CAP,
                     ) {
                         Ok(pair) => {
+                            if let Some(pane) = wait_agent_pane.as_deref() {
+                                launch::pin_pane_session_id(pane, chosen.session.as_str());
+                            }
                             if let Some(tracker) = wait_tracker.as_ref() {
                                 let mut guard = tracker.borrow_mut();
                                 guard.pin_source_from_kind(chosen.source);
@@ -623,7 +706,7 @@ mod tests {
 
     #[test]
     fn make_follow_probe_defers_while_busy_and_handles_missing_tracker() {
-        let mut probe_none = make_follow_probe(None);
+        let mut probe_none = make_follow_probe(None, None, PathBuf::from("/does/not/exist/proj"));
         assert!(probe_none(false).unwrap().is_none());
         assert!(probe_none(true).unwrap().is_none());
 
@@ -637,8 +720,112 @@ mod tests {
             Some("sess-a"),
             now_epoch_ms(),
         );
-        let mut probe = make_follow_probe(Some(Rc::new(RefCell::new(tracker))));
+        let mut probe = make_follow_probe(
+            Some(Rc::new(RefCell::new(tracker))),
+            None,
+            PathBuf::from("/does/not/exist/proj"),
+        );
         assert!(probe(false).unwrap().is_none());
         assert!(probe(true).unwrap().is_none());
+    }
+
+    #[test]
+    fn make_follow_probe_ignores_sibling_claimed_and_yields_to_waiting_sibling_then_follows_clear()
+    {
+        use monitor::discovery::project_dir_name;
+        use std::fs;
+
+        let base = std::env::temp_dir().join(format!(
+            "agent-manager-follow-claims-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let claude_root = base.join("claude");
+        let project = base.join("repo");
+        fs::create_dir_all(&project).unwrap();
+        let proj_dir = claude_root
+            .join("projects")
+            .join(project_dir_name(&project.to_string_lossy()));
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        fs::write(
+            proj_dir.join("sess-a.jsonl"),
+            "{\"type\":\"user\",\"message\":{\"content\":\"a\"}}\n",
+        )
+        .unwrap();
+
+        let tracker = Rc::new(RefCell::new(FollowTracker::new(
+            Some(claude_root),
+            None,
+            None,
+            SourceChoice::Claude,
+            project,
+            &[],
+            Some("sess-a"),
+            now_epoch_ms(),
+        )));
+
+        let claims_state = Rc::new(RefCell::new(launch::SiblingPaneClaims::default()));
+        let pinned_ids = Rc::new(RefCell::new(Vec::<String>::new()));
+
+        let claims_ref = claims_state.clone();
+        let pinned_ref = pinned_ids.clone();
+        let mut probe = make_follow_probe_with_claims(
+            Some(tracker.clone()),
+            move || claims_ref.borrow().clone(),
+            move |sid| pinned_ref.borrow_mut().push(sid.to_owned()),
+        );
+
+        // 1. Sibling pane launches `sess-b` and claims it: Pane 1 must ignore `sess-b`.
+        claims_state
+            .borrow_mut()
+            .claimed_sessions
+            .insert("sess-b".to_owned());
+        fs::write(
+            proj_dir.join("sess-b.jsonl"),
+            "{\"type\":\"user\",\"message\":{\"content\":\"b\"}}\n",
+        )
+        .unwrap();
+        assert!(probe(true).unwrap().is_none());
+        assert!(tracker.borrow().seen_sessions().contains("sess-b"));
+        assert!(pinned_ids.borrow().is_empty());
+
+        // 2. Sibling pane is still waiting (`--wait-new`) when `sess-c` appears: Pane 1 yields
+        //    (`unsee`), then once sibling claims `sess-c`, Pane 1 permanently ignores it.
+        claims_state.borrow_mut().has_waiting_sibling_in_project = true;
+        fs::write(
+            proj_dir.join("sess-c.jsonl"),
+            "{\"type\":\"user\",\"message\":{\"content\":\"c\"}}\n",
+        )
+        .unwrap();
+        assert!(probe(true).unwrap().is_none());
+        assert!(
+            !tracker.borrow().seen_sessions().contains("sess-c"),
+            "yielding to waiting sibling should unsee candidate"
+        );
+
+        // Waiting sibling claims `sess-c` and clears waiting flag.
+        {
+            let mut st = claims_state.borrow_mut();
+            st.has_waiting_sibling_in_project = false;
+            st.claimed_sessions.insert("sess-c".to_owned());
+        }
+        assert!(probe(true).unwrap().is_none());
+        assert!(tracker.borrow().seen_sessions().contains("sess-c"));
+        assert!(pinned_ids.borrow().is_empty());
+
+        // 3. Genuine `/clear` creates unclaimed `sess-d` with no waiting sibling -> attaches & pins!
+        fs::write(
+            proj_dir.join("sess-d.jsonl"),
+            "{\"type\":\"user\",\"message\":{\"content\":\"d\"}}\n",
+        )
+        .unwrap();
+        let attached = probe(true)
+            .unwrap()
+            .expect("should follow genuine unclaimed /clear session");
+        drop(attached);
+        assert_eq!(*pinned_ids.borrow(), vec!["sess-d".to_owned()]);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

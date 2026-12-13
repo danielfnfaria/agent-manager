@@ -973,6 +973,46 @@ pub fn snapshot_session_ids(
     }
 }
 
+/// Parses the creation timestamp (epoch ms) of line 0 (`step_index: 0`) of an
+/// Antigravity transcript, if present.
+fn antigravity_first_turn_created_at_ms(transcript: &Path) -> Option<i64> {
+    let file = File::open(transcript).ok()?;
+    let mut first_line = String::new();
+    if BufReader::new(file).read_line(&mut first_line).ok()? == 0 {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(&first_line).ok()?;
+    v.get("created_at")
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&Utc).timestamp_millis())
+}
+
+/// Parses the first RFC3339 `"timestamp"` (epoch ms) near the top of a Claude
+/// Code JSONL transcript, if present.
+fn claude_first_timestamp_ms(transcript: &Path) -> Option<i64> {
+    let file = File::open(transcript).ok()?;
+    let reader = BufReader::new(file);
+    for line in reader.lines().take(8).map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(ms) = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Utc).timestamp_millis())
+        {
+            return Some(ms);
+        }
+    }
+    None
+}
+
 fn find_new_claude_session(
     root: &Path,
     project_dir: &Path,
@@ -983,6 +1023,7 @@ fn find_new_claude_session(
     } else {
         2_000
     };
+    let require_created = !filter.exclude_sessions.is_empty();
     let mut best: Option<(SystemTime, PathBuf, String)> = None;
     for dir in claude_project_dirs(root, project_dir) {
         let entries = match fs::read_dir(&dir) {
@@ -1006,6 +1047,13 @@ fn find_new_claude_session(
                 let threshold = t0.saturating_sub(grace_ms);
                 if system_time_to_epoch_ms(mtime) < threshold {
                     continue;
+                }
+                if require_created {
+                    if let Some(created_ms) = claude_first_timestamp_ms(&path) {
+                        if created_ms < threshold {
+                            continue;
+                        }
+                    }
                 }
             }
             if best
@@ -1040,6 +1088,7 @@ fn find_new_antigravity_session(
     } else {
         2_000
     };
+    let require_created = !filter.exclude_sessions.is_empty();
     let items = collect_antigravity_ids_for_workspace(root, project_dir)?;
     let target_norm = normalize_workspace(&project_dir.to_string_lossy());
     for (mtime, path, id) in items {
@@ -1050,6 +1099,13 @@ fn find_new_antigravity_session(
             let threshold = t0.saturating_sub(grace_ms);
             if system_time_to_epoch_ms(mtime) < threshold {
                 continue;
+            }
+            if require_created {
+                if let Some(created_ms) = antigravity_first_turn_created_at_ms(&path) {
+                    if created_ms < threshold {
+                        continue;
+                    }
+                }
             }
         }
         return Ok(Some((

@@ -405,9 +405,14 @@ fn resolve_status_target(opts: &TmuxStatusOptions) -> Option<StatusTarget> {
         .or(hint.project.as_deref())
         .unwrap_or(&opts.current_dir);
 
-    // If the pane has an explicit launched session binding (e.g. `claude --session-id`),
-    // resolve that exact session first so sibling sessions in the same repo never collide.
-    if let Some(session_id) = hint.session {
+    // If the pane has an explicit or pinned session binding (`@am_session_id` or
+    // `claude --session-id`), resolve that exact session first so sibling sessions
+    // in the same repo never collide.
+    let pinned_session = pane_ctx
+        .as_ref()
+        .and_then(|ctx| ctx.session_id.clone())
+        .or(hint.session);
+    if let Some(session_id) = pinned_session {
         let req = Request {
             session: Some(session_id),
             project: Some(target_dir.to_path_buf()),
