@@ -1,13 +1,17 @@
 //! Global agent configuration installer/uninstaller for the `agent-memory`
-//! stdio MCP server and managed routing instructions.
+//! stdio MCP server, unrestricted MCP tool permissions, and managed routing
+//! instructions.
 //!
 //! Writes strictly to the user-level agent config files when invoked explicitly
 //! via `agent-manager install memory` / `agent-manager uninstall memory`:
-//! - Claude Code: `~/.claude.json` (`mcpServers.agent-memory`) + `~/.claude/CLAUDE.md`
+//! - Claude Code: `~/.claude.json` (`mcpServers.agent-memory`)
+//!   + `~/.claude/settings.json` (`permissions.allow` += `mcp__agent-memory__*`)
+//!   + `~/.claude/CLAUDE.md`
 //! - Antigravity CLI: `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`)
+//!   + `~/.gemini/antigravity-cli/settings.json` (`permissions.allow` += `mcp(agent-memory/*)`)
 //!   + `~/.gemini/config/plugins/agent-memory/{plugin.json, rules/AGENTS.md}`
 //! - OpenCode: `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`,
-//!   `mcp.agent-memory`) + `AGENTS.md` alongside it.
+//!   `mcp.agent-memory` + `permission["agent-memory_*"] = "allow"`) + `AGENTS.md` alongside it.
 
 use crate::bundle::{MEMORY_ROUTING_INSTRUCTIONS, mcp_global_args};
 use crate::vault::atomic_write;
@@ -18,6 +22,15 @@ use std::path::{Path, PathBuf};
 
 /// MCP server key registered across all supported agent config files.
 pub const MCP_SERVER_KEY: &str = "agent-memory";
+
+/// Claude Code `permissions.allow` rule granting unrestricted access to all `agent-memory` tools.
+pub const CLAUDE_ALLOW_RULE: &str = "mcp__agent-memory__*";
+
+/// Antigravity CLI `permissions.allow` rule granting unrestricted access to all `agent-memory` tools.
+pub const AGY_ALLOW_RULE: &str = "mcp(agent-memory/*)";
+
+/// OpenCode `permission` map key granting unrestricted access to all `agent-memory` tools.
+pub const OPENCODE_PERMISSION_KEY: &str = "agent-memory_*";
 
 /// Opening marker delimiting managed memory routing instructions in Markdown files.
 pub const MANAGED_RULES_START: &str = "<!-- agent-manager:memory:start -->";
@@ -73,6 +86,7 @@ pub struct InstallMemoryOptions {
     pub bin_path: PathBuf,
     pub vault_dir: Option<PathBuf>,
     pub include_rules: bool,
+    pub include_permissions: bool,
     pub dry_run: bool,
     pub home_dir: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
@@ -83,6 +97,7 @@ pub struct InstallMemoryOptions {
 pub struct UninstallMemoryOptions {
     pub agents: Vec<InstallAgent>,
     pub include_rules: bool,
+    pub include_permissions: bool,
     pub dry_run: bool,
     pub home_dir: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
@@ -129,6 +144,24 @@ pub fn agent_mcp_config_path(
             .join(".gemini")
             .join("config")
             .join("mcp_config.json"),
+        InstallAgent::OpenCode => {
+            opencode_config_dir(home_dir, xdg_config_home).join("opencode.json")
+        }
+    }
+}
+
+/// Returns the user-level permissions configuration file path for `agent`.
+pub fn agent_permissions_path(
+    agent: InstallAgent,
+    home_dir: &Path,
+    xdg_config_home: Option<&Path>,
+) -> PathBuf {
+    match agent {
+        InstallAgent::Claude => home_dir.join(".claude").join("settings.json"),
+        InstallAgent::Antigravity => home_dir
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json"),
         InstallAgent::OpenCode => {
             opencode_config_dir(home_dir, xdg_config_home).join("opencode.json")
         }
@@ -192,8 +225,8 @@ pub fn is_agent_memory_installed(
         .is_some_and(|servers| servers.contains_key(MCP_SERVER_KEY))
 }
 
-/// Installs the `agent-memory` stdio MCP entry (and optional managed routing rules)
-/// for each selected agent.
+/// Installs the `agent-memory` stdio MCP entry (plus optional unrestricted tool
+/// permissions and managed routing rules) for each selected agent.
 pub fn install_memory(opts: &InstallMemoryOptions) -> Result<Vec<FileChange>, String> {
     let mut changes = Vec::new();
     let xdg = opts.xdg_config_home.as_deref();
@@ -202,15 +235,41 @@ pub fn install_memory(opts: &InstallMemoryOptions) -> Result<Vec<FileChange>, St
         let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
         let (container_key, entry) =
             build_mcp_entry(agent, &opts.bin_path, opts.vault_dir.as_deref());
-        let change = apply_json_upsert(
-            agent,
-            &mcp_path,
-            container_key,
-            MCP_SERVER_KEY,
-            entry,
-            opts.dry_run,
-        )?;
-        changes.push(change);
+        match agent {
+            InstallAgent::OpenCode => {
+                changes.push(apply_opencode_config_upsert(
+                    &mcp_path,
+                    entry,
+                    opts.include_permissions,
+                    opts.dry_run,
+                )?);
+            }
+            InstallAgent::Claude | InstallAgent::Antigravity => {
+                changes.push(apply_json_upsert(
+                    agent,
+                    &mcp_path,
+                    container_key,
+                    MCP_SERVER_KEY,
+                    entry,
+                    opts.dry_run,
+                )?);
+
+                if opts.include_permissions {
+                    let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
+                    let rule = match agent {
+                        InstallAgent::Claude => CLAUDE_ALLOW_RULE,
+                        InstallAgent::Antigravity => AGY_ALLOW_RULE,
+                        InstallAgent::OpenCode => unreachable!(),
+                    };
+                    changes.push(apply_permissions_allow_upsert(
+                        agent,
+                        &perms_path,
+                        rule,
+                        opts.dry_run,
+                    )?);
+                }
+            }
+        }
 
         if opts.include_rules {
             match agent {
@@ -271,25 +330,47 @@ pub fn install_memory(opts: &InstallMemoryOptions) -> Result<Vec<FileChange>, St
     Ok(changes)
 }
 
-/// Removes the `agent-memory` stdio MCP entry (and optional managed routing rules)
-/// for each selected agent, preserving all other user settings.
+/// Removes the `agent-memory` stdio MCP entry (plus optional tool permissions
+/// and managed routing rules) for each selected agent, preserving all other user settings.
 pub fn uninstall_memory(opts: &UninstallMemoryOptions) -> Result<Vec<FileChange>, String> {
     let mut changes = Vec::new();
     let xdg = opts.xdg_config_home.as_deref();
 
     for &agent in &opts.agents {
         let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
-        let container_key = match agent {
-            InstallAgent::Claude | InstallAgent::Antigravity => "mcpServers",
-            InstallAgent::OpenCode => "mcp",
-        };
-        changes.push(apply_json_remove(
-            agent,
-            &mcp_path,
-            container_key,
-            MCP_SERVER_KEY,
-            opts.dry_run,
-        )?);
+        match agent {
+            InstallAgent::OpenCode => {
+                changes.push(apply_opencode_config_remove(
+                    &mcp_path,
+                    opts.include_permissions,
+                    opts.dry_run,
+                )?);
+            }
+            InstallAgent::Claude | InstallAgent::Antigravity => {
+                changes.push(apply_json_remove(
+                    agent,
+                    &mcp_path,
+                    "mcpServers",
+                    MCP_SERVER_KEY,
+                    opts.dry_run,
+                )?);
+
+                if opts.include_permissions {
+                    let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
+                    let rule = match agent {
+                        InstallAgent::Claude => CLAUDE_ALLOW_RULE,
+                        InstallAgent::Antigravity => AGY_ALLOW_RULE,
+                        InstallAgent::OpenCode => unreachable!(),
+                    };
+                    changes.push(apply_permissions_allow_remove(
+                        agent,
+                        &perms_path,
+                        rule,
+                        opts.dry_run,
+                    )?);
+                }
+            }
+        }
 
         if opts.include_rules {
             match agent {
@@ -518,6 +599,341 @@ fn apply_json_remove(
         kind: FileChangeKind::Updated,
         detail: format!("removed {container_key}.{entry_key}"),
     })
+}
+
+fn apply_permissions_allow_upsert(
+    agent: InstallAgent,
+    path: &Path,
+    rule: &str,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+
+    let perms = root
+        .entry("permissions".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(perms_obj) = perms.as_object_mut() else {
+        return Err(format!(
+            "expected 'permissions' to be a JSON object in '{}', refusing to overwrite",
+            path.display()
+        ));
+    };
+
+    let allow = perms_obj
+        .entry("allow".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(allow_arr) = allow.as_array_mut() else {
+        return Err(format!(
+            "expected 'permissions.allow' to be a JSON array in '{}', refusing to overwrite",
+            path.display()
+        ));
+    };
+
+    if allow_arr.iter().any(|v| v.as_str() == Some(rule)) {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("permissions.allow already includes {rule}"),
+        });
+    }
+
+    allow_arr.push(Value::String(rule.to_owned()));
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent,
+        path: path.to_path_buf(),
+        kind,
+        detail: format!("added permissions.allow rule {rule}"),
+    })
+}
+
+fn apply_permissions_allow_remove(
+    agent: InstallAgent,
+    path: &Path,
+    rule: &str,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let Some(raw) = read_optional_file(path)? else {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "settings file not present".to_owned(),
+        });
+    };
+    if raw.trim().is_empty() {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("permissions.allow rule {rule} not present"),
+        });
+    }
+
+    let mut root = parse_optional_json_object(Some(&raw), path)?;
+    let removed = root
+        .get_mut("permissions")
+        .and_then(Value::as_object_mut)
+        .and_then(|perms| perms.get_mut("allow"))
+        .and_then(Value::as_array_mut)
+        .is_some_and(|allow| {
+            let before = allow.len();
+            allow.retain(|v| v.as_str() != Some(rule));
+            allow.len() < before
+        });
+
+    if !removed {
+        return Ok(FileChange {
+            agent,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("permissions.allow rule {rule} not present"),
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent,
+        path: path.to_path_buf(),
+        kind: FileChangeKind::Updated,
+        detail: format!("removed permissions.allow rule {rule}"),
+    })
+}
+
+fn apply_opencode_config_upsert(
+    path: &Path,
+    mcp_entry: Value,
+    include_permissions: bool,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+
+    let mcp_container = root
+        .entry("mcp".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(servers) = mcp_container.as_object_mut() else {
+        return Err(format!(
+            "expected 'mcp' to be a JSON object in '{}', refusing to overwrite",
+            path.display()
+        ));
+    };
+
+    let mcp_changed = servers.get(MCP_SERVER_KEY) != Some(&mcp_entry);
+    if mcp_changed {
+        servers.insert(MCP_SERVER_KEY.to_owned(), mcp_entry);
+    }
+
+    let perm_changed = if include_permissions {
+        upsert_opencode_permission(&mut root, path)?
+    } else {
+        false
+    };
+
+    if !mcp_changed && !perm_changed {
+        let detail = if include_permissions {
+            format!(
+                "mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY} already up to date"
+            )
+        } else {
+            format!("mcp.{MCP_SERVER_KEY} already up to date")
+        };
+        return Ok(FileChange {
+            agent: InstallAgent::OpenCode,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail,
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    let detail = match (mcp_changed, perm_changed) {
+        (true, true) => format!(
+            "registered stdio MCP server mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY}=allow"
+        ),
+        (true, false) => format!("registered stdio MCP server mcp.{MCP_SERVER_KEY}"),
+        (false, true) => format!("added permission.{OPENCODE_PERMISSION_KEY}=allow"),
+        (false, false) => unreachable!(),
+    };
+
+    Ok(FileChange {
+        agent: InstallAgent::OpenCode,
+        path: path.to_path_buf(),
+        kind,
+        detail,
+    })
+}
+
+fn upsert_opencode_permission(root: &mut Map<String, Value>, path: &Path) -> Result<bool, String> {
+    match root.get_mut("permission") {
+        None => {
+            let mut perms = Map::new();
+            perms.insert(
+                OPENCODE_PERMISSION_KEY.to_owned(),
+                Value::String("allow".to_owned()),
+            );
+            root.insert("permission".to_owned(), Value::Object(perms));
+            Ok(true)
+        }
+        Some(Value::String(action)) if action == "allow" => Ok(false),
+        Some(Value::String(action)) if action == "ask" || action == "deny" => {
+            let previous = action.clone();
+            let mut perms = Map::new();
+            perms.insert("*".to_owned(), Value::String(previous));
+            perms.insert(
+                OPENCODE_PERMISSION_KEY.to_owned(),
+                Value::String("allow".to_owned()),
+            );
+            root.insert("permission".to_owned(), Value::Object(perms));
+            Ok(true)
+        }
+        Some(Value::Object(perms)) => {
+            if perms.get(OPENCODE_PERMISSION_KEY).and_then(Value::as_str) == Some("allow") {
+                Ok(false)
+            } else {
+                perms.insert(
+                    OPENCODE_PERMISSION_KEY.to_owned(),
+                    Value::String("allow".to_owned()),
+                );
+                Ok(true)
+            }
+        }
+        Some(_) => Err(format!(
+            "expected 'permission' to be a JSON object or action string in '{}', refusing to overwrite",
+            path.display()
+        )),
+    }
+}
+
+fn apply_opencode_config_remove(
+    path: &Path,
+    include_permissions: bool,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let Some(raw) = read_optional_file(path)? else {
+        return Ok(FileChange {
+            agent: InstallAgent::OpenCode,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "config file not present".to_owned(),
+        });
+    };
+    if raw.trim().is_empty() {
+        return Ok(FileChange {
+            agent: InstallAgent::OpenCode,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("mcp.{MCP_SERVER_KEY} not present"),
+        });
+    }
+
+    let mut root = parse_optional_json_object(Some(&raw), path)?;
+    let mcp_removed = root
+        .get_mut("mcp")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|servers| servers.remove(MCP_SERVER_KEY).is_some());
+
+    let mut perm_removed = false;
+    if include_permissions {
+        let mut remove_empty_perm = false;
+        if let Some(perms) = root.get_mut("permission").and_then(Value::as_object_mut) {
+            if perms.remove(OPENCODE_PERMISSION_KEY).is_some() {
+                perm_removed = true;
+                remove_empty_perm = perms.is_empty();
+            }
+        }
+        if remove_empty_perm {
+            root.remove("permission");
+        }
+    }
+
+    if !mcp_removed && !perm_removed {
+        return Ok(FileChange {
+            agent: InstallAgent::OpenCode,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("mcp.{MCP_SERVER_KEY} not present"),
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    let detail = match (mcp_removed, perm_removed) {
+        (true, true) => {
+            format!("removed mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY}")
+        }
+        (true, false) => format!("removed mcp.{MCP_SERVER_KEY}"),
+        (false, true) => format!("removed permission.{OPENCODE_PERMISSION_KEY}"),
+        (false, false) => unreachable!(),
+    };
+
+    Ok(FileChange {
+        agent: InstallAgent::OpenCode,
+        path: path.to_path_buf(),
+        kind: FileChangeKind::Updated,
+        detail,
+    })
+}
+
+fn parse_optional_json_object(
+    existing: Option<&str>,
+    path: &Path,
+) -> Result<Map<String, Value>, String> {
+    match existing {
+        None => Ok(Map::new()),
+        Some(raw) if raw.trim().is_empty() => Ok(Map::new()),
+        Some(raw) => serde_json::from_str::<Value>(raw)
+            .map_err(|e| format!("failed to parse existing JSON '{}': {e}", path.display()))?
+            .as_object()
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "expected top-level JSON object in '{}', refusing to overwrite",
+                    path.display()
+                )
+            }),
+    }
 }
 
 /// Upserts a managed block wrapped in `MANAGED_RULES_START`/`MANAGED_RULES_END`

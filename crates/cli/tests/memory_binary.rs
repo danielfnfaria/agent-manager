@@ -983,7 +983,9 @@ fn install_and_uninstall_memory_binary_end_to_end_and_launch_dedup() {
     let dry_out = String::from_utf8_lossy(&dry.stdout);
     assert!(dry_out.contains("dry-run"), "{dry_out}");
     assert!(!home.join(".claude.json").exists());
+    assert!(!home.join(".claude/settings.json").exists());
     assert!(!home.join(".gemini/config/mcp_config.json").exists());
+    assert!(!home.join(".gemini/antigravity-cli/settings.json").exists());
     assert!(!xdg_cfg.join("opencode/opencode.json").exists());
 
     // 2. Real install registers all 3 agents cleanly.
@@ -1005,14 +1007,36 @@ fn install_and_uninstall_memory_binary_end_to_end_and_launch_dedup() {
         String::from_utf8_lossy(&install.stderr)
     );
     assert!(home.join(".claude.json").is_file());
+    assert!(home.join(".claude/settings.json").is_file());
     assert!(home.join(".claude/CLAUDE.md").is_file());
     assert!(home.join(".gemini/config/mcp_config.json").is_file());
+    assert!(home.join(".gemini/antigravity-cli/settings.json").is_file());
     assert!(
         home.join(".gemini/config/plugins/agent-memory/rules/AGENTS.md")
             .is_file()
     );
     assert!(xdg_cfg.join("opencode/opencode.json").is_file());
     assert!(xdg_cfg.join("opencode/AGENTS.md").is_file());
+
+    let claude_settings: Value =
+        serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        claude_settings["permissions"]["allow"],
+        json!(["mcp__agent-memory__*"])
+    );
+    let agy_settings: Value = serde_json::from_str(
+        &fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        agy_settings["permissions"]["allow"],
+        json!(["mcp(agent-memory/*)"])
+    );
+    let oc_json: Value =
+        serde_json::from_str(&fs::read_to_string(xdg_cfg.join("opencode/opencode.json")).unwrap())
+            .unwrap();
+    assert_eq!(oc_json["permission"]["agent-memory_*"], "allow");
 
     // 3. After install, `launch --dry-run` detects global install and skips duplicate MCP injection.
     for agent in ["claude", "agy", "opencode"] {
@@ -1055,11 +1079,25 @@ fn install_and_uninstall_memory_binary_end_to_end_and_launch_dedup() {
     let claude_json: Value =
         serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
     assert!(claude_json["mcpServers"].get("agent-memory").is_none());
+    let claude_settings_after: Value =
+        serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(claude_settings_after["permissions"]["allow"], json!([]));
     let agy_json: Value = serde_json::from_str(
         &fs::read_to_string(home.join(".gemini/config/mcp_config.json")).unwrap(),
     )
     .unwrap();
     assert!(agy_json["mcpServers"].get("agent-memory").is_none());
+    let agy_settings_after: Value = serde_json::from_str(
+        &fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(agy_settings_after["permissions"]["allow"], json!([]));
+    let oc_after: Value =
+        serde_json::from_str(&fs::read_to_string(xdg_cfg.join("opencode/opencode.json")).unwrap())
+            .unwrap();
+    assert!(oc_after["mcp"].get("agent-memory").is_none());
+    assert!(oc_after.get("permission").is_none());
     assert!(
         !home
             .join(".gemini/config/plugins/agent-memory/rules/AGENTS.md")

@@ -80,6 +80,7 @@ fn bundles_pass_explicit_agent_labels() {
         bin_path: bin.to_path_buf(),
         vault_dir: None,
         include_rules: false,
+        include_permissions: false,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,

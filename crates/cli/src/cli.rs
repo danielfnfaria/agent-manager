@@ -18,11 +18,11 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
 
-pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--dry-run]";
+pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--dry-run]";
 
-pub const UNINSTALL_USAGE: &str = "usage: agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--dry-run]";
+pub const UNINSTALL_USAGE: &str = "usage: agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--dry-run]";
 
 pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
@@ -339,25 +339,31 @@ pub fn help_text() -> String {
 
 pub fn install_help_text() -> String {
     format!(
-        "agent-manager install memory: register the local stdio `agent-memory` MCP server\n\
-         and managed routing instructions in user-level agent configuration files.\n\
+        "agent-manager install memory: register the local stdio `agent-memory` MCP server,\n\
+         unrestricted tool allowlist permissions, and managed routing instructions in\n\
+         user-level agent configuration files.\n\
          \n\
          {INSTALL_USAGE}\n\
          \n\
          Target files (merged safely without overwriting unrelated settings):\n\
-         \x20 claude    ~/.claude.json (mcpServers.agent-memory) + ~/.claude/CLAUDE.md\n\
+         \x20 claude    ~/.claude.json (mcpServers.agent-memory)\n\
+         \x20           + ~/.claude/settings.json (permissions.allow += mcp__agent-memory__*)\n\
+         \x20           + ~/.claude/CLAUDE.md\n\
          \x20 agy       ~/.gemini/config/mcp_config.json (mcpServers.agent-memory)\n\
+         \x20           + ~/.gemini/antigravity-cli/settings.json (permissions.allow += mcp(agent-memory/*))\n\
          \x20           + ~/.gemini/config/plugins/agent-memory/{{plugin.json,rules/AGENTS.md}}\n\
-         \x20 opencode  $XDG_CONFIG_HOME/opencode/opencode.json (mcp.agent-memory) + AGENTS.md\n\
+         \x20 opencode  $XDG_CONFIG_HOME/opencode/opencode.json (mcp.agent-memory + permission.agent-memory_*=allow)\n\
+         \x20           + AGENTS.md\n\
          \n\
          Options:\n\
-         \x20 --agent LIST   target agent(s): all (default), claude, agy, antigravity, opencode\n\
-         \x20                (repeatable or comma-separated)\n\
-         \x20 --vault DIR    bake an explicit `--vault DIR` into the MCP command arguments\n\
-         \x20 --bin PATH     explicit path to the `agent-manager` binary (default: current exe)\n\
-         \x20 --no-rules     install only the MCP JSON entries; do not write routing rules\n\
-         \x20 --dry-run      preview planned file changes without modifying any files\n\
-         \x20 -h, --help     show this help\n\
+         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20                   (repeatable or comma-separated)\n\
+         \x20 --vault DIR       bake an explicit `--vault DIR` into the MCP command arguments\n\
+         \x20 --bin PATH        explicit path to the `agent-manager` binary (default: current exe)\n\
+         \x20 --no-rules        do not write managed routing rules (CLAUDE.md / AGENTS.md)\n\
+         \x20 --no-permissions  do not add unrestricted MCP tool allowlist entries\n\
+         \x20 --dry-run         preview planned file changes without modifying any files\n\
+         \x20 -h, --help        show this help\n\
          \n\
          Examples:\n\
          \x20 agent-manager install memory\n\
@@ -368,17 +374,19 @@ pub fn install_help_text() -> String {
 
 pub fn uninstall_help_text() -> String {
     format!(
-        "agent-manager uninstall memory: remove the `agent-memory` stdio MCP entry and\n\
-         managed routing rules from user-level agent configuration files.\n\
+        "agent-manager uninstall memory: remove the `agent-memory` stdio MCP entry,\n\
+         tool allowlist permissions, and managed routing rules from user-level agent\n\
+         configuration files.\n\
          \n\
          {UNINSTALL_USAGE}\n\
          \n\
          Options:\n\
-         \x20 --agent LIST   target agent(s): all (default), claude, agy, antigravity, opencode\n\
-         \x20                (repeatable or comma-separated)\n\
-         \x20 --no-rules     remove only the MCP JSON entries; leave routing rules untouched\n\
-         \x20 --dry-run      preview planned file changes without modifying any files\n\
-         \x20 -h, --help     show this help\n\
+         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20                   (repeatable or comma-separated)\n\
+         \x20 --no-rules        leave managed routing rules untouched\n\
+         \x20 --no-permissions  leave MCP tool allowlist entries untouched\n\
+         \x20 --dry-run         preview planned file changes without modifying any files\n\
+         \x20 -h, --help        show this help\n\
          \n\
          Examples:\n\
          \x20 agent-manager uninstall memory\n\
@@ -1210,6 +1218,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
     let mut vault_dir: Option<PathBuf> = None;
     let mut bin_path: Option<PathBuf> = None;
     let mut include_rules = true;
+    let mut include_permissions = true;
     let mut dry_run = false;
 
     while let Some(token) = args.next() {
@@ -1241,6 +1250,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
                 bin_path = Some(PathBuf::from(path));
             }
             "--no-rules" => include_rules = false,
+            "--no-permissions" => include_permissions = false,
             "--dry-run" => dry_run = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown install option: {other}\n{INSTALL_USAGE}"));
@@ -1260,6 +1270,7 @@ fn parse_install(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
         vault_dir,
         bin_path,
         include_rules,
+        include_permissions,
         dry_run,
     }))
 }
@@ -1282,6 +1293,7 @@ fn parse_uninstall(mut args: impl Iterator<Item = String>) -> Result<Command, St
 
     let mut agents: Vec<InstallAgent> = Vec::new();
     let mut include_rules = true;
+    let mut include_permissions = true;
     let mut dry_run = false;
 
     while let Some(token) = args.next() {
@@ -1299,6 +1311,7 @@ fn parse_uninstall(mut args: impl Iterator<Item = String>) -> Result<Command, St
                 }
             }
             "--no-rules" => include_rules = false,
+            "--no-permissions" => include_permissions = false,
             "--dry-run" => dry_run = true,
             other if other.starts_with('-') => {
                 return Err(format!(
@@ -1318,6 +1331,7 @@ fn parse_uninstall(mut args: impl Iterator<Item = String>) -> Result<Command, St
     Ok(Command::UninstallMemory(UninstallMemoryCliOptions {
         agents,
         include_rules,
+        include_permissions,
         dry_run,
     }))
 }
@@ -3148,7 +3162,10 @@ mod tests {
         assert!(help_text().contains("mcp [OPTIONS]"));
         assert!(help_text().contains("memory <subcommand>"));
         assert!(install_help_text().contains("--agent"));
+        assert!(install_help_text().contains("--no-permissions"));
+        assert!(install_help_text().contains("mcp(agent-memory/*)"));
         assert!(uninstall_help_text().contains("--dry-run"));
+        assert!(uninstall_help_text().contains("--no-permissions"));
         assert!(launch_help_text().contains("--memory"));
         assert!(launch_help_text().contains("--no-memory"));
         assert!(launch_help_text().contains("--vault"));
@@ -3165,6 +3182,7 @@ mod tests {
         assert_eq!(opts.vault_dir, None);
         assert_eq!(opts.bin_path, None);
         assert!(opts.include_rules);
+        assert!(opts.include_permissions);
         assert!(!opts.dry_run);
 
         let Ok(Command::InstallMemory(opts)) = parse_args(&[
@@ -3179,6 +3197,7 @@ mod tests {
             "--bin",
             "/usr/local/bin/agent-manager",
             "--no-rules",
+            "--no-permissions",
             "--dry-run",
         ]) else {
             panic!("expected InstallMemory with options");
@@ -3193,6 +3212,7 @@ mod tests {
             Some(PathBuf::from("/usr/local/bin/agent-manager"))
         );
         assert!(!opts.include_rules);
+        assert!(!opts.include_permissions);
         assert!(opts.dry_run);
 
         assert!(matches!(
@@ -3208,13 +3228,19 @@ mod tests {
             Ok(Command::UninstallHelp)
         ));
 
-        let Ok(Command::UninstallMemory(opts)) =
-            parse_args(&["uninstall", "memory", "--agent", "opencode", "--dry-run"])
-        else {
+        let Ok(Command::UninstallMemory(opts)) = parse_args(&[
+            "uninstall",
+            "memory",
+            "--agent",
+            "opencode",
+            "--no-permissions",
+            "--dry-run",
+        ]) else {
             panic!("expected UninstallMemory");
         };
         assert_eq!(opts.agents, vec![InstallAgent::OpenCode]);
         assert!(opts.include_rules);
+        assert!(!opts.include_permissions);
         assert!(opts.dry_run);
 
         let err = parse_args(&["install"]).unwrap_err();

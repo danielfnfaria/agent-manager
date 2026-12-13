@@ -28,6 +28,7 @@ pub struct InstallMemoryCliOptions {
     pub vault_dir: Option<PathBuf>,
     pub bin_path: Option<PathBuf>,
     pub include_rules: bool,
+    pub include_permissions: bool,
     pub dry_run: bool,
 }
 
@@ -36,6 +37,7 @@ pub struct InstallMemoryCliOptions {
 pub struct UninstallMemoryCliOptions {
     pub agents: Vec<InstallAgent>,
     pub include_rules: bool,
+    pub include_permissions: bool,
     pub dry_run: bool,
 }
 
@@ -211,6 +213,7 @@ pub fn run_install_memory(opts: &InstallMemoryCliOptions) -> Result<u8, String> 
         bin_path,
         vault_dir: opts.vault_dir.clone(),
         include_rules: opts.include_rules,
+        include_permissions: opts.include_permissions,
         dry_run: opts.dry_run,
         home_dir,
         xdg_config_home,
@@ -249,6 +252,7 @@ pub fn run_uninstall_memory(opts: &UninstallMemoryCliOptions) -> Result<u8, Stri
     let changes = uninstall_memory(&UninstallMemoryOptions {
         agents,
         include_rules: opts.include_rules,
+        include_permissions: opts.include_permissions,
         dry_run: opts.dry_run,
         home_dir,
         xdg_config_home,

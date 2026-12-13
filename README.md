@@ -53,7 +53,7 @@ Working across **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** cr
 - **Curated Markdown + SQLite FTS5 memory** — stores human-readable, Git-friendly `.md` pages (`_global/` + `projects/<repo>/`) and inter-agent handoffs in your own local vault, backed by a rebuildable SQLite WAL + FTS5 + tag + 1-hop link-graph index with Reciprocal Rank Fusion (RRF). **Zero-LLM, zero daemon, zero network.**
 - **One-command MCP installation (`install memory`)** — registers the compact 5-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`) and managed routing instructions directly in Claude Code, Antigravity CLI (`agy`), and OpenCode so memory works whether you launch agents directly or via `agent-manager launch`. Progressive disclosure (**L0/L1** summaries → **L2** full page) keeps token usage bounded.
 - **Multi-platform live monitor** — watches **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** sessions with automatic active-session detection (`--auto`), animated pixel-art mascots (HD Kitty/iTerm2 graphics with half-block fallback), floating tmux popup, and live tmux status widget.
-- **Zero interference with agent transcripts** — the monitor and launcher never write to agent transcript directories (`~/.claude/projects`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode`) and never open Antigravity SQLite WAL databases. Agent config files (`~/.claude.json`, `~/.gemini/config/mcp_config.json`, `~/.config/opencode/opencode.json`, and managed rules) are edited only when you explicitly run `agent-manager install memory` or `uninstall memory`.
+- **Zero interference with agent transcripts** — the monitor and launcher never write to agent transcript directories (`~/.claude/projects`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode`) and never open Antigravity SQLite WAL databases. Agent config files (`~/.claude.json`, `~/.claude/settings.json`, `~/.gemini/config/mcp_config.json`, `~/.gemini/antigravity-cli/settings.json`, `~/.config/opencode/opencode.json`, and managed rules) are edited only when you explicitly run `agent-manager install memory` or `uninstall memory`.
 - **0.2% CPU overhead** — pure Rust TUI that skips redraws when idle (**0.08% CPU**).
 
 ---
@@ -75,8 +75,8 @@ agent-manager --headless --duration 10   # text-only monitor summary without a T
 
 ```text
 usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
-       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--dry-run]
-       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--dry-run]
+       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--dry-run]
+       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--dry-run]
        agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
        agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]
        agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff> [OPTIONS]
@@ -174,21 +174,22 @@ agent-manager launch -w claude                   # inside tmux: open a new windo
 
 ### Installing the stdio MCP server in your agents (`agent-manager install memory`)
 
-Run once to safely register `agent-memory` (stdio JSON-RPC 2.0 via `agent-manager memory mcp --agent <name>`) and managed routing instructions across your agents without overwriting existing settings:
+Run once to safely register `agent-memory` (stdio JSON-RPC 2.0 via `agent-manager memory mcp --agent <name>`), unrestricted MCP tool allowlist permissions, and managed routing instructions across your agents without overwriting existing settings:
 
 ```sh
-agent-manager install memory                     # install for claude, agy, and opencode
+agent-manager install memory                     # install MCP, permissions, and rules for claude, agy, and opencode
 agent-manager install memory --agent agy         # install only for Antigravity CLI
 agent-manager install memory --dry-run           # preview planned file edits without writing
-agent-manager install memory --no-rules          # register only the MCP JSON entries
-agent-manager uninstall memory                   # cleanly remove MCP entries and managed rules
+agent-manager install memory --no-rules          # skip writing CLAUDE.md / AGENTS.md routing rules
+agent-manager install memory --no-permissions    # skip adding unrestricted MCP tool allowlist entries
+agent-manager uninstall memory                   # cleanly remove MCP entries, allowlist entries, and managed rules
 ```
 
-| Agent | MCP config file (safe JSON merge) | Routing instructions (`--no-rules` skips) |
-| --- | --- | --- |
-| **Claude Code** | `~/.claude.json` (`mcpServers.agent-memory`) | Managed block in `~/.claude/CLAUDE.md` |
-| **Antigravity (`agy`)** | `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`) | `~/.gemini/config/plugins/agent-memory/{plugin.json,rules/AGENTS.md}` |
-| **OpenCode** | `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`, `mcp.agent-memory`) | Managed block in `AGENTS.md` alongside `opencode.json` |
+| Agent | MCP config file (safe JSON merge) | Tool allowlist (`--no-permissions` skips) | Routing instructions (`--no-rules` skips) |
+| --- | --- | --- | --- |
+| **Claude Code** | `~/.claude.json` (`mcpServers.agent-memory`) | `~/.claude/settings.json` (`permissions.allow` += `mcp__agent-memory__*`) | Managed block in `~/.claude/CLAUDE.md` |
+| **Antigravity (`agy`)** | `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`) | `~/.gemini/antigravity-cli/settings.json` (`permissions.allow` += `mcp(agent-memory/*)`) | `~/.gemini/config/plugins/agent-memory/{plugin.json,rules/AGENTS.md}` |
+| **OpenCode** | `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`, `mcp.agent-memory`) | `opencode.json` (`permission["agent-memory_*"] = "allow"`) | Managed block in `AGENTS.md` alongside `opencode.json` |
 
 When registered globally, `agent-manager memory mcp` resolves the active project dynamically from the process working directory, MCP `initialize` roots, or the optional `project_dir` tool argument. `agent-manager launch` automatically detects global installation and skips duplicate MCP injection; for Claude Code and OpenCode, `launch --memory` still supports ephemeral per-session fallback when not globally installed.
 

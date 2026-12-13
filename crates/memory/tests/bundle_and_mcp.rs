@@ -2,8 +2,9 @@
 //! JSON-RPC 2.0 MCP stdio server (`mcp.rs`).
 
 use memory::{
-    FileChangeKind, InstallAgent, InstallMemoryOptions, MANAGED_RULES_END, MANAGED_RULES_START,
-    MEMORY_ROUTING_INSTRUCTIONS, McpServerConfig, UninstallMemoryOptions, agent_mcp_config_path,
+    AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChangeKind, InstallAgent, InstallMemoryOptions,
+    MANAGED_RULES_END, MANAGED_RULES_START, MEMORY_ROUTING_INSTRUCTIONS, McpServerConfig,
+    OPENCODE_PERMISSION_KEY, UninstallMemoryOptions, agent_mcp_config_path, agent_permissions_path,
     agent_rules_path, build_claude_mcp_json, build_opencode_config_json, install_memory,
     is_agent_memory_installed, run_stdio, uninstall_memory,
 };
@@ -87,6 +88,7 @@ fn claude_and_opencode_ephemeral_bundles() {
     assert_eq!(opencode["mcp"]["other-server"]["type"], "local");
     assert_eq!(opencode["mcp"]["agent-memory"]["type"], "local");
     assert_eq!(opencode["mcp"]["agent-memory"]["enabled"], true);
+    assert_eq!(opencode["permission"][OPENCODE_PERMISSION_KEY], "allow");
     let oc_cmd = opencode["mcp"]["agent-memory"]["command"]
         .as_array()
         .unwrap();
@@ -128,6 +130,18 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
     let claude_md = agent_rules_path(InstallAgent::Claude, &home, Some(&xdg_cfg));
     fs::create_dir_all(claude_md.parent().unwrap()).unwrap();
     fs::write(&claude_md, "# Personal Claude Rules\n\nAlways run tests.\n").unwrap();
+    let claude_settings = agent_permissions_path(InstallAgent::Claude, &home, Some(&xdg_cfg));
+    fs::write(
+        &claude_settings,
+        serde_json::to_string_pretty(&json!({
+            "theme": "auto",
+            "permissions": {
+                "allow": ["Bash(git push *)"]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 
     let agy_mcp = agent_mcp_config_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg));
     fs::create_dir_all(agy_mcp.parent().unwrap()).unwrap();
@@ -136,6 +150,20 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         serde_json::to_string_pretty(&json!({
             "mcpServers": {
                 "sqlite-helper": { "command": "sqlite-mcp" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let agy_settings = agent_permissions_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg));
+    fs::create_dir_all(agy_settings.parent().unwrap()).unwrap();
+    fs::write(
+        &agy_settings,
+        serde_json::to_string_pretty(&json!({
+            "agentMode": "auto",
+            "permissions": {
+                "allow": ["command(git status)"],
+                "deny": ["command(sudo)"]
             }
         }))
         .unwrap(),
@@ -152,7 +180,8 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         &oc_json,
         serde_json::to_string_pretty(&json!({
             "theme": "tokyonight",
-            "mcp": { "custom": { "type": "local", "command": ["bar"] } }
+            "mcp": { "custom": { "type": "local", "command": ["bar"] } },
+            "permission": { "bash": "ask" }
         }))
         .unwrap(),
     )
@@ -172,6 +201,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         bin_path: bin.clone(),
         vault_dir: None,
         include_rules: true,
+        include_permissions: true,
         dry_run: true,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -193,6 +223,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         bin_path: bin.clone(),
         vault_dir: None,
         include_rules: true,
+        include_permissions: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -209,7 +240,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         ));
     }
 
-    // Verify Claude config & preserved keys + managed CLAUDE.md block.
+    // Verify Claude config, permissions.allow & preserved keys + managed CLAUDE.md block.
     let claude_val: Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert_eq!(claude_val["numStartups"], 42);
@@ -225,13 +256,20 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         claude_val["mcpServers"]["agent-memory"]["args"],
         json!(["memory", "mcp", "--agent", "claude"])
     );
+    let claude_settings_val: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_settings).unwrap()).unwrap();
+    assert_eq!(claude_settings_val["theme"], "auto");
+    assert_eq!(
+        claude_settings_val["permissions"]["allow"],
+        json!(["Bash(git push *)", CLAUDE_ALLOW_RULE])
+    );
     let claude_rules = fs::read_to_string(&claude_md).unwrap();
     assert!(claude_rules.contains("# Personal Claude Rules"));
     assert!(claude_rules.contains(MANAGED_RULES_START));
     assert!(claude_rules.contains(MANAGED_RULES_END));
     assert!(claude_rules.contains("memory_brief"));
 
-    // Verify Antigravity global mcp_config.json + plugin rules.
+    // Verify Antigravity global mcp_config.json, settings.json permissions.allow + plugin rules.
     let agy_val: Value = serde_json::from_str(&fs::read_to_string(&agy_mcp).unwrap()).unwrap();
     assert_eq!(
         agy_val["mcpServers"]["sqlite-helper"]["command"],
@@ -241,6 +279,17 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         agy_val["mcpServers"]["agent-memory"]["args"],
         json!(["memory", "mcp", "--agent", "agy"])
     );
+    let agy_settings_val: Value =
+        serde_json::from_str(&fs::read_to_string(&agy_settings).unwrap()).unwrap();
+    assert_eq!(agy_settings_val["agentMode"], "auto");
+    assert_eq!(
+        agy_settings_val["permissions"]["allow"],
+        json!(["command(git status)", AGY_ALLOW_RULE])
+    );
+    assert_eq!(
+        agy_settings_val["permissions"]["deny"],
+        json!(["command(sudo)"])
+    );
     let agy_rules = fs::read_to_string(agent_rules_path(
         InstallAgent::Antigravity,
         &home,
@@ -249,12 +298,14 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
     .unwrap();
     assert_eq!(agy_rules, MEMORY_ROUTING_INSTRUCTIONS);
 
-    // Verify OpenCode opencode.json + created AGENTS.md.
+    // Verify OpenCode opencode.json (mcp + permission) + created AGENTS.md.
     let oc_val: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
     assert_eq!(oc_val["theme"], "tokyonight");
     assert!(oc_val["mcp"]["custom"].is_object());
     assert_eq!(oc_val["mcp"]["agent-memory"]["type"], "local");
     assert_eq!(oc_val["mcp"]["agent-memory"]["enabled"], true);
+    assert_eq!(oc_val["permission"]["bash"], "ask");
+    assert_eq!(oc_val["permission"][OPENCODE_PERMISSION_KEY], "allow");
     assert_eq!(
         oc_val["mcp"]["agent-memory"]["command"],
         json!([
@@ -274,6 +325,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         bin_path: bin,
         vault_dir: None,
         include_rules: true,
+        include_permissions: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -285,6 +337,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
     let removed = uninstall_memory(&UninstallMemoryOptions {
         agents: InstallAgent::ALL.to_vec(),
         include_rules: true,
+        include_permissions: true,
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
@@ -309,6 +362,37 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
     assert!(claude_after["mcpServers"]["existing-server"].is_object());
     assert!(claude_after["mcpServers"].get("agent-memory").is_none());
 
+    let claude_settings_after: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_settings).unwrap()).unwrap();
+    assert_eq!(claude_settings_after["theme"], "auto");
+    assert_eq!(
+        claude_settings_after["permissions"]["allow"],
+        json!(["Bash(git push *)"])
+    );
+
+    let agy_settings_after: Value =
+        serde_json::from_str(&fs::read_to_string(&agy_settings).unwrap()).unwrap();
+    assert_eq!(agy_settings_after["agentMode"], "auto");
+    assert_eq!(
+        agy_settings_after["permissions"]["allow"],
+        json!(["command(git status)"])
+    );
+    assert_eq!(
+        agy_settings_after["permissions"]["deny"],
+        json!(["command(sudo)"])
+    );
+
+    let oc_after: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
+    assert_eq!(oc_after["theme"], "tokyonight");
+    assert!(oc_after["mcp"]["custom"].is_object());
+    assert!(oc_after["mcp"].get("agent-memory").is_none());
+    assert_eq!(oc_after["permission"]["bash"], "ask");
+    assert!(
+        oc_after["permission"]
+            .get(OPENCODE_PERMISSION_KEY)
+            .is_none()
+    );
+
     let claude_md_after = fs::read_to_string(&claude_md).unwrap();
     assert_eq!(
         claude_md_after,
@@ -319,6 +403,66 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         !agent_rules_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg)).exists(),
         "Antigravity plugin rules removed"
     );
+}
+
+#[test]
+fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
+    let tmp = TempDir::new("install-perms-edge");
+    let home = tmp.path().join("home");
+    let xdg_cfg = tmp.path().join("xdg-config");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&xdg_cfg).unwrap();
+    let bin = PathBuf::from("/usr/local/bin/agent-manager");
+
+    // 1. --no-permissions skips writing settings.json for Claude and Antigravity.
+    install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Claude, InstallAgent::Antigravity],
+        bin_path: bin.clone(),
+        vault_dir: None,
+        include_rules: false,
+        include_permissions: false,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: Some(xdg_cfg.clone()),
+    })
+    .unwrap();
+    assert!(!agent_permissions_path(InstallAgent::Claude, &home, Some(&xdg_cfg)).exists());
+    assert!(!agent_permissions_path(InstallAgent::Antigravity, &home, Some(&xdg_cfg)).exists());
+
+    // 2. OpenCode string shorthand `"permission": "allow"` is preserved unchanged.
+    let oc_json = agent_mcp_config_path(InstallAgent::OpenCode, &home, Some(&xdg_cfg));
+    fs::create_dir_all(oc_json.parent().unwrap()).unwrap();
+    fs::write(&oc_json, r#"{"permission": "allow"}"#).unwrap();
+    install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::OpenCode],
+        bin_path: bin.clone(),
+        vault_dir: None,
+        include_rules: false,
+        include_permissions: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: Some(xdg_cfg.clone()),
+    })
+    .unwrap();
+    let oc_val: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
+    assert_eq!(oc_val["permission"], "allow");
+
+    // 3. OpenCode string shorthand `"permission": "ask"` expands to preserve "*" default.
+    fs::write(&oc_json, r#"{"permission": "ask"}"#).unwrap();
+    install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::OpenCode],
+        bin_path: bin,
+        vault_dir: None,
+        include_rules: false,
+        include_permissions: true,
+        dry_run: false,
+        home_dir: home,
+        xdg_config_home: Some(xdg_cfg),
+    })
+    .unwrap();
+    let oc_val: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
+    assert_eq!(oc_val["permission"]["*"], "ask");
+    assert_eq!(oc_val["permission"][OPENCODE_PERMISSION_KEY], "allow");
 }
 
 #[test]
@@ -334,8 +478,9 @@ fn install_memory_refuses_to_overwrite_malformed_json() {
         bin_path: PathBuf::from("/usr/local/bin/agent-manager"),
         vault_dir: None,
         include_rules: false,
+        include_permissions: true,
         dry_run: false,
-        home_dir: home,
+        home_dir: home.clone(),
         xdg_config_home: None,
     })
     .unwrap_err();
@@ -344,6 +489,24 @@ fn install_memory_refuses_to_overwrite_malformed_json() {
         fs::read_to_string(&claude_json).unwrap(),
         "{ not valid json"
     );
+
+    // Also refuses to overwrite malformed Antigravity settings.json.
+    let agy_settings = agent_permissions_path(InstallAgent::Antigravity, &home, None);
+    fs::create_dir_all(agy_settings.parent().unwrap()).unwrap();
+    fs::write(&agy_settings, "{ broken").unwrap();
+    let err = install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Antigravity],
+        bin_path: PathBuf::from("/usr/local/bin/agent-manager"),
+        vault_dir: None,
+        include_rules: false,
+        include_permissions: true,
+        dry_run: false,
+        home_dir: home,
+        xdg_config_home: None,
+    })
+    .unwrap_err();
+    assert!(err.contains("failed to parse existing JSON"), "{err}");
+    assert_eq!(fs::read_to_string(&agy_settings).unwrap(), "{ broken");
 }
 
 fn run_mcp_session(cfg: McpServerConfig, requests: &[Value]) -> Vec<Value> {

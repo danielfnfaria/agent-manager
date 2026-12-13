@@ -100,5 +100,34 @@ pub fn build_opencode_config_json(
         map.insert("agent-memory".to_owned(), entry);
     }
 
+    match root.get_mut("permission") {
+        None => {
+            let mut perms = Map::new();
+            perms.insert(
+                "agent-memory_*".to_owned(),
+                Value::String("allow".to_owned()),
+            );
+            root.insert("permission".to_owned(), Value::Object(perms));
+        }
+        Some(Value::String(action)) if action == "allow" => {}
+        Some(Value::String(action)) if action == "ask" || action == "deny" => {
+            let previous = action.clone();
+            let mut perms = Map::new();
+            perms.insert("*".to_owned(), Value::String(previous));
+            perms.insert(
+                "agent-memory_*".to_owned(),
+                Value::String("allow".to_owned()),
+            );
+            root.insert("permission".to_owned(), Value::Object(perms));
+        }
+        Some(Value::Object(perms)) => {
+            perms.insert(
+                "agent-memory_*".to_owned(),
+                Value::String("allow".to_owned()),
+            );
+        }
+        Some(_) => {}
+    }
+
     serde_json::to_string(&Value::Object(root)).unwrap_or_else(|_| "{}".to_owned())
 }

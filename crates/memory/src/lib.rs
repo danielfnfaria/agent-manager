@@ -30,8 +30,9 @@ pub use brief::{
 pub use bundle::{MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_opencode_config_json};
 pub use db::{IndexDb, SearchHit, SyncStats};
 pub use install::{
-    FileChange, FileChangeKind, InstallAgent, InstallMemoryOptions, MANAGED_RULES_END,
-    MANAGED_RULES_START, MCP_SERVER_KEY, UninstallMemoryOptions, agent_mcp_config_path,
+    AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChange, FileChangeKind, InstallAgent,
+    InstallMemoryOptions, MANAGED_RULES_END, MANAGED_RULES_START, MCP_SERVER_KEY,
+    OPENCODE_PERMISSION_KEY, UninstallMemoryOptions, agent_mcp_config_path, agent_permissions_path,
     agent_rules_path, install_memory, is_agent_memory_installed, remove_managed_markdown_block,
     uninstall_memory, upsert_managed_markdown_block,
 };
