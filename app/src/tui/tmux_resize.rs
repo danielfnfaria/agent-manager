@@ -28,11 +28,16 @@ pub const SHRINK_DEBOUNCE: Duration = Duration::from_millis(1200);
 pub const SELF_RESIZE_TTL: Duration = Duration::from_millis(500);
 
 /// Single-call tmux format string queried before any resize decision.
-pub const GEOMETRY_FORMAT: &str = "#{window_height} #{pane_height} #{window_zoomed_flag} #{window_panes} #{pane_width} #{window_width} #{pane_at_bottom}";
+pub const GEOMETRY_FORMAT: &str = "#{window_height} #{pane_height} #{window_zoomed_flag} #{window_panes} #{pane_width} #{window_width} #{pane_at_bottom} #{window_id} #{pane_left} #{pane_top}";
+
+/// Single-call tmux format string queried for the partner agent pane in multi-pane layouts.
+pub const PARTNER_GEOMETRY_FORMAT: &str =
+    "#{window_id} #{pane_height} #{pane_width} #{pane_left} #{pane_bottom}";
 
 /// Snapshot of the target tmux pane and its enclosing window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneGeometry {
+    pub window_id: String,
     pub window_height: u16,
     pub pane_height: u16,
     pub window_zoomed: bool,
@@ -40,16 +45,40 @@ pub struct PaneGeometry {
     pub pane_width: u16,
     pub window_width: u16,
     pub pane_at_bottom: bool,
+    pub pane_left: u16,
+    pub pane_top: u16,
 }
 
 impl PaneGeometry {
     /// Returns `true` only when the pane is an unzoomed full-width bottom split
-    /// in a 2-pane window (safe to auto-resize without fighting custom layouts).
-    pub fn can_auto_resize(self) -> bool {
+    /// in a 2-pane window (fast path: safe to auto-resize with 1 tmux query).
+    pub fn can_auto_resize(&self) -> bool {
         !self.window_zoomed
             && self.window_panes == 2
             && self.pane_width == self.window_width
             && self.pane_at_bottom
+    }
+}
+
+/// Snapshot of the partner agent pane directly above the monitor footer in a
+/// multi-pane tmux window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartnerGeometry {
+    pub window_id: String,
+    pub pane_height: u16,
+    pub pane_width: u16,
+    pub pane_left: u16,
+    pub pane_bottom: u16,
+}
+
+impl PartnerGeometry {
+    /// Returns `true` when this partner pane sits directly above `footer` in the
+    /// same window and column with matching width (`tmux 3.5` adjacency invariant).
+    pub fn is_adjacent_above(&self, footer: &PaneGeometry) -> bool {
+        self.window_id == footer.window_id
+            && self.pane_left == footer.pane_left
+            && self.pane_width == footer.pane_width
+            && self.pane_bottom.checked_add(2) == Some(footer.pane_top)
     }
 }
 
@@ -63,10 +92,14 @@ pub fn parse_pane_geometry(output: &str) -> Option<PaneGeometry> {
     let pane_width = parts.next()?.parse::<u16>().ok()?;
     let window_width = parts.next()?.parse::<u16>().ok()?;
     let pane_at_bottom = parts.next()?.parse::<u8>().ok()? == 1;
+    let window_id = parts.next()?.to_owned();
+    let pane_left = parts.next()?.parse::<u16>().ok()?;
+    let pane_top = parts.next()?.parse::<u16>().ok()?;
     if parts.next().is_some() {
         return None;
     }
     Some(PaneGeometry {
+        window_id,
         window_height,
         pane_height,
         window_zoomed,
@@ -74,6 +107,28 @@ pub fn parse_pane_geometry(output: &str) -> Option<PaneGeometry> {
         pane_width,
         window_width,
         pane_at_bottom,
+        pane_left,
+        pane_top,
+    })
+}
+
+/// Parses the output of `tmux display-message -p -t <agent_pane> PARTNER_GEOMETRY_FORMAT`.
+pub fn parse_partner_geometry(output: &str) -> Option<PartnerGeometry> {
+    let mut parts = output.split_whitespace();
+    let window_id = parts.next()?.to_owned();
+    let pane_height = parts.next()?.parse::<u16>().ok()?;
+    let pane_width = parts.next()?.parse::<u16>().ok()?;
+    let pane_left = parts.next()?.parse::<u16>().ok()?;
+    let pane_bottom = parts.next()?.parse::<u16>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(PartnerGeometry {
+        window_id,
+        pane_height,
+        pane_width,
+        pane_left,
+        pane_bottom,
     })
 }
 
@@ -125,6 +180,9 @@ pub fn resolve_pane_id(explicit: Option<&str>) -> Option<String> {
 /// Injectable tmux command execution boundary so unit tests never spawn `tmux`.
 pub trait TmuxBackend {
     fn query_geometry(&mut self, pane_id: &str) -> Option<PaneGeometry>;
+    fn query_partner_geometry(&mut self, _pane_id: &str) -> Option<PartnerGeometry> {
+        None
+    }
     fn resize_pane_height(&mut self, pane_id: &str, rows: u16) -> bool;
 }
 
@@ -145,6 +203,24 @@ impl TmuxBackend for RealTmuxBackend {
         parse_pane_geometry(text)
     }
 
+    fn query_partner_geometry(&mut self, pane_id: &str) -> Option<PartnerGeometry> {
+        let output = Command::new("tmux")
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                pane_id,
+                PARTNER_GEOMETRY_FORMAT,
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = std::str::from_utf8(&output.stdout).ok()?;
+        parse_partner_geometry(text)
+    }
+
     fn resize_pane_height(&mut self, pane_id: &str, rows: u16) -> bool {
         let rows_str = rows.to_string();
         Command::new("tmux")
@@ -162,22 +238,33 @@ struct PendingResize {
     force: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContainerSize {
+    window_width: u16,
+    window_height: u16,
+    pane_width: u16,
+    available_height: u16,
+}
+
 /// Stateful controller for dynamic tmux footer pane auto-resizing.
 ///
 /// Guarantees:
 /// - Never invokes `tmux` on ordinary poll/animation frames when desired height is unchanged.
 /// - Debounces grows (~150 ms) and shrinks (~1200 ms) asymmetrically.
-/// - Tracks self-triggered resizes (500 ms TTL + `(window_height, width, desired)` dedup)
+/// - Tracks self-triggered resizes (500 ms TTL + `(available_height, width, desired)` dedup)
 ///   so `SIGWINCH` never oscillates.
-/// - Detects manual user pane resizes (same outer window size, changed pane height)
-///   and pauses auto-resizing until `request_fit` (triggered by `b` or `/fit`).
+/// - Uses 1 tmux query on the 2-pane full-width fast path, and scopes resizes strictly
+///   to the adjacent agent+footer column in multi-pane windows when `agent_pane` is known.
+/// - Detects manual user footer divider drags (unchanged enclosing container, changed pane
+///   height) and pauses auto-resizing until `request_fit` (triggered by `b` or `/fit`).
 #[derive(Debug)]
 pub struct TmuxAutoResizer<B: TmuxBackend = RealTmuxBackend> {
     backend: B,
     pane_id: String,
+    agent_pane: Option<String>,
     min_rows: u16,
     max_rows: u16,
-    last_window_size: Option<(u16, u16)>,
+    last_container_size: Option<ContainerSize>,
     last_pane_height: Option<u16>,
     pending_self_resize: Option<(u16, Duration)>,
     last_applied: Option<(u16, u16, u16)>,
@@ -190,11 +277,25 @@ impl TmuxAutoResizer<RealTmuxBackend> {
     /// Creates an opt-in resizer targeting `explicit_pane` or `$TMUX` + `$TMUX_PANE`.
     /// Returns `None` when disabled or not attached to a tmux pane.
     pub fn from_env(enabled: bool, explicit_pane: Option<&str>) -> Option<Self> {
+        Self::from_env_with_agent(enabled, explicit_pane, None)
+    }
+
+    /// Creates an opt-in resizer with an optional partner `agent_pane` ID so
+    /// multi-pane tmux windows can auto-resize strictly within the agent+footer column.
+    pub fn from_env_with_agent(
+        enabled: bool,
+        explicit_pane: Option<&str>,
+        agent_pane: Option<&str>,
+    ) -> Option<Self> {
         if !enabled {
             return None;
         }
         let pane_id = resolve_pane_id(explicit_pane)?;
-        Some(Self::with_backend(pane_id, RealTmuxBackend))
+        Some(Self::with_backend_and_agent(
+            pane_id,
+            agent_pane,
+            RealTmuxBackend,
+        ))
     }
 }
 
@@ -202,12 +303,27 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
     /// Creates a resizer with a custom backend and default min/max bounds,
     /// seeding initial window/pane geometry via a single query.
     pub fn with_backend(pane_id: impl Into<String>, backend: B) -> Self {
+        Self::with_backend_and_agent(pane_id, None, backend)
+    }
+
+    /// Creates a resizer with a custom backend and an optional partner `agent_pane` ID,
+    /// seeding initial enclosing container and pane geometry.
+    pub fn with_backend_and_agent(
+        pane_id: impl Into<String>,
+        agent_pane: Option<&str>,
+        backend: B,
+    ) -> Self {
+        let agent_pane = agent_pane
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let mut resizer = Self {
             backend,
             pane_id: pane_id.into(),
+            agent_pane,
             min_rows: DEFAULT_MIN_ROWS,
             max_rows: DEFAULT_MAX_ROWS,
-            last_window_size: None,
+            last_container_size: None,
             last_pane_height: None,
             pending_self_resize: None,
             last_applied: None,
@@ -216,8 +332,15 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
             pending_request: None,
         };
         if let Some(geo) = resizer.backend.query_geometry(&resizer.pane_id) {
-            resizer.last_window_size = Some((geo.window_width, geo.window_height));
             resizer.last_pane_height = Some(geo.pane_height);
+            if let Some(available_height) = resizer.resolve_available_height(&geo) {
+                resizer.last_container_size = Some(ContainerSize {
+                    window_width: geo.window_width,
+                    window_height: geo.window_height,
+                    pane_width: geo.pane_width,
+                    available_height,
+                });
+            }
         }
         resizer
     }
@@ -231,6 +354,10 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
 
     pub fn pane_id(&self) -> &str {
         &self.pane_id
+    }
+
+    pub fn agent_pane(&self) -> Option<&str> {
+        self.agent_pane.as_deref()
     }
 
     pub fn max_rows(&self) -> u16 {
@@ -290,10 +417,10 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
             return false;
         }
 
-        if let Some((win_h, last_w, last_d)) = self.last_applied {
+        if let Some((avail_h, last_w, last_d)) = self.last_applied {
             if self
-                .last_window_size
-                .is_some_and(|(_, cur_win_h)| cur_win_h == win_h)
+                .last_container_size
+                .is_some_and(|c| c.available_height == avail_h)
                 && last_w == width
                 && last_d == desired_rows
             {
@@ -360,10 +487,10 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
     ///
     /// Distinguishes three cases:
     /// 1. Matches our own `pending_self_resize` within `SELF_RESIZE_TTL` -> consume and stop.
-    /// 2. Outer `(window_width, window_height)` changed -> re-apply clamped `desired_rows`
-    ///    if not in `manual_override`.
-    /// 3. Outer window unchanged but `pane_height` changed -> user manually resized the pane;
-    ///    enter `manual_override = true` and pause background auto-resizing.
+    /// 2. Enclosing container `(window_width, window_height, pane_width, available_height)`
+    ///    changed -> re-apply clamped `desired_rows` if not in `manual_override`.
+    /// 3. Enclosing container unchanged but `pane_height` changed -> user manually dragged
+    ///    the footer divider; enter `manual_override = true` and pause background auto-resizing.
     pub fn on_sigwinch(
         &mut self,
         now: Duration,
@@ -393,37 +520,53 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
         if let Some((expected, sent_at)) = self.pending_self_resize {
             if now.saturating_sub(sent_at) <= SELF_RESIZE_TTL && geo.pane_height == expected {
                 self.pending_self_resize = None;
-                self.last_window_size = Some((geo.window_width, geo.window_height));
+                if let Some(available_height) = self.resolve_available_height(&geo) {
+                    self.last_container_size = Some(ContainerSize {
+                        window_width: geo.window_width,
+                        window_height: geo.window_height,
+                        pane_width: geo.pane_width,
+                        available_height,
+                    });
+                }
                 self.last_pane_height = Some(geo.pane_height);
                 return false;
             }
         }
 
-        let current_win = (geo.window_width, geo.window_height);
-        match self.last_window_size {
+        let Some(available_height) = self.resolve_available_height(&geo) else {
+            return false;
+        };
+
+        let current_container = ContainerSize {
+            window_width: geo.window_width,
+            window_height: geo.window_height,
+            pane_width: geo.pane_width,
+            available_height,
+        };
+        match self.last_container_size {
             None => {
-                self.last_window_size = Some(current_win);
+                self.last_container_size = Some(current_container);
                 self.last_pane_height = Some(geo.pane_height);
                 if self.manual_override {
                     false
                 } else {
-                    self.apply_with_geo(now, width, desired_rows, geo, false)
+                    self.apply_with_geo(now, width, desired_rows, &geo, available_height, false)
                 }
             }
-            Some(prev_win) if prev_win != current_win => {
-                // Outer terminal window resized.
-                self.last_window_size = Some(current_win);
+            Some(prev) if prev != current_container => {
+                // Outer terminal window, side split width, or stacked column height changed.
+                self.last_container_size = Some(current_container);
                 self.last_pane_height = Some(geo.pane_height);
                 self.last_applied = None;
                 self.pending_request = None;
                 if self.manual_override {
                     false
                 } else {
-                    self.apply_with_geo(now, width, desired_rows, geo, true)
+                    self.apply_with_geo(now, width, desired_rows, &geo, available_height, true)
                 }
             }
             Some(_) => {
-                // Outer window unchanged; check if the user manually resized this pane.
+                // Enclosing container unchanged; check if the user manually resized this pane.
                 if self
                     .last_pane_height
                     .is_some_and(|prev_h| prev_h != geo.pane_height)
@@ -437,11 +580,39 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
         }
     }
 
+    fn resolve_available_height(&mut self, geo: &PaneGeometry) -> Option<u16> {
+        if geo.window_zoomed || !geo.pane_at_bottom {
+            return None;
+        }
+        if geo.window_panes == 2 && geo.pane_width == geo.window_width {
+            return Some(geo.window_height);
+        }
+        if geo.window_panes > 2 || geo.pane_width < geo.window_width {
+            let agent_id = self.agent_pane.as_deref()?;
+            if agent_id == self.pane_id {
+                return None;
+            }
+            let partner = self.backend.query_partner_geometry(agent_id)?;
+            if partner.is_adjacent_above(geo) {
+                return Some(
+                    partner
+                        .pane_height
+                        .saturating_add(1)
+                        .saturating_add(geo.pane_height),
+                );
+            }
+        }
+        None
+    }
+
     fn apply_now(&mut self, now: Duration, width: u16, desired_rows: u16, force: bool) -> bool {
         let Some(geo) = self.backend.query_geometry(&self.pane_id) else {
             return false;
         };
-        self.apply_with_geo(now, width, desired_rows, geo, force)
+        let Some(available_height) = self.resolve_available_height(&geo) else {
+            return false;
+        };
+        self.apply_with_geo(now, width, desired_rows, &geo, available_height, force)
     }
 
     fn apply_with_geo(
@@ -449,27 +620,26 @@ impl<B: TmuxBackend> TmuxAutoResizer<B> {
         now: Duration,
         width: u16,
         desired_rows: u16,
-        geo: PaneGeometry,
+        geo: &PaneGeometry,
+        available_height: u16,
         force: bool,
     ) -> bool {
-        self.last_window_size = Some((geo.window_width, geo.window_height));
+        self.last_container_size = Some(ContainerSize {
+            window_width: geo.window_width,
+            window_height: geo.window_height,
+            pane_width: geo.pane_width,
+            available_height,
+        });
         self.last_pane_height = Some(geo.pane_height);
 
-        if !geo.can_auto_resize() {
-            return false;
-        }
-
-        let key = (geo.window_height, width, desired_rows);
+        let key = (available_height, width, desired_rows);
         if !force && self.last_applied == Some(key) {
             return false;
         }
 
-        let Some(target) = clamp_target_height(
-            desired_rows,
-            geo.window_height,
-            self.min_rows,
-            self.max_rows,
-        ) else {
+        let Some(target) =
+            clamp_target_height(desired_rows, available_height, self.min_rows, self.max_rows)
+        else {
             return false;
         };
 
@@ -496,7 +666,9 @@ mod tests {
     #[derive(Debug, Default)]
     struct MockTmux {
         geometry: Option<PaneGeometry>,
+        partner: Option<PartnerGeometry>,
         queries: usize,
+        partner_queries: Vec<String>,
         resizes: Vec<(String, u16)>,
         resize_succeeds: bool,
         auto_update_pane_height: bool,
@@ -506,10 +678,19 @@ mod tests {
         fn with_geo(geo: PaneGeometry) -> Self {
             Self {
                 geometry: Some(geo),
+                partner: None,
                 queries: 0,
+                partner_queries: Vec::new(),
                 resizes: Vec::new(),
                 resize_succeeds: true,
                 auto_update_pane_height: true,
+            }
+        }
+
+        fn with_geo_and_partner(geo: PaneGeometry, partner: PartnerGeometry) -> Self {
+            Self {
+                partner: Some(partner),
+                ..Self::with_geo(geo)
             }
         }
     }
@@ -517,14 +698,26 @@ mod tests {
     impl TmuxBackend for MockTmux {
         fn query_geometry(&mut self, _pane_id: &str) -> Option<PaneGeometry> {
             self.queries += 1;
-            self.geometry
+            self.geometry.clone()
+        }
+
+        fn query_partner_geometry(&mut self, pane_id: &str) -> Option<PartnerGeometry> {
+            self.partner_queries.push(pane_id.to_owned());
+            self.partner.clone()
         }
 
         fn resize_pane_height(&mut self, pane_id: &str, rows: u16) -> bool {
             self.resizes.push((pane_id.to_owned(), rows));
             if self.resize_succeeds && self.auto_update_pane_height {
                 if let Some(g) = self.geometry.as_mut() {
+                    let old_height = g.pane_height;
+                    let delta = i32::from(rows) - i32::from(old_height);
                     g.pane_height = rows;
+                    g.pane_top = (i32::from(g.pane_top) - delta).max(0) as u16;
+                    if let Some(p) = self.partner.as_mut() {
+                        p.pane_height = (i32::from(p.pane_height) - delta).max(0) as u16;
+                        p.pane_bottom = (i32::from(p.pane_bottom) - delta).max(0) as u16;
+                    }
                 }
             }
             self.resize_succeeds
@@ -533,6 +726,7 @@ mod tests {
 
     fn standard_geo(window_height: u16, pane_height: u16) -> PaneGeometry {
         PaneGeometry {
+            window_id: "@1".to_owned(),
             window_height,
             pane_height,
             window_zoomed: false,
@@ -540,15 +734,69 @@ mod tests {
             pane_width: 120,
             window_width: 120,
             pane_at_bottom: true,
+            pane_left: 0,
+            pane_top: window_height.saturating_sub(pane_height),
         }
+    }
+
+    /// 3-pane 2-column layout: left editor (80x50), top-right agent (79x35),
+    /// bottom-right footer (79x14) inside a 160x50 window (`@1`).
+    fn three_pane_two_col() -> (PaneGeometry, PartnerGeometry) {
+        let footer = PaneGeometry {
+            window_id: "@1".to_owned(),
+            window_height: 50,
+            pane_height: 14,
+            window_zoomed: false,
+            window_panes: 3,
+            pane_width: 79,
+            window_width: 160,
+            pane_at_bottom: true,
+            pane_left: 81,
+            pane_top: 36,
+        };
+        let agent = PartnerGeometry {
+            window_id: "@1".to_owned(),
+            pane_height: 35,
+            pane_width: 79,
+            pane_left: 81,
+            pane_bottom: 34,
+        };
+        (footer, agent)
+    }
+
+    /// 4-pane stacked-column layout: left editor (80x50), top-right shell (79x15),
+    /// middle-right agent (79x19, rows 16..=34), bottom-right footer (79x14, rows 36..=49)
+    /// inside a 160x50 window (`@1`). Combined agent+footer column height = 19 + 1 + 14 = 34.
+    fn four_pane_stacked_col() -> (PaneGeometry, PartnerGeometry) {
+        let footer = PaneGeometry {
+            window_id: "@1".to_owned(),
+            window_height: 50,
+            pane_height: 14,
+            window_zoomed: false,
+            window_panes: 4,
+            pane_width: 79,
+            window_width: 160,
+            pane_at_bottom: true,
+            pane_left: 81,
+            pane_top: 36,
+        };
+        let agent = PartnerGeometry {
+            window_id: "@1".to_owned(),
+            pane_height: 19,
+            pane_width: 79,
+            pane_left: 81,
+            pane_bottom: 34,
+        };
+        (footer, agent)
     }
 
     #[test]
     fn parse_pane_geometry_parses_valid_and_rejects_malformed() {
-        let g = parse_pane_geometry("50 14 0 2 160 160 1\n").expect("valid geometry");
+        let g = parse_pane_geometry("50 14 0 2 160 160 1 @1 0 36\n").expect("valid geometry");
         assert_eq!(
             g,
             PaneGeometry {
+                window_id: "@1".to_owned(),
                 window_height: 50,
                 pane_height: 14,
                 window_zoomed: false,
@@ -556,14 +804,40 @@ mod tests {
                 pane_width: 160,
                 window_width: 160,
                 pane_at_bottom: true,
+                pane_left: 0,
+                pane_top: 36,
             }
         );
         assert!(g.can_auto_resize());
 
         assert!(parse_pane_geometry("").is_none());
-        assert!(parse_pane_geometry("50 14 0 2 160 160").is_none());
-        assert!(parse_pane_geometry("50 14 0 2 160 160 1 extra").is_none());
-        assert!(parse_pane_geometry("50 nope 0 2 160 160 1").is_none());
+        assert!(parse_pane_geometry("50 14 0 2 160 160 1").is_none());
+        assert!(parse_pane_geometry("50 14 0 2 160 160 1 @1 0").is_none());
+        assert!(parse_pane_geometry("50 14 0 2 160 160 1 @1 0 36 extra").is_none());
+        assert!(parse_pane_geometry("50 nope 0 2 160 160 1 @1 0 36").is_none());
+        assert!(parse_pane_geometry("50 14 0 2 160 160 1 @1 nope 36").is_none());
+        assert!(parse_pane_geometry("50 14 0 2 160 160 1 @1 0 nope").is_none());
+    }
+
+    #[test]
+    fn parse_partner_geometry_parses_valid_and_rejects_malformed() {
+        let p = parse_partner_geometry("@3 35 79 81 34\n").expect("valid partner geometry");
+        assert_eq!(
+            p,
+            PartnerGeometry {
+                window_id: "@3".to_owned(),
+                pane_height: 35,
+                pane_width: 79,
+                pane_left: 81,
+                pane_bottom: 34,
+            }
+        );
+
+        assert!(parse_partner_geometry("").is_none());
+        assert!(parse_partner_geometry("@3 35 79 81").is_none());
+        assert!(parse_partner_geometry("@3 35 79 81 34 extra").is_none());
+        assert!(parse_partner_geometry("@3 nope 79 81 34").is_none());
+        assert!(parse_partner_geometry("@3 35 79 81 nope").is_none());
     }
 
     #[test]
@@ -574,21 +848,21 @@ mod tests {
         assert!(
             !PaneGeometry {
                 window_zoomed: true,
-                ..base
+                ..base.clone()
             }
             .can_auto_resize()
         );
         assert!(
             !PaneGeometry {
                 window_panes: 3,
-                ..base
+                ..base.clone()
             }
             .can_auto_resize()
         );
         assert!(
             !PaneGeometry {
                 window_panes: 1,
-                ..base
+                ..base.clone()
             }
             .can_auto_resize()
         );
@@ -596,7 +870,7 @@ mod tests {
             !PaneGeometry {
                 pane_width: 60,
                 window_width: 120,
-                ..base
+                ..base.clone()
             }
             .can_auto_resize()
         );
@@ -652,6 +926,327 @@ mod tests {
     }
 
     #[test]
+    fn fast_path_two_pane_uses_single_query_without_querying_partner() {
+        let mut r = TmuxAutoResizer::with_backend_and_agent(
+            "%5",
+            Some("%4"),
+            MockTmux::with_geo(standard_geo(50, 14)),
+        );
+        assert_eq!(r.agent_pane(), Some("%4"));
+        assert!(r.backend().partner_queries.is_empty());
+
+        assert!(r.fit_now(Duration::from_secs(1), 120, 18));
+        assert_eq!(r.backend().resizes, vec![("%5".to_owned(), 18)]);
+        assert!(
+            r.backend().partner_queries.is_empty(),
+            "2-pane full-width fast path must not query partner geometry"
+        );
+    }
+
+    #[test]
+    fn three_pane_two_column_layout_resizes_using_column_height() {
+        let (footer, agent) = three_pane_two_col();
+        let mut r = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(footer, agent),
+        );
+        let t0 = Duration::from_secs(1);
+
+        // Grow footer in the right column from 14 -> 20 (column height = 35 + 1 + 14 = 50;
+        // 45% of 50 = 22, so 20 fits and leaves 29 >= 12 rows for the agent pane).
+        assert!(!r.on_frame(t0, 79, 14, 20));
+        assert!(r.poll(t0 + GROW_DEBOUNCE));
+        assert_eq!(r.backend().resizes, vec![("%2".to_owned(), 20)]);
+        assert!(
+            r.backend().partner_queries.iter().all(|id| id == "%1"),
+            "expected partner queries only for agent pane %1: {:?}",
+            r.backend().partner_queries
+        );
+        assert!(!r.backend().partner_queries.is_empty());
+
+        // Desired height above 45% of column (22) clamps strictly to 22.
+        assert!(r.fit_now(t0 + Duration::from_secs(1), 79, 24));
+        assert_eq!(
+            r.backend().resizes,
+            vec![("%2".to_owned(), 20), ("%2".to_owned(), 22)]
+        );
+    }
+
+    #[test]
+    fn four_pane_stacked_column_layout_resizes_using_combined_partner_and_footer_height() {
+        let (footer, agent) = four_pane_stacked_col();
+        // Column budget = 19 + 1 + 14 = 34 (NOT window_height = 50).
+        // 45% of 34 = 15 (while 45% of 50 would have been 22!).
+        let mut r = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(footer, agent),
+        );
+
+        assert!(r.fit_now(Duration::from_secs(1), 79, 20));
+        assert_eq!(r.backend().resizes, vec![("%2".to_owned(), 15)]);
+
+        // Tighter stacked column: agent = 12, footer = 7 -> available = 20.
+        // max_by_agent = 20 - 13 = 7, max_by_ratio = 9 -> clamps to 7 (protects >= 12 rows for agent).
+        r.backend_mut().geometry = Some(PaneGeometry {
+            window_id: "@1".to_owned(),
+            window_height: 50,
+            pane_height: 6,
+            window_zoomed: false,
+            window_panes: 4,
+            pane_width: 79,
+            window_width: 160,
+            pane_at_bottom: true,
+            pane_left: 81,
+            pane_top: 44,
+        });
+        r.backend_mut().partner = Some(PartnerGeometry {
+            window_id: "@1".to_owned(),
+            pane_height: 13,
+            pane_width: 79,
+            pane_left: 81,
+            pane_bottom: 42,
+        });
+        assert!(r.fit_now(Duration::from_secs(2), 79, 14));
+        assert_eq!(
+            r.backend().resizes,
+            vec![("%2".to_owned(), 15), ("%2".to_owned(), 7)]
+        );
+    }
+
+    #[test]
+    fn multi_pane_skips_when_partner_missing_or_not_adjacent() {
+        let (footer, agent) = three_pane_two_col();
+
+        // 1. No agent_pane configured -> skips in multi-pane window.
+        let mut no_agent = TmuxAutoResizer::with_backend("%2", MockTmux::with_geo(footer.clone()));
+        assert!(!no_agent.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(no_agent.backend().resizes.is_empty());
+
+        // 2. Partner query returns None -> skips.
+        let mut missing_partner = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo(footer.clone()),
+        );
+        assert!(!missing_partner.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(missing_partner.backend().resizes.is_empty());
+
+        // 3. Different window_id -> skips.
+        let mut diff_window = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(
+                footer.clone(),
+                PartnerGeometry {
+                    window_id: "@2".to_owned(),
+                    ..agent.clone()
+                },
+            ),
+        );
+        assert!(!diff_window.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(diff_window.backend().resizes.is_empty());
+
+        // 4. Different pane_left (partner in another column) -> skips.
+        let mut diff_left = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(
+                footer.clone(),
+                PartnerGeometry {
+                    pane_left: 0,
+                    ..agent.clone()
+                },
+            ),
+        );
+        assert!(!diff_left.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(diff_left.backend().resizes.is_empty());
+
+        // 5. Different pane_width -> skips.
+        let mut diff_width = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(
+                footer.clone(),
+                PartnerGeometry {
+                    pane_width: 160,
+                    ..agent.clone()
+                },
+            ),
+        );
+        assert!(!diff_width.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(diff_width.backend().resizes.is_empty());
+
+        // 6. Non-adjacent vertically (pane inserted between agent & footer, or swapped) -> skips.
+        let mut non_adjacent = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(
+                footer.clone(),
+                PartnerGeometry {
+                    pane_bottom: 24,
+                    ..agent.clone()
+                },
+            ),
+        );
+        assert!(!non_adjacent.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(non_adjacent.backend().resizes.is_empty());
+
+        // 7. Footer swapped above agent (pane_at_bottom = false) -> skips even if partner exists.
+        let mut not_bottom = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(
+                PaneGeometry {
+                    pane_at_bottom: false,
+                    ..footer.clone()
+                },
+                agent.clone(),
+            ),
+        );
+        assert!(!not_bottom.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(not_bottom.backend().resizes.is_empty());
+
+        // 8. Window zoomed -> skips even with valid partner.
+        let mut zoomed = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(
+                PaneGeometry {
+                    window_zoomed: true,
+                    ..footer
+                },
+                agent,
+            ),
+        );
+        assert!(!zoomed.fit_now(Duration::from_secs(1), 79, 18));
+        assert!(zoomed.backend().resizes.is_empty());
+    }
+
+    #[test]
+    fn side_split_width_change_refits_without_tripping_manual_override() {
+        let (footer, agent) = three_pane_two_col();
+        let mut r = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(footer, agent),
+        );
+        let t0 = Duration::from_secs(2);
+
+        // User widens the left editor (80 -> 100), narrowing the right agent+footer column (79 -> 59).
+        // Outer window stays 160x50 and column height stays 50, while narrower width increases desired rows 14 -> 18.
+        r.backend_mut().geometry = Some(PaneGeometry {
+            window_id: "@1".to_owned(),
+            window_height: 50,
+            pane_height: 14,
+            window_zoomed: false,
+            window_panes: 3,
+            pane_width: 59,
+            window_width: 160,
+            pane_at_bottom: true,
+            pane_left: 101,
+            pane_top: 36,
+        });
+        r.backend_mut().partner = Some(PartnerGeometry {
+            window_id: "@1".to_owned(),
+            pane_height: 35,
+            pane_width: 59,
+            pane_left: 101,
+            pane_bottom: 34,
+        });
+
+        assert!(r.on_sigwinch(t0, 59, 14, 18));
+        assert!(!r.is_manual_override());
+        assert_eq!(r.backend().resizes, vec![("%2".to_owned(), 18)]);
+    }
+
+    #[test]
+    fn stacked_pane_height_change_refits_without_tripping_manual_override() {
+        let (footer, agent) = four_pane_stacked_col();
+        let mut r = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(footer, agent),
+        );
+        let t0 = Duration::from_secs(2);
+
+        // User grows the top-right stacked shell pane (15 -> 25), shrinking the agent+footer
+        // column from 34 to 24 (agent 19 -> 12, footer 14 -> 11) while outer window stays 160x50.
+        // Clamped target for available_height = 24 is 45% of 24 = 10 (leaving 13 >= 12 for agent).
+        r.backend_mut().geometry = Some(PaneGeometry {
+            window_id: "@1".to_owned(),
+            window_height: 50,
+            pane_height: 11,
+            window_zoomed: false,
+            window_panes: 4,
+            pane_width: 79,
+            window_width: 160,
+            pane_at_bottom: true,
+            pane_left: 81,
+            pane_top: 39,
+        });
+        r.backend_mut().partner = Some(PartnerGeometry {
+            window_id: "@1".to_owned(),
+            pane_height: 12,
+            pane_width: 79,
+            pane_left: 81,
+            pane_bottom: 37,
+        });
+
+        assert!(r.on_sigwinch(t0, 79, 11, 14));
+        assert!(!r.is_manual_override());
+        assert_eq!(r.backend().resizes, vec![("%2".to_owned(), 10)]);
+    }
+
+    #[test]
+    fn manual_footer_divider_drag_in_multi_pane_column_trips_manual_override() {
+        let (footer, agent) = four_pane_stacked_col();
+        let mut r = TmuxAutoResizer::with_backend_and_agent(
+            "%2",
+            Some("%1"),
+            MockTmux::with_geo_and_partner(footer, agent),
+        );
+        let t0 = Duration::from_secs(2);
+
+        // User manually drags the horizontal divider between agent and footer UP by 4 rows:
+        // agent shrinks 19 -> 15 (bottom 34 -> 30), footer grows 14 -> 18 (top 36 -> 32).
+        // Window (160x50), pane_width (79), AND available_height (15 + 1 + 18 = 34) are all unchanged!
+        r.backend_mut().geometry = Some(PaneGeometry {
+            window_id: "@1".to_owned(),
+            window_height: 50,
+            pane_height: 18,
+            window_zoomed: false,
+            window_panes: 4,
+            pane_width: 79,
+            window_width: 160,
+            pane_at_bottom: true,
+            pane_left: 81,
+            pane_top: 32,
+        });
+        r.backend_mut().partner = Some(PartnerGeometry {
+            window_id: "@1".to_owned(),
+            pane_height: 15,
+            pane_width: 79,
+            pane_left: 81,
+            pane_bottom: 30,
+        });
+
+        assert!(!r.on_sigwinch(t0, 79, 18, 14));
+        assert!(r.is_manual_override());
+        assert!(r.backend().resizes.is_empty());
+
+        // Auto-resize stays paused until explicit fit is requested.
+        assert!(!r.on_frame(t0 + Duration::from_secs(1), 79, 18, 12));
+        assert!(!r.poll(t0 + Duration::from_secs(5)));
+        assert!(r.backend().resizes.is_empty());
+
+        r.request_fit_on_next_frame();
+        assert!(r.on_frame(t0 + Duration::from_secs(6), 79, 18, 12));
+        assert_eq!(r.backend().resizes, vec![("%2".to_owned(), 12)]);
+    }
+
+    #[test]
     fn asymmetric_debounce_grows_at_150ms_and_shrinks_at_1200ms() {
         let mut r = TmuxAutoResizer::with_backend("%5", MockTmux::with_geo(standard_geo(50, 14)));
         let t0 = Duration::from_secs(1);
@@ -702,7 +1297,7 @@ mod tests {
         assert_eq!(r.backend().queries, queries_before);
 
         // Even if current pane height reports 17 on the next frame for the same
-        // (window_height=50, width=120, desired=18), dedup blocks re-sending.
+        // (available_height=50, width=120, desired=18), dedup blocks re-sending.
         assert!(!r.on_frame(t0 + Duration::from_millis(400), 120, 17, 18));
         assert!(r.next_deadline(t0 + Duration::from_millis(400)).is_none());
         assert_eq!(r.backend().resizes.len(), 1);
@@ -739,6 +1334,7 @@ mod tests {
 
         // Outer terminal grows to 140x70; tmux proportionally grew footer pane to 22.
         r.backend_mut().geometry = Some(PaneGeometry {
+            window_id: "@1".to_owned(),
             window_height: 70,
             pane_height: 22,
             window_zoomed: false,
@@ -746,6 +1342,8 @@ mod tests {
             pane_width: 140,
             window_width: 140,
             pane_at_bottom: true,
+            pane_left: 0,
+            pane_top: 48,
         });
         assert!(r.on_sigwinch(t0, 140, 22, 14));
         assert!(!r.is_manual_override());

@@ -259,7 +259,7 @@ impl Parameters {
 /// Polling interval while waiting for a newly launched session to appear on disk.
 pub const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Interval for checking whether a watched agent PID is still alive.
-pub const WATCH_PID_INTERVAL: Duration = Duration::from_millis(500);
+pub const WATCH_PID_INTERVAL: Duration = Duration::from_millis(250);
 /// Polling interval for checking whether a newer session should be hot-swapped in (`--follow`).
 pub const FOLLOW_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -271,6 +271,7 @@ pub const FOLLOW_POLL_INTERVAL: Duration = Duration::from_secs(1);
 pub struct RuntimeOptions {
     pub tmux_auto_resize: bool,
     pub tmux_pane: Option<String>,
+    pub tmux_agent_pane: Option<String>,
     pub target_log_lines: u16,
     pub watch_pid: Option<u32>,
 }
@@ -280,6 +281,7 @@ impl Default for RuntimeOptions {
         Self {
             tmux_auto_resize: false,
             tmux_pane: None,
+            tmux_agent_pane: None,
             target_log_lines: DEFAULT_TARGET_LOG_LINES,
             watch_pid: None,
         }
@@ -497,8 +499,11 @@ where
     W: io::Write,
     G: FnMut(bool) -> io::Result<Option<(Poller, Observer)>>,
 {
-    let mut resizer =
-        TmuxAutoResizer::from_env(options.tmux_auto_resize, options.tmux_pane.as_deref());
+    let mut resizer = TmuxAutoResizer::from_env_with_agent(
+        options.tmux_auto_resize,
+        options.tmux_pane.as_deref(),
+        options.tmux_agent_pane.as_deref(),
+    );
     let mut no_probe = || -> io::Result<Option<(Poller, Observer)>> { Ok(None) };
     run_core(
         terminal,
@@ -578,8 +583,11 @@ where
     F: FnMut() -> io::Result<Option<(Poller, Observer)>>,
     G: FnMut(bool) -> io::Result<Option<(Poller, Observer)>>,
 {
-    let mut resizer =
-        TmuxAutoResizer::from_env(options.tmux_auto_resize, options.tmux_pane.as_deref());
+    let mut resizer = TmuxAutoResizer::from_env_with_agent(
+        options.tmux_auto_resize,
+        options.tmux_pane.as_deref(),
+        options.tmux_agent_pane.as_deref(),
+    );
     run_core(
         terminal,
         environment,
@@ -1137,7 +1145,7 @@ mod tests {
 
     impl TmuxBackend for MockTmux {
         fn query_geometry(&mut self, _pane_id: &str) -> Option<PaneGeometry> {
-            Some(self.geo)
+            Some(self.geo.clone())
         }
 
         fn resize_pane_height(&mut self, pane_id: &str, rows: u16) -> bool {
@@ -1265,6 +1273,8 @@ mod tests {
             watch_pid: Some(4242),
             ..RuntimeOptions::default()
         };
+        assert_eq!(WATCH_PID_INTERVAL, Duration::from_millis(250));
+        assert_eq!(options.tmux_agent_pane, None);
         let mut probe = || Ok(None);
         let mut no_follow = |_| Ok(None);
 
@@ -1333,6 +1343,7 @@ mod tests {
         let options = RuntimeOptions {
             tmux_auto_resize: true,
             tmux_pane: Some("%9".to_owned()),
+            tmux_agent_pane: None,
             target_log_lines: 5,
             watch_pid: None,
         };
@@ -1340,6 +1351,7 @@ mod tests {
             "%9",
             MockTmux {
                 geo: PaneGeometry {
+                    window_id: "@1".to_owned(),
                     window_height: 50,
                     pane_height: 14,
                     window_zoomed: false,
@@ -1347,6 +1359,8 @@ mod tests {
                     pane_width: 120,
                     window_width: 120,
                     pane_at_bottom: true,
+                    pane_left: 0,
+                    pane_top: 36,
                 },
                 resizes: Vec::new(),
             },
@@ -1821,6 +1835,7 @@ mod tests {
         let options = RuntimeOptions {
             tmux_auto_resize: true,
             tmux_pane: Some("%9".to_owned()),
+            tmux_agent_pane: None,
             target_log_lines: 5,
             watch_pid: None,
         };
@@ -1828,6 +1843,7 @@ mod tests {
             "%9",
             MockTmux {
                 geo: PaneGeometry {
+                    window_id: "@1".to_owned(),
                     window_height: 50,
                     pane_height: 14,
                     window_zoomed: false,
@@ -1835,12 +1851,15 @@ mod tests {
                     pane_width: 120,
                     window_width: 120,
                     pane_at_bottom: true,
+                    pane_left: 0,
+                    pane_top: 36,
                 },
                 resizes: Vec::new(),
             },
         );
         // Simulate a user manual pane resize (pane height changed while outer window stayed 50).
         resizer.backend_mut().geo.pane_height = 18;
+        resizer.backend_mut().geo.pane_top = 32;
         resizer.on_sigwinch(Duration::ZERO, 120, 18, 14);
         assert!(
             resizer.is_manual_override(),
