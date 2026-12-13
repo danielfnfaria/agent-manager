@@ -13,7 +13,7 @@ pub const NAME: &str = "agent-monitor";
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
 pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor tmux-toggle [PANE_ID]\n       agent-monitor tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-monitor tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--color state|model|none] [--max-dots N]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
 
-pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
 pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-monitor tmux-toggle [PANE_ID]";
 
@@ -99,6 +99,8 @@ pub struct LaunchOptions {
     pub no_toggle_key: bool,
     pub popup_key: Option<String>,
     pub no_popup_key: bool,
+    pub status_key: Option<String>,
+    pub no_status_key: bool,
     pub session_name: Option<String>,
     pub log_lines: u16,
     pub tmux_status: bool,
@@ -204,8 +206,9 @@ pub fn help_text() -> String {
          \x20 tmux-toggle [PANE_ID]  toggle the agent-monitor tmux footer split for PANE_ID\n\
          \x20                        (defaults to the active tmux pane; bound to prefix + a by launch)\n\
          \x20 tmux-popup [OPTIONS]   open a floating tmux popup in boxes-only agent flow mode\n\
-         \x20                        (press `b` inside to toggle logs; bound to prefix + A by launch)\n\
+         \x20                        (press `b` inside to toggle logs; bound to prefix + A / Ctrl+b Shift+a by launch)\n\
          \x20 tmux-status [OPTIONS]  print a compact Fluxo B agent flow widget for tmux status-right\n\
+         \x20                        (enabled automatically by launch; toggle status bar with prefix + b)\n\
          \n\
          TARGET (optional): path of a .jsonl transcript / opencode.db, or a session identifier.\n\
          Without a target, observes the most recent session of the current directory.\n\
@@ -305,15 +308,23 @@ pub fn launch_help_text() -> String {
          \x20 --boxes-only         start the footer in compact boxes-only mode (logs hidden)\n\
          \x20 -w, --new-window     inside tmux, open a new window instead of splitting the current pane\n\
          \x20 --in-place, --here   inside tmux, split the current pane (default inside tmux)\n\
-         \x20 --toggle-key KEY     tmux prefix key to toggle the footer split (default: a -> prefix + a)\n\
+         \x20 --toggle-key KEY     tmux prefix key to toggle the footer split (default: a -> Ctrl+b then a)\n\
          \x20 --no-toggle-key      do not register a tmux prefix keybinding to toggle the footer\n\
-         \x20 --popup-key KEY      tmux prefix key to open the floating agent-flow popup (default: A -> prefix + A)\n\
+         \x20 --popup-key KEY      tmux prefix key to open the floating agent-flow popup (default: A -> Ctrl+b then Shift+a)\n\
          \x20 --no-popup-key       do not register a tmux prefix keybinding for the floating popup\n\
+         \x20 --status-key KEY     tmux prefix key to toggle the tmux status bar (default: b -> Ctrl+b then b)\n\
+         \x20 --no-status-key      do not register a tmux prefix keybinding to toggle the status bar\n\
          \x20 --session-name NAME  custom tmux session (outside tmux) or window (inside tmux) name\n\
          \x20 --log-lines N        target visible log lines in the footer (default {DEFAULT_LAUNCH_LOG_LINES})\n\
-         \x20 --tmux-status        keep the tmux status bar visible on new standalone sessions (hidden by default)\n\
+         \x20 --tmux-status        enable the tmux status bar with the live agent widget (default)\n\
+         \x20 --no-tmux-status     start with the tmux status bar hidden (standalone) / untouched (inside tmux)\n\
          \x20 --dry-run            print the planned tmux & agent commands without executing\n\
          \x20 -h, --help           show this help\n\
+         \n\
+         Tmux shortcuts registered automatically by launch (default tmux prefix is Ctrl+b):\n\
+         \x20 prefix + a           toggle the bottom footer pane on/off\n\
+         \x20 prefix + A           open the floating agent-flow popup (Shift+a; press `b` inside for logs, `q`/`Esc` to close)\n\
+         \x20 prefix + b           toggle the tmux status bar on/off\n\
          \n\
          Examples:\n\
          \x20 agent-monitor launch claude\n\
@@ -753,9 +764,12 @@ fn parse_launch(
     let mut no_toggle_key = false;
     let mut popup_key: Option<String> = None;
     let mut no_popup_key = false;
+    let mut status_key: Option<String> = None;
+    let mut no_status_key = false;
     let mut session_name: Option<String> = None;
     let mut log_lines: u16 = DEFAULT_LAUNCH_LOG_LINES;
-    let mut tmux_status = false;
+    let mut explicit_tmux_status = false;
+    let mut no_tmux_status = false;
     let mut dry_run = false;
     let mut agent: Option<LaunchAgent> = None;
 
@@ -792,6 +806,14 @@ fn parse_launch(
                 popup_key = Some(key);
             }
             "--no-popup-key" => no_popup_key = true,
+            "--status-key" => {
+                let key = value()?;
+                if key.trim().is_empty() {
+                    return Err(format!("--status-key cannot be empty\n{LAUNCH_USAGE}"));
+                }
+                status_key = Some(key);
+            }
+            "--no-status-key" => no_status_key = true,
             "--session-name" => {
                 let name = value()?;
                 if name.trim().is_empty() {
@@ -802,7 +824,8 @@ fn parse_launch(
             "--log-lines" => {
                 log_lines = parse_positive_u16("--log-lines", &value()?, LAUNCH_USAGE)?;
             }
-            "--tmux-status" => tmux_status = true,
+            "--tmux-status" => explicit_tmux_status = true,
+            "--no-tmux-status" => no_tmux_status = true,
             "--dry-run" => dry_run = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown launch option: {other}\n{LAUNCH_USAGE}"));
@@ -833,6 +856,17 @@ fn parse_launch(
             "--popup-key cannot be combined with --no-popup-key\n{LAUNCH_USAGE}"
         ));
     }
+    if status_key.is_some() && no_status_key {
+        return Err(format!(
+            "--status-key cannot be combined with --no-status-key\n{LAUNCH_USAGE}"
+        ));
+    }
+    if explicit_tmux_status && no_tmux_status {
+        return Err(format!(
+            "--tmux-status cannot be combined with --no-tmux-status\n{LAUNCH_USAGE}"
+        ));
+    }
+    let tmux_status = !no_tmux_status;
 
     let Some(agent) = agent else {
         return Err(format!(
@@ -863,6 +897,8 @@ fn parse_launch(
         no_toggle_key,
         popup_key,
         no_popup_key,
+        status_key,
+        no_status_key,
         session_name,
         log_lines,
         tmux_status,
@@ -1241,8 +1277,12 @@ mod tests {
         assert!(!o.new_window);
         assert_eq!(o.toggle_key, None);
         assert!(!o.no_toggle_key);
+        assert_eq!(o.popup_key, None);
+        assert!(!o.no_popup_key);
+        assert_eq!(o.status_key, None);
+        assert!(!o.no_status_key);
         assert_eq!(o.log_lines, DEFAULT_LAUNCH_LOG_LINES);
-        assert!(!o.tmux_status);
+        assert!(o.tmux_status);
         assert!(!o.dry_run);
 
         let Ok(Command::Launch(o)) = parse_args(&[
@@ -1303,11 +1343,23 @@ mod tests {
         assert_eq!(o.agent, LaunchAgent::Antigravity);
         assert_eq!(o.agent.binary_name(), "agy");
 
-        // `--tmux-status` after `<agent>` is forwarded verbatim rather than parsed as a launch option.
-        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude", "--tmux-status"]) else {
+        // `--no-tmux-status` disables status bar; after `<agent>` is forwarded verbatim.
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "--no-tmux-status", "claude"]) else {
             panic!("expected launch");
         };
         assert!(!o.tmux_status);
+        assert!(o.agent_args.is_empty());
+
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude", "--no-tmux-status"]) else {
+            panic!("expected launch");
+        };
+        assert!(o.tmux_status);
+        assert_eq!(o.agent_args, vec!["--no-tmux-status"]);
+
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude", "--tmux-status"]) else {
+            panic!("expected launch");
+        };
+        assert!(o.tmux_status);
         assert_eq!(o.agent_args, vec!["--tmux-status"]);
 
         // `--no-follow` before `<agent>` sets `no_follow = true`; after `<agent>` is forwarded.
@@ -1434,6 +1486,36 @@ mod tests {
 
         let err = parse_args(&["launch", "--popup-key", "  ", "claude"]).unwrap_err();
         assert!(err.contains("--popup-key cannot be empty"), "{err}");
+
+        // `--status-key`, `--no-status-key`, and `--tmux-status` / `--no-tmux-status` conflict.
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "--status-key", "S", "claude"]) else {
+            panic!("expected launch");
+        };
+        assert_eq!(o.status_key.as_deref(), Some("S"));
+        assert!(!o.no_status_key);
+
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "--no-status-key", "agy"]) else {
+            panic!("expected launch");
+        };
+        assert!(o.no_status_key);
+        assert_eq!(o.status_key, None);
+
+        let err =
+            parse_args(&["launch", "--status-key", "b", "--no-status-key", "claude"]).unwrap_err();
+        assert!(
+            err.contains("--status-key cannot be combined with --no-status-key"),
+            "{err}"
+        );
+
+        let err = parse_args(&["launch", "--status-key", "  ", "claude"]).unwrap_err();
+        assert!(err.contains("--status-key cannot be empty"), "{err}");
+
+        let err =
+            parse_args(&["launch", "--tmux-status", "--no-tmux-status", "claude"]).unwrap_err();
+        assert!(
+            err.contains("--tmux-status cannot be combined with --no-tmux-status"),
+            "{err}"
+        );
     }
 
     #[test]

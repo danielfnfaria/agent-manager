@@ -92,17 +92,28 @@ agent-monitor launch -w claude                   # inside tmux: open a new windo
 agent-monitor launch --toggle-key M-m claude     # customize the tmux prefix keybinding to toggle the footer
 ```
 
-- **Outside tmux**: creates a dedicated tmux session sized to your terminal, hides its tmux status bar (`status off`, session-scoped — pass `--tmux-status` to keep it visible), and attaches to it.
-- **Inside tmux**: splits the current pane in place by default (staying in the current window without modifying your session's tmux status bar); pass `-w` / `--new-window` to open a new tmux window instead (`--in-place` / `--here` remains accepted as an explicit alias).
+- **Outside tmux**: creates a dedicated tmux session sized to your terminal, enables its tmux status bar with the live agent widget (session-scoped — pass `--no-tmux-status` to start with it hidden), and attaches to it.
+- **Inside tmux**: splits the current pane in place by default and enables the session's tmux status bar widget (pass `-w` / `--new-window` to open a new tmux window instead; `--in-place` / `--here` remains accepted as an explicit alias; pass `--no-tmux-status` to leave your session status bar untouched).
 - **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
-- **Runtime footer toggle (`prefix + a`)**: `launch` binds `prefix + a` (customizable via `--toggle-key KEY`, or disabled via `--no-toggle-key`; the default key is only bound when unbound or already pointing to `agent-monitor tmux-toggle`, never clobbering an existing user binding) to `agent-monitor tmux-toggle "#{pane_id}"`. Press `prefix + a` from either the agent pane or the footer pane to hide/restore the footer split cleanly — and on any ordinary tmux pane it toggles an ad-hoc footer watching that pane's working directory.
-- **Floating agent-flow popup (`prefix + A`)**: `launch` also binds `prefix + A` (customizable via `--popup-key KEY`, or disabled via `--no-popup-key`; same non-clobbering guard) to `agent-monitor tmux-popup -c "#{client_name}" "#{pane_id}"`. Opens a floating borderless tmux popup (`85%` × `55%` by default, configurable via `-W`/`-H`) in **`--boxes-only`** mode showing only the live agent flow — press `b` inside the popup at any time to reveal the event log, or `q`/`Esc` to dismiss without reflowing the agent pane.
-- **Tmux status bar widget (`agent-monitor tmux-status`, Fluxo B)**: prints a compact, read-only one-line agent flow for `status-right` (e.g. `agy ◉┈●●○`, `claude ◉┈●✕○`, `agy ○┈○○○`) — `◉` root busy, `●` sub-agent running, `○` idle/done, `✕` interrupted, `?` unknown, `┈` depth connector, printing nothing when no session exists for the pane's project. Supports `--color state|model|none` and `--max-dots N` (default 8, prioritizing running/interrupted agents before `+N` overflow).
 
-To enable the floating popup and status bar widget on every tmux pane (even without `agent-monitor launch`), add to `~/.tmux.conf`:
+#### Tmux shortcuts registered automatically by `launch`
+
+All three shortcuts use your tmux **prefix** (`Ctrl+b` by default — press `Ctrl+b`, release both keys, then press the key below). Default keys are only bound when unbound or already pointing to `agent-monitor`, never clobbering an existing user binding:
+
+| Shortcut (default tmux prefix = `Ctrl+b`) | Action | Customize / Disable |
+| --- | --- | --- |
+| `prefix + a` (`Ctrl+b` then `a`) | Toggle the bottom footer monitor split on/off (also works on any ordinary tmux pane) | `--toggle-key KEY` / `--no-toggle-key` |
+| `prefix + A` (`Ctrl+b` then `Shift+a`) | Open the **floating agent-flow popup** (`--boxes-only`; press `b` inside for logs, `q` or `Esc` to close) | `--popup-key KEY` / `--no-popup-key` |
+| `prefix + b` (`Ctrl+b` then `b`) | Toggle the **tmux status bar** on/off for the current session | `--status-key KEY` / `--no-status-key` |
+
+- **Floating agent-flow popup (`prefix + A` / `agent-monitor tmux-popup`)**: press `Ctrl+b` then `Shift+a` from any pane after `launch` (or run `agent-monitor tmux-popup` directly inside tmux). Opens a floating borderless tmux popup (`85%` × `55%` by default, configurable via `-W`/`-H`) in **`--boxes-only`** mode showing only the live agent flow — press `b` inside the popup at any time to reveal the event log, or `q`/`Esc` to dismiss without reflowing the agent pane.
+- **Tmux status bar widget (`agent-monitor tmux-status`, Fluxo B)**: enabled automatically on `launch` (with `status-interval 2`, session-scoped; hide/show any time with `prefix + b`, or start hidden with `--no-tmux-status`). Renders a compact, read-only one-line agent flow on `status-right` (e.g. `agy ◉┈●●○`, `claude ◉┈●✕○`, `agy ○┈○○○`) — `◉` root busy, `●` sub-agent running, `○` idle/done, `✕` interrupted, `?` unknown, `┈` depth connector, printing nothing when no session exists for the pane's project. Supports `--color state|model|none` and `--max-dots N` (default 8, prioritizing running/interrupted agents before `+N` overflow).
+
+To enable the floating popup, status bar widget, and status bar toggle on **every** tmux session (even without running `agent-monitor launch`), add to `~/.tmux.conf`:
 
 ```tmux
 bind-key A run-shell -b 'agent-monitor tmux-popup -c "#{client_name}" "#{pane_id}"'
+bind-key b if-shell -F '#{==:#{status},off}' 'set-option status on' 'set-option status off'
 set -g status-interval 2
 set -ag status-right ' #(agent-monitor tmux-status --pane "#{pane_id}" --project "#{pane_current_path}") '
 ```

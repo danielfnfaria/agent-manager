@@ -111,7 +111,12 @@ fn launch_help_and_usage_errors() {
         "--in-place",
         "--toggle-key",
         "--no-toggle-key",
+        "--popup-key",
+        "--no-popup-key",
+        "--status-key",
+        "--no-status-key",
         "--tmux-status",
+        "--no-tmux-status",
         "--dry-run",
     ] {
         assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
@@ -196,17 +201,32 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("--wait"), "{text}");
     assert!(text.contains("toggle_key: prefix + a"), "{text}");
     assert!(text.contains("bind-key -T prefix a run-shell -b"), "{text}");
-    // Outside tmux hides the tmux status bar on the new session before splitting the footer.
+    assert!(text.contains("popup_key: prefix + A"), "{text}");
+    assert!(text.contains("status_key: prefix + b"), "{text}");
+    assert!(
+        text.contains("bind-key -T prefix b if-shell -F '#{==:#{status},off}' 'set-option status on' 'set-option status off'"),
+        "{text}"
+    );
+    // Outside tmux enables the tmux status bar and live widget by default before splitting the footer.
     let status_line = text
         .lines()
         .find(|line| line.starts_with("tmux status:"))
         .unwrap_or_else(|| panic!("expected tmux status line in:\n{text}"));
     assert!(
-        status_line.contains("set-option -t '<session_id>' status off"),
+        status_line.contains("set-option -t '<session_id>' status on"),
         "{status_line}"
     );
     assert!(!status_line.contains(" -g "), "{status_line}");
     assert!(!status_line.contains(" -s "), "{status_line}");
+    let widget_line = text
+        .lines()
+        .find(|line| line.starts_with("tmux status widget:"))
+        .unwrap_or_else(|| panic!("expected tmux status widget line in:\n{text}"));
+    assert!(
+        widget_line.contains("set-option -t '<session_id>' status-interval 2"),
+        "{widget_line}"
+    );
+    assert!(widget_line.contains("tmux-status --pane"), "{widget_line}");
     let create_pos = text.find("tmux create:").unwrap();
     let status_pos = text.find("tmux status:").unwrap();
     let footer_pos = text.find("tmux footer:").unwrap();
@@ -215,9 +235,9 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         "expected tmux status between create and footer:\n{text}"
     );
 
-    // Outside tmux with `--tmux-status`: omits `status off`.
+    // Outside tmux with `--no-tmux-status`: hides status bar on standalone session.
     let output = binary()
-        .args(["launch", "--dry-run", "--tmux-status", "claude"])
+        .args(["launch", "--dry-run", "--no-tmux-status", "claude"])
         .current_dir(&proj_dir)
         .env("PATH", &bin_dir)
         .env("HOME", tmp.path())
@@ -230,16 +250,20 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         text.contains("outside-tmux (new-session + attach)"),
         "{text}"
     );
-    assert!(!text.contains("tmux status:"), "{text}");
-    assert!(!text.contains("status off"), "{text}");
+    assert!(
+        text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
+    assert!(!text.contains("tmux status widget:"), "{text}");
 
-    // `--no-follow`, `--no-toggle-key`, and `--toggle-key` reflect cleanly in dry-run output.
+    // `--no-follow`, `--no-toggle-key`, `--no-status-key`, and custom keys reflect cleanly in dry-run output.
     let output = binary()
         .args([
             "launch",
             "--dry-run",
             "--no-follow",
             "--no-toggle-key",
+            "--no-status-key",
             "claude",
         ])
         .current_dir(&proj_dir)
@@ -259,9 +283,18 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         "expected --no-follow to omit --follow from footer:\n{footer_line}"
     );
     assert!(text.contains("toggle_key: disabled"), "{text}");
+    assert!(text.contains("status_key: disabled"), "{text}");
 
     let output = binary()
-        .args(["launch", "--dry-run", "--toggle-key", "M-m", "claude"])
+        .args([
+            "launch",
+            "--dry-run",
+            "--toggle-key",
+            "M-m",
+            "--status-key",
+            "S",
+            "claude",
+        ])
         .current_dir(&proj_dir)
         .env("PATH", &bin_dir)
         .env("HOME", tmp.path())
@@ -275,6 +308,8 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         text.contains("bind-key -T prefix M-m run-shell -b"),
         "{text}"
     );
+    assert!(text.contains("status_key: prefix + S"), "{text}");
+    assert!(text.contains("bind-key -T prefix S if-shell -F"), "{text}");
 
     // Inside tmux: agy defaults to in-place split (same window) and --wait-new.
     let output = binary()
@@ -305,10 +340,17 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("--boxes-only"), "{text}");
     assert!(!text.contains("--logs"), "{text}");
     assert!(!text.contains("--tmux-auto-resize"), "{text}");
-    assert!(!text.contains("tmux status:"), "{text}");
-    assert!(!text.contains("status off"), "{text}");
+    assert!(
+        text.contains("set-option -t '<session_id>' status on"),
+        "{text}"
+    );
+    assert!(text.contains("tmux status widget:"), "{text}");
+    assert!(
+        !text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
 
-    // Inside tmux with `-w` / `--new-window`: opens a new tmux window.
+    // Inside tmux with `-w` / `--new-window`: opens a new tmux window and enables status widget.
     let output = binary()
         .args(["launch", "--dry-run", "-w", "agy"])
         .current_dir(&proj_dir)
@@ -322,14 +364,21 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("inside-tmux (new-window)"), "{text}");
     assert!(text.contains("tmux create:"), "{text}");
     assert!(text.contains("new-window"), "{text}");
-    assert!(!text.contains("tmux status:"), "{text}");
-    assert!(!text.contains("status off"), "{text}");
+    assert!(
+        text.contains("set-option -t '<session_id>' status on"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
 
-    // Inside tmux with explicit `--in-place`: still accepted as alias for in-place mode.
+    // Inside tmux with `--no-tmux-status` and explicit `--in-place`: leaves session status untouched.
     let output = binary()
         .args([
             "launch",
             "--dry-run",
+            "--no-tmux-status",
             "--in-place",
             "opencode",
             "-s",
@@ -349,7 +398,11 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     );
     assert!(text.contains("ExplicitSession(\"ses_42\")"), "{text}");
     assert!(!text.contains("tmux status:"), "{text}");
-    assert!(!text.contains("status off"), "{text}");
+    assert!(!text.contains("tmux status widget:"), "{text}");
+    assert!(
+        !text.contains("set-option -t '<session_id>' status off"),
+        "{text}"
+    );
 
     // Missing agent binary fails with clear error (exit 1).
     let empty_bin = tmp.path().join("empty_bin");
@@ -1018,6 +1071,19 @@ case "$1" in
       "#{pane_dead}")
         printf '0\n'
         ;;
+      "#{session_id}")
+        printf '$4\n'
+        ;;
+    esac
+    ;;
+  show-options)
+    case "$*" in
+      *"status-right-length"*)
+        printf '40\n'
+        ;;
+      *"status-right"*)
+        printf '%%H:%%M\n'
+        ;;
     esac
     ;;
   new-window)
@@ -1090,6 +1156,22 @@ exit 0
         "{log}"
     );
     assert!(log.contains("bind-key -T prefix a run-shell -b"), "{log}");
+    assert!(log.contains("bind-key -T prefix A run-shell -b"), "{log}");
+    assert!(
+        log.contains("bind-key -T prefix b if-shell -F #{==:#{status},off} set-option status on set-option status off"),
+        "{log}"
+    );
+    assert!(log.contains("set-option -t $4 status on"), "{log}");
+    assert!(log.contains("set-option -t $4 status-interval 2"), "{log}");
+    assert!(
+        log.contains("set-option -t $4 status-right %H:%M #("),
+        "{log}"
+    );
+    assert!(log.contains("tmux-status --pane"), "{log}");
+    assert!(
+        log.contains("set-option -t $4 status-right-length 80"),
+        "{log}"
+    );
 
     // 2. Inside tmux `-w` (`new-window`) when user already bound `prefix + a`:
     //    never clobbers user's binding, and never installs `pane-exited` hooks (even with `-H 12`).
