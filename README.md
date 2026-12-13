@@ -40,8 +40,8 @@ agent-monitor launch --height 12 claude -- --resume <session-id>
 agent-monitor launch --in-place claude           # inside tmux: split current pane instead of new window
 ```
 
-- **Outside tmux**: creates a dedicated tmux session sized to your terminal and attaches to it.
-- **Inside tmux**: opens a clean new window by default (pass `--in-place` / `--here` to split the current pane).
+- **Outside tmux**: creates a dedicated tmux session sized to your terminal, hides its tmux status bar (`status off`, session-scoped — pass `--tmux-status` to keep it visible), and attaches to it.
+- **Inside tmux**: opens a clean new window by default (pass `--in-place` / `--here` to split the current pane) without modifying your session's tmux status bar.
 - **Layout & sizing**: starts in barless log view (`--logs`) with dynamic height auto-fitting (`--tmux-auto-resize`); pass `--boxes-only` for compact boxes-only view, or `-H N` / `--height N` / `--no-auto-resize` for a fixed footer height.
 - **Session binding**: assigns a fresh `--session-id` UUID for new `claude` sessions, extracts explicit resume/session IDs when provided, and uses pre-launch snapshot + `--wait-new` correlation for fresh `agy` / `opencode` sessions (100% read-only, no temp files).
 - **Clean lifecycle**: closing the agent auto-closes the footer split cleanly; closing the footer (`q`) leaves the running agent intact. Run `agent-monitor launch --help` for all options.

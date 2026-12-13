@@ -13,7 +13,7 @@ pub const NAME: &str = "agent-monitor";
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
 pub const USAGE: &str = "usage: agent-monitor [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--stats] [TARGET]\n       agent-monitor launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-monitor --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-monitor --help | --version";
 
-pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--boxes-only] [--in-place|--here] [--session-name NAME] [--log-lines N] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+pub const LAUNCH_USAGE: &str = "usage: agent-monitor launch [-H|--height N] [--no-auto-resize] [--boxes-only] [--in-place|--here] [--session-name NAME] [--log-lines N] [--tmux-status] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
 
 /// Default number of visible log lines in the tmux footer.
 pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
@@ -83,6 +83,7 @@ pub struct LaunchOptions {
     pub in_place: bool,
     pub session_name: Option<String>,
     pub log_lines: u16,
+    pub tmux_status: bool,
     pub dry_run: bool,
 }
 
@@ -236,6 +237,7 @@ pub fn launch_help_text() -> String {
          \x20 --in-place, --here   inside tmux, split the current pane instead of opening a new window\n\
          \x20 --session-name NAME  custom tmux session (outside tmux) or window (inside tmux) name\n\
          \x20 --log-lines N        target visible log lines in the footer (default {DEFAULT_LAUNCH_LOG_LINES})\n\
+         \x20 --tmux-status        keep the tmux status bar visible on new standalone sessions (hidden by default)\n\
          \x20 --dry-run            print the planned tmux & agent commands without executing\n\
          \x20 -h, --help           show this help\n\
          \n\
@@ -419,6 +421,7 @@ fn parse_launch(
     let mut in_place = false;
     let mut session_name: Option<String> = None;
     let mut log_lines: u16 = DEFAULT_LAUNCH_LOG_LINES;
+    let mut tmux_status = false;
     let mut dry_run = false;
     let mut agent: Option<LaunchAgent> = None;
 
@@ -447,6 +450,7 @@ fn parse_launch(
             "--log-lines" => {
                 log_lines = parse_positive_u16("--log-lines", &value()?, LAUNCH_USAGE)?;
             }
+            "--tmux-status" => tmux_status = true,
             "--dry-run" => dry_run = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown launch option: {other}\n{LAUNCH_USAGE}"));
@@ -487,6 +491,7 @@ fn parse_launch(
         in_place,
         session_name,
         log_lines,
+        tmux_status,
         dry_run,
     }))
 }
@@ -660,6 +665,7 @@ mod tests {
             "--in-place",
             "--session-name",
             "--log-lines",
+            "--tmux-status",
             "--dry-run",
         ] {
             assert!(lhelp.contains(expected), "launch help missing {expected:?}");
@@ -839,6 +845,7 @@ mod tests {
         assert!(!o.boxes_only);
         assert!(!o.in_place);
         assert_eq!(o.log_lines, DEFAULT_LAUNCH_LOG_LINES);
+        assert!(!o.tmux_status);
         assert!(!o.dry_run);
 
         let Ok(Command::Launch(o)) = parse_args(&[
@@ -851,6 +858,7 @@ mod tests {
             "dev",
             "--log-lines",
             "4",
+            "--tmux-status",
             "--dry-run",
             "agy",
             "--",
@@ -867,6 +875,7 @@ mod tests {
         assert!(o.in_place);
         assert_eq!(o.session_name.as_deref(), Some("dev"));
         assert_eq!(o.log_lines, 4);
+        assert!(o.tmux_status);
         assert!(o.dry_run);
         assert_eq!(
             o.agent_args,
@@ -896,6 +905,13 @@ mod tests {
         };
         assert_eq!(o.agent, LaunchAgent::Antigravity);
         assert_eq!(o.agent.binary_name(), "agy");
+
+        // `--tmux-status` after `<agent>` is forwarded verbatim rather than parsed as a launch option.
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "claude", "--tmux-status"]) else {
+            panic!("expected launch");
+        };
+        assert!(!o.tmux_status);
+        assert_eq!(o.agent_args, vec!["--tmux-status"]);
     }
 
     #[test]

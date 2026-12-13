@@ -106,6 +106,7 @@ fn launch_help_and_usage_errors() {
         "--height",
         "--boxes-only",
         "--in-place",
+        "--tmux-status",
         "--dry-run",
     ] {
         assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
@@ -164,6 +165,42 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("--logs"), "{text}");
     assert!(text.contains("--tmux-auto-resize"), "{text}");
     assert!(text.contains("--wait"), "{text}");
+    // Outside tmux hides the tmux status bar on the new session before splitting the footer.
+    let status_line = text
+        .lines()
+        .find(|line| line.starts_with("tmux status:"))
+        .unwrap_or_else(|| panic!("expected tmux status line in:\n{text}"));
+    assert!(
+        status_line.contains("set-option -t '<session_id>' status off"),
+        "{status_line}"
+    );
+    assert!(!status_line.contains(" -g "), "{status_line}");
+    assert!(!status_line.contains(" -s "), "{status_line}");
+    let create_pos = text.find("tmux create:").unwrap();
+    let status_pos = text.find("tmux status:").unwrap();
+    let footer_pos = text.find("tmux footer:").unwrap();
+    assert!(
+        create_pos < status_pos && status_pos < footer_pos,
+        "expected tmux status between create and footer:\n{text}"
+    );
+
+    // Outside tmux with `--tmux-status`: omits `status off`.
+    let output = binary()
+        .args(["launch", "--dry-run", "--tmux-status", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("outside-tmux (new-session + attach)"),
+        "{text}"
+    );
+    assert!(!text.contains("tmux status:"), "{text}");
+    assert!(!text.contains("status off"), "{text}");
 
     // Inside tmux: agy defaults to new-window and --wait-new.
     let output = binary()
@@ -190,6 +227,8 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("--boxes-only"), "{text}");
     assert!(!text.contains("--logs"), "{text}");
     assert!(!text.contains("--tmux-auto-resize"), "{text}");
+    assert!(!text.contains("tmux status:"), "{text}");
+    assert!(!text.contains("status off"), "{text}");
 
     // Inside tmux with --in-place: opencode uses in-place mode.
     let output = binary()
@@ -214,6 +253,8 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
         "{text}"
     );
     assert!(text.contains("ExplicitSession(\"ses_42\")"), "{text}");
+    assert!(!text.contains("tmux status:"), "{text}");
+    assert!(!text.contains("status off"), "{text}");
 
     // Missing agent binary fails with clear error (exit 1).
     let empty_bin = tmp.path().join("empty_bin");

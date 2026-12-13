@@ -512,6 +512,20 @@ pub fn build_new_session_args(
     args
 }
 
+/// Builds the tmux `set-option` arguments to hide the status bar for a single session.
+///
+/// Uses session-scoped `-t <session_id>` with no `-g` or `-s` flag so global and
+/// server options remain untouched.
+pub fn build_hide_status_args(session_id: &str) -> Vec<String> {
+    vec![
+        "set-option".to_owned(),
+        "-t".to_owned(),
+        session_id.to_owned(),
+        "status".to_owned(),
+        "off".to_owned(),
+    ]
+}
+
 /// Builds the tmux `new-window` arguments (default when already inside `$TMUX`).
 pub fn build_new_window_args(
     window_name: &str,
@@ -793,6 +807,13 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
                 &plan.agent_args,
             );
             println!("tmux create: {}", format_shell_preview(&tmux_bin, &create));
+            if !opts.tmux_status {
+                let hide_status = build_hide_status_args("<session_id>");
+                println!(
+                    "tmux status: {}",
+                    format_shell_preview(&tmux_bin, &hide_status)
+                );
+            }
         } else if !opts.in_place {
             let create = build_new_window_args(
                 &window_name,
@@ -1004,6 +1025,13 @@ fn run_new_session(
         return Err(format!("unexpected tmux new-session output: {created:?}"));
     };
     let agent_pid = parts.next().and_then(|s| s.parse::<u32>().ok());
+    // Hide the tmux status bar on standalone sessions before splitting the footer so the
+    // window gets the full terminal height; session-scoped `-t <session_id>` only.
+    if !ctx.opts.tmux_status {
+        let hide_status = build_hide_status_args(session_id);
+        let hide_refs: Vec<&str> = hide_status.iter().map(String::as_str).collect();
+        run_tmux_quiet(ctx.tmux_bin, &hide_refs);
+    }
     let initial_height = compute_initial_height(ctx.opts, size.1);
 
     if let Err(err) = wire_footer_and_hooks(ctx, window_id, agent_pane, agent_pid, initial_height) {
@@ -1158,6 +1186,7 @@ mod tests {
             in_place: false,
             session_name: None,
             log_lines: 5,
+            tmux_status: false,
             dry_run: false,
         }
     }
@@ -1519,6 +1548,12 @@ mod tests {
             spaced,
             "run-shell -b '\"/opt/my tools/tmux\" kill-pane -t %12 >/dev/null 2>&1 || true'"
         );
+
+        // Session-scoped status bar hide uses `-t <session_id>` with no `-g` or `-s`.
+        let hide_status = build_hide_status_args("$7");
+        assert_eq!(hide_status, vec!["set-option", "-t", "$7", "status", "off"]);
+        assert!(!hide_status.contains(&"-g".to_owned()));
+        assert!(!hide_status.contains(&"-s".to_owned()));
     }
 
     #[test]
