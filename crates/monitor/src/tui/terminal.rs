@@ -622,6 +622,55 @@ fn poll_timeout_ms(wait_for: Duration) -> libc::c_int {
     rounded.max(1).min(libc::c_int::MAX as u128) as libc::c_int
 }
 
+#[cfg(unix)]
+enum PollStdin {
+    Ready(libc::c_short),
+    Timeout,
+    Interrupted,
+}
+
+#[cfg(unix)]
+enum ReadOutcome {
+    Ready(Option<Input>),
+    Continue,
+}
+
+#[cfg(unix)]
+fn has_terminal_hangup(revents: libc::c_short) -> bool {
+    revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
+#[cfg(unix)]
+fn take_pending_resize() -> io::Result<Option<Input>> {
+    if RESIZE_RECEIVED.swap(false, Ordering::SeqCst) {
+        let (width, height) = terminal_size()?;
+        return Ok(Some(Input::Resized { width, height }));
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn poll_stdin(timeout_ms: libc::c_int) -> io::Result<PollStdin> {
+    let mut pfd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a valid pointer to 1 `pollfd` struct.
+    let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    if ready < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            return Ok(PollStdin::Interrupted);
+        }
+        return Err(err);
+    }
+    if ready == 0 {
+        return Ok(PollStdin::Timeout);
+    }
+    Ok(PollStdin::Ready(pfd.revents))
+}
+
 /// The loop's environment over the real terminal and the real clock.
 pub struct RealEnvironment {
     start: Instant,
@@ -648,6 +697,56 @@ impl RealEnvironment {
             "terminal input closed",
         ))
     }
+
+    #[cfg(unix)]
+    fn read_stdin_input(
+        &mut self,
+        revents: libc::c_short,
+        limit: Duration,
+        deadline: Instant,
+    ) -> io::Result<ReadOutcome> {
+        let mut buf = [0u8; 1024];
+        // SAFETY: `buf` is valid writable memory of length `buf.len()`.
+        let n = unsafe {
+            libc::read(
+                libc::STDIN_FILENO,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                buf.len(),
+            )
+        };
+        if n > 0 {
+            self.parser.feed(&buf[..n as usize]);
+            if let Some(input) = self.parser.next_event() {
+                return Ok(ReadOutcome::Ready(Some(input)));
+            }
+            if limit.is_zero() {
+                return Ok(ReadOutcome::Ready(self.parser.flush_pending_esc()));
+            }
+            return Ok(ReadOutcome::Continue);
+        }
+        if n == 0 {
+            return self.on_terminal_eof().map(ReadOutcome::Ready);
+        }
+        let err = io::Error::last_os_error();
+        match err.kind() {
+            io::ErrorKind::Interrupted => Ok(ReadOutcome::Continue),
+            io::ErrorKind::WouldBlock => {
+                if has_terminal_hangup(revents) {
+                    return self.on_terminal_eof().map(ReadOutcome::Ready);
+                }
+                if Instant::now() >= deadline {
+                    return Ok(ReadOutcome::Ready(None));
+                }
+                Ok(ReadOutcome::Continue)
+            }
+            _ => {
+                if self.signal().is_some() {
+                    return Ok(ReadOutcome::Ready(None));
+                }
+                Err(err)
+            }
+        }
+    }
 }
 
 impl Default for RealEnvironment {
@@ -673,9 +772,8 @@ impl Environment for RealEnvironment {
         if let Some(input) = self.parser.next_event() {
             return Ok(Some(input));
         }
-        if RESIZE_RECEIVED.swap(false, Ordering::SeqCst) {
-            let (width, height) = terminal_size()?;
-            return Ok(Some(Input::Resized { width, height }));
+        if let Some(resize) = take_pending_resize()? {
+            return Ok(Some(resize));
         }
 
         let deadline = Instant::now() + limit;
@@ -684,17 +782,13 @@ impl Environment for RealEnvironment {
             if self.signal().is_some() {
                 return Ok(None);
             }
-            if RESIZE_RECEIVED.swap(false, Ordering::SeqCst) {
-                let (width, height) = terminal_size()?;
-                return Ok(Some(Input::Resized { width, height }));
+            if let Some(resize) = take_pending_resize()? {
+                return Ok(Some(resize));
             }
 
             let remaining = deadline.saturating_duration_since(Instant::now());
             if !first_attempt && remaining.is_zero() {
-                if let Some(input) = self.parser.flush_pending_esc() {
-                    return Ok(Some(input));
-                }
-                return Ok(None);
+                return Ok(self.parser.flush_pending_esc());
             }
             first_attempt = false;
 
@@ -703,80 +797,27 @@ impl Environment for RealEnvironment {
             } else {
                 remaining
             };
-            let timeout_ms = poll_timeout_ms(wait_for);
-
-            let mut pfd = libc::pollfd {
-                fd: libc::STDIN_FILENO,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: `pfd` is a valid pointer to 1 `pollfd` struct.
-            let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-            if ready < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err);
-            }
-            if ready == 0 {
-                if let Some(input) = self.parser.flush_pending_esc() {
-                    return Ok(Some(input));
-                }
-                if Instant::now() >= deadline {
-                    return Ok(None);
-                }
-                continue;
-            }
-
-            if pfd.revents & libc::POLLIN != 0 {
-                let mut buf = [0u8; 1024];
-                // SAFETY: `buf` is valid writable memory of length `buf.len()`.
-                let n = unsafe {
-                    libc::read(
-                        libc::STDIN_FILENO,
-                        buf.as_mut_ptr().cast::<libc::c_void>(),
-                        buf.len(),
-                    )
-                };
-                if n > 0 {
-                    self.parser.feed(&buf[..n as usize]);
-                    if let Some(input) = self.parser.next_event() {
+            let revents = match poll_stdin(poll_timeout_ms(wait_for))? {
+                PollStdin::Interrupted => continue,
+                PollStdin::Timeout => {
+                    if let Some(input) = self.parser.flush_pending_esc() {
                         return Ok(Some(input));
                     }
-                    if limit.is_zero() {
-                        if let Some(input) = self.parser.flush_pending_esc() {
-                            return Ok(Some(input));
-                        }
+                    if Instant::now() >= deadline {
                         return Ok(None);
                     }
                     continue;
                 }
-                if n == 0 {
-                    return self.on_terminal_eof();
-                }
-                let err = io::Error::last_os_error();
-                match err.kind() {
-                    io::ErrorKind::Interrupted => continue,
-                    io::ErrorKind::WouldBlock => {
-                        if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-                            return self.on_terminal_eof();
-                        }
-                        if Instant::now() >= deadline {
-                            return Ok(None);
-                        }
-                        continue;
-                    }
-                    _ => {
-                        if self.signal().is_some() {
-                            return Ok(None);
-                        }
-                        return Err(err);
-                    }
+                PollStdin::Ready(revents) => revents,
+            };
+
+            if revents & libc::POLLIN != 0 {
+                match self.read_stdin_input(revents, limit, deadline)? {
+                    ReadOutcome::Ready(input) => return Ok(input),
+                    ReadOutcome::Continue => continue,
                 }
             }
-
-            if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+            if has_terminal_hangup(revents) {
                 return self.on_terminal_eof();
             }
         }

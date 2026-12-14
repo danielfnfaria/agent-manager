@@ -15,9 +15,9 @@ use super::graph::{Graph, Stage, sanitize};
 use super::keys::SHORTCUTS;
 use super::swarm_art::{
     CLAUDE_LEAD_PALETTE, GOOGLE_CREATURE_PALETTE, MascotKind, OPENCODE_LEAD_PALETTE, PaletteKey,
-    PixelCell, QUEEN_PALETTE, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, STOPPED_COLOR, SpriteKey,
-    SpritePlacement, SpriteVariant, WORKING_GREEN, active_mascot, is_swarm_worker, monster_palette,
-    octopus_palette, render_claude_corner_logo, render_google_corner_logo,
+    PixelCell, QUEEN_PALETTE, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, STOPPED_COLOR, SpriteGlyph,
+    SpriteKey, SpritePlacement, SpriteVariant, WORKING_GREEN, active_mascot, is_swarm_worker,
+    monster_palette, octopus_palette, render_claude_corner_logo, render_google_corner_logo,
     render_opencode_corner_logo, robot_palette, worker_label, worker_palette,
 };
 use super::theme::{self, Family, Role, Theme};
@@ -456,87 +456,90 @@ fn family_name(f: Family) -> &'static str {
 /// shows the mascot lead & agent status legend instead.
 fn legend_line(i: &Snapshot, cols: usize) -> (String, Vec<Segment>) {
     match active_mascot(i) {
-        Some(MascotKind::Bee) => {
-            let mut working = 0usize;
-            let mut waiting = 0usize;
-            let mut stopped = 0usize;
-            for a in i.tree.agents().filter(|a| is_swarm_worker(a)) {
-                match a.state {
-                    AgentState::Running => working += 1,
-                    AgentState::Completed => waiting += 1,
-                    AgentState::Interrupted => stopped += 1,
-                    AgentState::Unknown => {}
-                }
-            }
-            let mut l = LineBuilder::new();
-            l.fixed_colored("♛ coordinator", Role::Session, QUEEN_PALETTE.accent)
-                .fixed("   ")
-                .fixed_colored(
-                    &format!("● {working} working"),
-                    if working > 0 {
-                        Role::Running
-                    } else {
-                        Role::Dim
-                    },
-                    if working > 0 {
-                        WORKING_GREEN
-                    } else {
-                        SLEEP_MUTED
-                    },
-                )
-                .fixed("   ")
-                .fixed_colored(&format!("○ {waiting} waiting"), Role::Dim, SLEEP_MUTED);
-            if stopped > 0 {
-                l.fixed("   ").fixed_colored(
-                    &format!("× {stopped} stopped"),
-                    Role::Error,
-                    STOPPED_COLOR,
-                );
-            }
-            return l.up_to_with_segments(cols);
+        Some(MascotKind::Bee) => bee_legend_line(i, cols),
+        Some(kind @ (MascotKind::Octopus | MascotKind::Robot)) => {
+            mascot_lead_legend_line(i, kind, cols)
         }
-        Some(MascotKind::Octopus | MascotKind::Robot) => {
-            let c = i.counts;
-            let (lead_text, lead_color) = match active_mascot(i) {
-                Some(MascotKind::Robot) => ("♛ opencode", OPENCODE_LEAD_PALETTE.accent),
-                _ => ("♛ claude", CLAUDE_LEAD_PALETTE.body),
-            };
-            let mut l = LineBuilder::new();
-            l.fixed_colored(lead_text, Role::Session, lead_color)
-                .fixed("   ")
-                .fixed_colored(
-                    &format!("● {} working", c.running),
-                    if c.running > 0 {
-                        Role::Running
-                    } else {
-                        Role::Dim
-                    },
-                    if c.running > 0 {
-                        WORKING_GREEN
-                    } else {
-                        SLEEP_MUTED
-                    },
-                )
-                .fixed("   ")
-                .fixed_colored(&format!("✓ {} done", c.completed), Role::Done, SLEEP_MUTED);
-            if c.interrupted > 0 {
-                l.fixed("   ").fixed_colored(
-                    &format!("× {} stopped", c.interrupted),
-                    Role::Error,
-                    STOPPED_COLOR,
-                );
-            }
-            if c.unknown > 0 {
-                l.fixed("   ").fixed_colored(
-                    &format!("? {} unknown", c.unknown),
-                    Role::Dim,
-                    SLEEP_MUTED,
-                );
-            }
-            return l.up_to_with_segments(cols);
-        }
-        None => {}
+        None => family_legend_line(i, cols),
     }
+}
+
+fn bee_legend_line(i: &Snapshot, cols: usize) -> (String, Vec<Segment>) {
+    let mut working = 0usize;
+    let mut waiting = 0usize;
+    let mut stopped = 0usize;
+    for a in i.tree.agents().filter(|a| is_swarm_worker(a)) {
+        match a.state {
+            AgentState::Running => working += 1,
+            AgentState::Completed => waiting += 1,
+            AgentState::Interrupted => stopped += 1,
+            AgentState::Unknown => {}
+        }
+    }
+    let mut l = LineBuilder::new();
+    l.fixed_colored("♛ coordinator", Role::Session, QUEEN_PALETTE.accent)
+        .fixed("   ")
+        .fixed_colored(
+            &format!("● {working} working"),
+            if working > 0 {
+                Role::Running
+            } else {
+                Role::Dim
+            },
+            if working > 0 {
+                WORKING_GREEN
+            } else {
+                SLEEP_MUTED
+            },
+        )
+        .fixed("   ")
+        .fixed_colored(&format!("○ {waiting} waiting"), Role::Dim, SLEEP_MUTED);
+    if stopped > 0 {
+        l.fixed("   ")
+            .fixed_colored(&format!("× {stopped} stopped"), Role::Error, STOPPED_COLOR);
+    }
+    l.up_to_with_segments(cols)
+}
+
+fn mascot_lead_legend_line(i: &Snapshot, kind: MascotKind, cols: usize) -> (String, Vec<Segment>) {
+    let c = i.counts;
+    let (lead_text, lead_color) = match kind {
+        MascotKind::Robot => ("♛ opencode", OPENCODE_LEAD_PALETTE.accent),
+        _ => ("♛ claude", CLAUDE_LEAD_PALETTE.body),
+    };
+    let mut l = LineBuilder::new();
+    l.fixed_colored(lead_text, Role::Session, lead_color)
+        .fixed("   ")
+        .fixed_colored(
+            &format!("● {} working", c.running),
+            if c.running > 0 {
+                Role::Running
+            } else {
+                Role::Dim
+            },
+            if c.running > 0 {
+                WORKING_GREEN
+            } else {
+                SLEEP_MUTED
+            },
+        )
+        .fixed("   ")
+        .fixed_colored(&format!("✓ {} done", c.completed), Role::Done, SLEEP_MUTED);
+    if c.interrupted > 0 {
+        l.fixed("   ").fixed_colored(
+            &format!("× {} stopped", c.interrupted),
+            Role::Error,
+            STOPPED_COLOR,
+        );
+    }
+    if c.unknown > 0 {
+        l.fixed("   ")
+            .fixed_colored(&format!("? {} unknown", c.unknown), Role::Dim, SLEEP_MUTED);
+    }
+    l.up_to_with_segments(cols)
+}
+
+fn family_legend_line(i: &Snapshot, cols: usize) -> (String, Vec<Segment>) {
     let mut present: Vec<Family> = i
         .tree
         .agents()
@@ -1292,91 +1295,127 @@ fn build_corner_logo(i: &Snapshot, outline: Rectangle, q: &Frame) -> Option<Corn
         width: total_w.saturating_add(1),
         height: logo_h,
     };
-
-    if q.graph.root.is_some_and(|r| rects_overlap(guard, r)) {
+    if corner_logo_collides(guard, q) {
         return None;
     }
-    for n in &q.graph.nodes {
-        if rects_overlap(guard, n.area) || point_in_rect(n.arrow.0, n.arrow.1, guard) {
-            return None;
-        }
+
+    let busy = i.session.busy || i.counts.running > 0;
+    let (grid, variant, palette) = corner_logo_sprite(provider, busy, i.tick);
+    let idle_z = idle_z_frame(i.now, busy);
+    let (lines, pixel_cells) = corner_logo_cells(&grid, logo_x, logo_y);
+
+    Some(CornerLogo {
+        x: logo_x,
+        y: logo_y,
+        lines,
+        pixel_cells,
+        sprite_placement: SpritePlacement {
+            col: logo_x,
+            row: logo_y,
+            cols: logo_w,
+            rows: logo_h,
+            sprite: SpriteKey { variant, palette },
+        },
+        idle_z,
+    })
+}
+
+fn corner_logo_collides(guard: Rectangle, q: &Frame) -> bool {
+    if q.graph.root.is_some_and(|r| rects_overlap(guard, r)) {
+        return true;
     }
-    for p in &q.graph.pixel_cells {
-        if point_in_rect(p.x, p.y, guard) {
-            return None;
-        }
+    if q.graph
+        .nodes
+        .iter()
+        .any(|n| rects_overlap(guard, n.area) || point_in_rect(n.arrow.0, n.arrow.1, guard))
+    {
+        return true;
     }
-    for sp in &q.graph.sprite_placements {
+    if q.graph
+        .pixel_cells
+        .iter()
+        .any(|p| point_in_rect(p.x, p.y, guard))
+    {
+        return true;
+    }
+    if q.graph.sprite_placements.iter().any(|sp| {
         let r = Rectangle {
             x: sp.col,
             y: sp.row,
             width: sp.cols,
             height: sp.rows,
         };
-        if rects_overlap(guard, r) {
-            return None;
-        }
+        rects_overlap(guard, r)
+    }) {
+        return true;
     }
-    for blk in &q.blocks {
-        if blk.area.height == 0 || !rects_overlap(guard, blk.area) {
+    q.blocks.iter().any(|blk| {
+        blk.area.height > 0
+            && rects_overlap(guard, blk.area)
+            && (blk.region != Region::Graph || graph_block_collides(guard, blk))
+    })
+}
+
+fn graph_block_collides(guard: Rectangle, blk: &Block) -> bool {
+    for (k, line) in blk.lines.iter().enumerate() {
+        let y = blk.area.y.saturating_add(k as u16);
+        if y < guard.y || y >= guard.y.saturating_add(guard.height) {
             continue;
         }
-        if blk.region != Region::Graph {
-            return None;
-        }
-        for (k, line) in blk.lines.iter().enumerate() {
-            let y = blk.area.y.saturating_add(k as u16);
-            if y < guard.y || y >= guard.y.saturating_add(guard.height) {
+        let mut x = blk.area.x;
+        for (g, w) in graphemes_with_width(line) {
+            if w == 0 {
                 continue;
             }
-            let mut x = blk.area.x;
-            for (g, w) in graphemes_with_width(line) {
-                if w == 0 {
-                    continue;
-                }
-                let cell_rect = Rectangle {
-                    x,
-                    y,
-                    width: w as u16,
-                    height: 1,
-                };
-                if !g.trim().is_empty() && rects_overlap(guard, cell_rect) {
-                    return None;
-                }
-                x = x.saturating_add(w as u16);
-                if x >= guard.x.saturating_add(guard.width) {
-                    break;
-                }
+            let cell_rect = Rectangle {
+                x,
+                y,
+                width: w as u16,
+                height: 1,
+            };
+            if !g.trim().is_empty() && rects_overlap(guard, cell_rect) {
+                return true;
+            }
+            x = x.saturating_add(w as u16);
+            if x >= guard.x.saturating_add(guard.width) {
+                break;
             }
         }
     }
+    false
+}
 
-    let busy = i.session.busy || i.counts.running > 0;
-    let (grid, variant, palette) = match provider {
+fn corner_logo_sprite(
+    provider: ProviderBrand,
+    busy: bool,
+    tick: u64,
+) -> (
+    [[SpriteGlyph; SPRITE_WIDTH]; SPRITE_HEIGHT],
+    SpriteVariant,
+    PaletteKey,
+) {
+    let even_tick = tick % 2 == 0;
+    match provider {
         ProviderBrand::Gemini => {
             let v = if !busy {
                 SpriteVariant::CornerGoogleIdle
-            } else if i.tick % 2 == 0 {
+            } else if even_tick {
                 SpriteVariant::CornerGoogleWorking0
             } else {
                 SpriteVariant::CornerGoogleWorking1
             };
-            (
-                render_google_corner_logo(busy, i.tick),
-                v,
-                PaletteKey::Google,
-            )
+            (render_google_corner_logo(busy, tick), v, PaletteKey::Google)
         }
         ProviderBrand::Claude => {
             let v = if !busy {
                 SpriteVariant::CornerClaudeIdle
-            } else if i.tick % 2 == 0 {
+            } else if even_tick {
                 SpriteVariant::CornerClaudeWorking0
             } else {
                 SpriteVariant::CornerClaudeWorking1
             };
             (
-                render_claude_corner_logo(busy, i.tick),
+                render_claude_corner_logo(busy, tick),
                 v,
                 PaletteKey::ClaudeLead,
             )
@@ -1384,30 +1423,36 @@ fn build_corner_logo(i: &Snapshot, outline: Rectangle, q: &Frame) -> Option<Corn
         ProviderBrand::OpenCode => {
             let v = if !busy {
                 SpriteVariant::CornerOpenCodeIdle
-            } else if i.tick % 2 == 0 {
+            } else if even_tick {
                 SpriteVariant::CornerOpenCodeWorking0
             } else {
                 SpriteVariant::CornerOpenCodeWorking1
             };
             (
-                render_opencode_corner_logo(busy, i.tick),
+                render_opencode_corner_logo(busy, tick),
                 v,
                 PaletteKey::OpenCodeLead,
             )
         }
-    };
+    }
+}
 
-    let idle_z = if busy {
-        None
-    } else {
-        let z_idx = i
-            .now
-            .timestamp_millis()
-            .div_euclid(500)
-            .rem_euclid(IDLE_Z_FRAMES.len() as i64) as usize;
-        Some(IDLE_Z_FRAMES[z_idx])
-    };
+fn idle_z_frame(now: DateTime<Utc>, busy: bool) -> Option<&'static str> {
+    if busy {
+        return None;
+    }
+    let z_idx = now
+        .timestamp_millis()
+        .div_euclid(500)
+        .rem_euclid(IDLE_Z_FRAMES.len() as i64) as usize;
+    Some(IDLE_Z_FRAMES[z_idx])
+}
 
+fn corner_logo_cells(
+    grid: &[[SpriteGlyph; SPRITE_WIDTH]; SPRITE_HEIGHT],
+    logo_x: u16,
+    logo_y: u16,
+) -> (Vec<String>, Vec<PixelCell>) {
     let mut lines = Vec::with_capacity(SPRITE_HEIGHT);
     let mut pixel_cells = Vec::new();
     for (r, row_glyphs) in grid.iter().enumerate() {
@@ -1426,21 +1471,7 @@ fn build_corner_logo(i: &Snapshot, outline: Rectangle, q: &Frame) -> Option<Corn
         }
         lines.push(line);
     }
-
-    Some(CornerLogo {
-        x: logo_x,
-        y: logo_y,
-        lines,
-        pixel_cells,
-        sprite_placement: SpritePlacement {
-            col: logo_x,
-            row: logo_y,
-            cols: logo_w,
-            rows: logo_h,
-            sprite: SpriteKey { variant, palette },
-        },
-        idle_z,
-    })
+    (lines, pixel_cells)
 }
 
 /// Embeds only the session display name into the top-left of the outer border
@@ -1560,15 +1591,52 @@ pub fn desired_height(
     total.min(max_height).max(1)
 }
 
-fn inner_layout(i: &Snapshot, width: u16, height: u16, stage: Option<Stage>) -> Frame {
-    let cols = width as usize;
-    let has_warning = !i.config_warnings.is_empty();
-    let has_failure = !i.warnings.is_empty();
-    // Configuration warnings, read failure and the status bar.
-    let full_footer = FOOTER_HEIGHT + u16::from(has_warning) + u16::from(has_failure);
+#[derive(Clone, Copy)]
+struct VerticalHeights {
+    title: u16,
+    legend: u16,
+    graph: u16,
+    log: u16,
+    footer: u16,
+}
 
-    let tree = Graph::new(i);
+fn contest_graph_and_log(
+    i: &Snapshot,
+    tree: &Graph<'_>,
+    width: u16,
+    graph_min_h: u16,
+    log_floor_h: u16,
+    mut remaining: u16,
+) -> (u16, u16) {
+    let avail_graph_h = graph_min_h.saturating_add(remaining);
+    let needed = tree.requested_height_in(width, avail_graph_h);
+    let extra = needed.saturating_sub(graph_min_h).min(remaining);
+    remaining -= extra;
+    let graph_h = graph_min_h + extra;
+    let log_h = log_floor_h + remaining;
+    // Divider (D-b, D-c): with a chosen height, it overrides the automatic
+    // contest in the space the two regions share, clamped to the minimums of the
+    // moment. With space smaller than the sum of the minimums the divider
+    // steps aside and the usual degradation rules apply — it does not create a new
+    // small-screen case. The choice is not rewritten here: shrinking the
+    // window and going back gives the adjustment back.
+    let available = graph_h + log_h;
+    match i.graph_height {
+        Some(requested) if available >= LIMITS.min_graph + LIMITS.min_log => {
+            let a = divider::heights(available, requested, LIMITS);
+            (a.graph, a.log)
+        }
+        _ => (graph_h, log_h),
+    }
+}
 
+fn allocate_vertical_heights(
+    i: &Snapshot,
+    tree: &Graph<'_>,
+    width: u16,
+    height: u16,
+    full_footer: u16,
+) -> VerticalHeights {
     // Vertical contest (11.1), from highest priority to lowest. The tree
     // is never hidden by height: it takes one line before anything else. Then the
     // status bar (it is where errors show up), the title and the rest of the
@@ -1582,194 +1650,175 @@ fn inner_layout(i: &Snapshot, width: u16, height: u16, stage: Option<Stage>) -> 
         remaining -= t;
         t
     };
-    let (title_h, legend_h, graph_h, log_h, footer_h) = if i.view.boxes_only {
+
+    if i.view.boxes_only {
         // Boxes-only mode (`b`): hide the top bar (title + legend) and bottom
         // sections (log + footer) so the graph boxes keep their exact rendering
         // across the freed height. Modal overlays (`/` console and `?` help)
         // still claim space while open so the user is never trapped in an
         // invisible prompt or blank help screen.
         let graph_min_h = claim(1);
-        let footer_h = if i.console.is_open() { claim(1) } else { 0 };
-        let log_h = if i.view.help {
+        let footer = if i.console.is_open() { claim(1) } else { 0 };
+        let log = if i.view.help {
             // Dotted ruler + header line + every shortcut entry.
             claim((2 + SHORTCUTS.len()) as u16)
         } else {
             0
         };
-        let graph_h = graph_min_h + remaining;
-        (0, 0, graph_h, log_h, footer_h)
-    } else if i.view.hide_bars {
+        return VerticalHeights {
+            title: 0,
+            legend: 0,
+            graph: graph_min_h + remaining,
+            log,
+            footer,
+        };
+    }
+
+    if i.view.hide_bars {
         // Barless log mode: omit the top title bar and bottom status bar, giving
         // their rows to the graph/log contest. The modal `/` console still claims
         // 1 line while open so the prompt remains visible and usable.
         let graph_min_h = claim(1);
-        let footer_h = if i.console.is_open() { claim(1) } else { 0 };
+        let footer = if i.console.is_open() { claim(1) } else { 0 };
         let log_floor_h = claim(LOG_FLOOR);
-        let legend_h = claim(LEGEND_HEIGHT);
-        let avail_graph_h = graph_min_h.saturating_add(remaining);
-        let needed = tree.requested_height_in(width, avail_graph_h);
-        let extra = needed.saturating_sub(graph_min_h).min(remaining);
-        remaining -= extra;
-        let graph_h = graph_min_h + extra;
-        let log_h = log_floor_h + remaining;
-        let available = graph_h + log_h;
-        let (graph_h, log_h) = match i.graph_height {
-            Some(requested) if available >= LIMITS.min_graph + LIMITS.min_log => {
-                let a = divider::heights(available, requested, LIMITS);
-                (a.graph, a.log)
-            }
-            _ => (graph_h, log_h),
+        let legend = claim(LEGEND_HEIGHT);
+        let (graph, log) =
+            contest_graph_and_log(i, tree, width, graph_min_h, log_floor_h, remaining);
+        return VerticalHeights {
+            title: 0,
+            legend,
+            graph,
+            log,
+            footer,
         };
-        (0, legend_h, graph_h, log_h, footer_h)
-    } else {
-        let graph_min_h = claim(1);
-        let status_h = claim(1);
-        let title_h = claim(TITLE_HEIGHT);
-        let footer_h = status_h + claim(full_footer - 1);
-        let log_floor_h = claim(LOG_FLOOR);
-        let legend_h = claim(LEGEND_HEIGHT);
-        let avail_graph_h = graph_min_h.saturating_add(remaining);
-        let needed = tree.requested_height_in(width, avail_graph_h);
-        let extra = needed.saturating_sub(graph_min_h).min(remaining);
-        remaining -= extra;
-        let graph_h = graph_min_h + extra;
-        let log_h = log_floor_h + remaining;
-        // Divider (D-b, D-c): with a chosen height, it overrides the automatic
-        // contest in the space the two regions share, clamped to the minimums of the
-        // moment. With space smaller than the sum of the minimums the divider
-        // steps aside and the usual degradation rules apply — it does not create a new
-        // small-screen case. The choice is not rewritten here: shrinking the
-        // window and going back gives the adjustment back.
-        let available = graph_h + log_h;
-        let (graph_h, log_h) = match i.graph_height {
-            Some(requested) if available >= LIMITS.min_graph + LIMITS.min_log => {
-                let a = divider::heights(available, requested, LIMITS);
-                (a.graph, a.log)
-            }
-            _ => (graph_h, log_h),
-        };
-        (title_h, legend_h, graph_h, log_h, footer_h)
-    };
-    let graph_screen_y = title_h + legend_h;
-    // The degradation stage comes out of positioning in the space that is left (D6).
-    let composition = tree.compose(width, graph_h, graph_screen_y, stage);
-
-    let (title_lines, title_bar_colors) = if title_h > 0 {
-        let (title, title_logo_width) = title_line(i, cols);
-        let (title_bg, title_fg) = i.theme.title_bar_colors(i.session.platform);
-        (vec![title], Some((title_bg, title_fg, title_logo_width)))
-    } else {
-        (Vec::new(), None)
-    };
-
-    let legend_y = title_h;
-    let graph_y = legend_y + legend_h;
-    let log_y = graph_y + graph_h;
-    let footer_y = log_y + log_h;
-
-    let mut highlights: Vec<Highlight> = Vec::new();
-    if let Some((_, title_fg, title_logo_width)) = title_bar_colors {
-        if title_logo_width > 0 {
-            highlights.push(Highlight {
-                x: 0,
-                y: 0,
-                width: title_logo_width as u16,
-                role: Role::Session,
-                color: title_fg,
-                bold: true,
-            });
-        }
     }
-    let mut paint = |y: u16, segments: &[Segment]| {
-        for t in segments {
-            highlights.push(Highlight {
-                x: t.x as u16,
-                y,
-                width: t.width as u16,
-                role: t.role,
-                color: t.color.unwrap_or_else(|| i.color(t.role)),
-                bold: false,
-            });
-        }
-    };
-    let legend_lines = if legend_h > 0 {
-        let (legend, segments) = legend_line(i, cols);
-        paint(legend_y, &segments);
-        vec![legend]
-    } else {
-        Vec::new()
-    };
+
+    let graph_min_h = claim(1);
+    let status_h = claim(1);
+    let title = claim(TITLE_HEIGHT);
+    let footer = status_h + claim(full_footer - 1);
+    let log_floor_h = claim(LOG_FLOOR);
+    let legend = claim(LEGEND_HEIGHT);
+    let (graph, log) = contest_graph_and_log(i, tree, width, graph_min_h, log_floor_h, remaining);
+    VerticalHeights {
+        title,
+        legend,
+        graph,
+        log,
+        footer,
+    }
+}
+
+fn push_segment_highlights(
+    i: &Snapshot,
+    highlights: &mut Vec<Highlight>,
+    y: u16,
+    segments: &[Segment],
+) {
+    for t in segments {
+        highlights.push(Highlight {
+            x: t.x as u16,
+            y,
+            width: t.width as u16,
+            role: t.role,
+            color: t.color.unwrap_or_else(|| i.color(t.role)),
+            bold: false,
+        });
+    }
+}
+
+fn build_log_block_lines(
+    i: &Snapshot,
+    cols: usize,
+    log_y: u16,
+    log_h: u16,
+    highlights: &mut Vec<Highlight>,
+) -> Vec<String> {
+    if log_h == 0 {
+        return Vec::new();
+    }
     // The log: dotted ruler at the top, only when there is a line left beyond the floor (the
     // log's floor is for entries, never yielded to the ruler), and on the right the
     // scrollbar, which takes a column from the text instead of invading it.
-    let mut log_block_lines = Vec::new();
-    if log_h > 0 {
-        let log_ruler = log_h > LOG_FLOOR;
-        let text_lines = (log_h as usize).saturating_sub(usize::from(log_ruler));
-        let bar = scrollbar(i, text_lines).filter(|_| cols >= 4);
-        let text_cols = cols - usize::from(bar.is_some());
-        let border = |x: usize, width: usize| Segment {
-            x,
-            width,
-            role: Role::Border,
-            color: None,
-        };
-        let mut current_y = log_y;
-        if log_ruler {
-            log_block_lines.push(LOG_RULER.repeat(cols));
-            paint(current_y, &[border(0, cols)]);
-            current_y += 1;
-        }
-        let mut entries = log_lines(i, text_cols, text_lines);
-        if bar.is_some() {
-            entries.resize(text_lines, (String::new(), Vec::new()));
-        }
-        for (k, (line, segments)) in entries.into_iter().enumerate() {
-            paint(current_y + k as u16, &segments);
-            match &bar {
-                Some(b) => {
-                    let missing = text_cols.saturating_sub(fixed_width(&line));
-                    log_block_lines.push(format!("{line}{}{}", " ".repeat(missing), b[k]));
-                    paint(current_y + k as u16, &[border(text_cols, 1)]);
-                }
-                None => log_block_lines.push(line),
+    let mut lines = Vec::new();
+    let log_ruler = log_h > LOG_FLOOR;
+    let text_lines = (log_h as usize).saturating_sub(usize::from(log_ruler));
+    let bar = scrollbar(i, text_lines).filter(|_| cols >= 4);
+    let text_cols = cols - usize::from(bar.is_some());
+    let border = |x: usize, width: usize| Segment {
+        x,
+        width,
+        role: Role::Border,
+        color: None,
+    };
+    let mut current_y = log_y;
+    if log_ruler {
+        lines.push(LOG_RULER.repeat(cols));
+        push_segment_highlights(i, highlights, current_y, &[border(0, cols)]);
+        current_y += 1;
+    }
+    let mut entries = log_lines(i, text_cols, text_lines);
+    if bar.is_some() {
+        entries.resize(text_lines, (String::new(), Vec::new()));
+    }
+    for (k, (line, segments)) in entries.into_iter().enumerate() {
+        push_segment_highlights(i, highlights, current_y + k as u16, &segments);
+        match &bar {
+            Some(b) => {
+                let missing = text_cols.saturating_sub(fixed_width(&line));
+                lines.push(format!("{line}{}{}", " ".repeat(missing), b[k]));
+                push_segment_highlights(
+                    i,
+                    highlights,
+                    current_y + k as u16,
+                    &[border(text_cols, 1)],
+                );
             }
+            None => lines.push(line),
         }
+    }
+    lines
+}
+
+fn build_footer_lines(
+    i: &Snapshot,
+    cols: usize,
+    footer_y: u16,
+    footer_h: u16,
+    highlights: &mut Vec<Highlight>,
+) -> Vec<String> {
+    if footer_h == 0 {
+        return Vec::new();
     }
     // With the console open, its line **replaces** the status bar's: no new line is
     // created, so the vertical contest and the degradation stay as they are (the console is
     // modal and passing). The configuration-warning and failure lines, above, stay as they are.
     let mut footer_lines = Vec::new();
-    if footer_h > 0 {
-        let (status, segments) = match &i.console {
-            Console::Open { input, message } => console_line(input, message.as_deref(), cols),
-            Console::Closed => status_line(i, cols),
-        };
-        if has_warning {
-            footer_lines.push(warning_line(&i.config_warnings, cols));
-        }
-        if has_failure {
-            footer_lines.push(failure_line(&i.warnings, cols));
-        }
-        footer_lines.push(status);
-        // With the footer squeezed, the warnings go first, from top to bottom: the status bar, the last line, is the one that stays.
-        let discarded = footer_lines.len().saturating_sub(footer_h as usize);
-        footer_lines.drain(..discarded);
-        paint(footer_y + footer_h - 1, &segments);
+    let (status, segments) = match &i.console {
+        Console::Open { input, message } => console_line(input, message.as_deref(), cols),
+        Console::Closed => status_line(i, cols),
+    };
+    if !i.config_warnings.is_empty() {
+        footer_lines.push(warning_line(&i.config_warnings, cols));
     }
-    let blocks = vec![
-        block(Region::Title, 0, width, title_h, title_lines),
-        block(Region::Legend, legend_y, width, legend_h, legend_lines),
-        block(Region::Graph, graph_y, width, graph_h, composition.lines),
-        block(Region::Log, log_y, width, log_h, log_block_lines),
-        block(Region::Footer, footer_y, width, footer_h, footer_lines),
-    ];
-    // A highlight on a line that the block did not hold (short height) does not exist.
-    let present: std::collections::HashSet<u16> = blocks
-        .iter()
-        .flat_map(|b| (0..b.lines.len() as u16).map(move |k| b.area.y + k))
-        .collect();
-    highlights.retain(|d| present.contains(&d.y));
+    if !i.warnings.is_empty() {
+        footer_lines.push(failure_line(&i.warnings, cols));
+    }
+    footer_lines.push(status);
+    // With the footer squeezed, the warnings go first, from top to bottom: the status bar, the last line, is the one that stays.
+    let discarded = footer_lines.len().saturating_sub(footer_h as usize);
+    footer_lines.drain(..discarded);
+    push_segment_highlights(i, highlights, footer_y + footer_h - 1, &segments);
+    footer_lines
+}
+
+fn build_bands(
+    i: &Snapshot,
+    width: u16,
+    title_bar_colors: Option<(Color, Color, usize)>,
+    footer_y: u16,
+    footer_h: u16,
+) -> Vec<Band> {
     // Bars: the title line and the status line (the last of the footer).
     let mut bands = Vec::new();
     if let Some((title_bg, title_fg, _)) = title_bar_colors {
@@ -1796,11 +1845,95 @@ fn inner_layout(i: &Snapshot, width: u16, height: u16, stage: Option<Stage>) -> 
             foreground: i.theme.bar_text,
         });
     }
+    bands
+}
+
+fn inner_layout(i: &Snapshot, width: u16, height: u16, stage: Option<Stage>) -> Frame {
+    let cols = width as usize;
+    // Configuration warnings, read failure and the status bar.
+    let full_footer = FOOTER_HEIGHT
+        + u16::from(!i.config_warnings.is_empty())
+        + u16::from(!i.warnings.is_empty());
+
+    let tree = Graph::new(i);
+    let heights = allocate_vertical_heights(i, &tree, width, height, full_footer);
+
+    let legend_y = heights.title;
+    let graph_y = legend_y + heights.legend;
+    let log_y = graph_y + heights.graph;
+    let footer_y = log_y + heights.log;
+
+    // The degradation stage comes out of positioning in the space that is left (D6).
+    let composition = tree.compose(width, heights.graph, graph_y, stage);
+
+    let (title_lines, title_bar_colors) = if heights.title > 0 {
+        let (title, title_logo_width) = title_line(i, cols);
+        let (title_bg, title_fg) = i.theme.title_bar_colors(i.session.platform);
+        (vec![title], Some((title_bg, title_fg, title_logo_width)))
+    } else {
+        (Vec::new(), None)
+    };
+
+    let mut highlights: Vec<Highlight> = Vec::new();
+    if let Some((_, title_fg, title_logo_width)) = title_bar_colors {
+        if title_logo_width > 0 {
+            highlights.push(Highlight {
+                x: 0,
+                y: 0,
+                width: title_logo_width as u16,
+                role: Role::Session,
+                color: title_fg,
+                bold: true,
+            });
+        }
+    }
+    let legend_lines = if heights.legend > 0 {
+        let (legend, segments) = legend_line(i, cols);
+        push_segment_highlights(i, &mut highlights, legend_y, &segments);
+        vec![legend]
+    } else {
+        Vec::new()
+    };
+    let log_block_lines = build_log_block_lines(i, cols, log_y, heights.log, &mut highlights);
+    let footer_lines = build_footer_lines(i, cols, footer_y, heights.footer, &mut highlights);
+
+    let blocks = vec![
+        block(Region::Title, 0, width, heights.title, title_lines),
+        block(
+            Region::Legend,
+            legend_y,
+            width,
+            heights.legend,
+            legend_lines,
+        ),
+        block(
+            Region::Graph,
+            graph_y,
+            width,
+            heights.graph,
+            composition.lines,
+        ),
+        block(Region::Log, log_y, width, heights.log, log_block_lines),
+        block(
+            Region::Footer,
+            footer_y,
+            width,
+            heights.footer,
+            footer_lines,
+        ),
+    ];
+    // A highlight on a line that the block did not hold (short height) does not exist.
+    let present: std::collections::HashSet<u16> = blocks
+        .iter()
+        .flat_map(|b| (0..b.lines.len() as u16).map(move |k| b.area.y + k))
+        .collect();
+    highlights.retain(|d| present.contains(&d.y));
+
     Frame {
         width,
         height,
         blocks,
-        bands,
+        bands: build_bands(i, width, title_bar_colors, footer_y, heights.footer),
         graph: composition.info,
         highlights,
         outline: None,
