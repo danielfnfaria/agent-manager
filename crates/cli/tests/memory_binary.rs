@@ -1194,4 +1194,109 @@ fn memory_hook_binary_roundtrip_capture_and_session_start() {
         ctx.contains("Wired capture and session-start hooks"),
         "{ctx}"
     );
+
+    // 3. `memory hook tool-use` records redacted PostToolUse activity via stdin JSON.
+    let mut tool_child = binary()
+        .args([
+            "memory",
+            "hook",
+            "tool-use",
+            "--agent",
+            "claude",
+            "--vault",
+            &vault.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = tool_child.stdin.take().unwrap();
+        let payload = json!({
+            "session_id": "claude-next",
+            "cwd": repo.to_string_lossy(),
+            "tool_name": "Bash",
+            "tool_input": { "command": "GH_TOKEN=ghp_1234567890abcdef1234567890 cargo test" },
+            "tool_response": { "stdout": "ok" }
+        })
+        .to_string();
+        stdin.write_all(payload.as_bytes()).unwrap();
+    }
+    let tool_out = tool_child.wait_with_output().unwrap();
+    assert_eq!(tool_out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&tool_out.stdout).trim(), "{}");
+
+    // 4. `memory hook prompt` detects durable preference and formats Claude UserPromptSubmit JSON.
+    let mut prompt_child = binary()
+        .args([
+            "memory",
+            "hook",
+            "prompt",
+            "--agent",
+            "claude",
+            "--vault",
+            &vault.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = prompt_child.stdin.take().unwrap();
+        let payload = json!({
+            "session_id": "claude-next",
+            "cwd": repo.to_string_lossy(),
+            "prompt": "A partir de agora sempre execute cargo fmt antes do commit."
+        })
+        .to_string();
+        stdin.write_all(payload.as_bytes()).unwrap();
+    }
+    let prompt_out = prompt_child.wait_with_output().unwrap();
+    assert_eq!(prompt_out.status.code(), Some(0));
+    let prompt_parsed: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&prompt_out.stdout)).unwrap();
+    assert_eq!(
+        prompt_parsed["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    let prompt_ctx = prompt_parsed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("prompt additionalContext");
+    assert!(
+        prompt_ctx.contains("Durable preference/rule detected"),
+        "{prompt_ctx}"
+    );
+
+    // 5. Antigravity PreInvocation with invocationNum=1 returns `{}` (strict gating).
+    let mut agy_skip = binary()
+        .args([
+            "memory",
+            "hook",
+            "prompt",
+            "--agent",
+            "agy",
+            "--vault",
+            &vault.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = agy_skip.stdin.take().unwrap();
+        let payload = json!({
+            "conversationId": "agy-turn",
+            "invocationNum": 1,
+            "workspacePaths": [repo.to_string_lossy()],
+            "lastUserInput": "From now on always run clippy."
+        })
+        .to_string();
+        stdin.write_all(payload.as_bytes()).unwrap();
+    }
+    let agy_skip_out = agy_skip.wait_with_output().unwrap();
+    assert_eq!(agy_skip_out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&agy_skip_out.stdout).trim(), "{}");
 }

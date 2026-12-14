@@ -31,9 +31,13 @@ pub use brief::{
 pub use bundle::{MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_opencode_config_json};
 pub use db::{IndexDb, SearchHit, SyncStats};
 pub use hooks::{
-    BRIEF_MAX_CHECKPOINTS, MAX_PROJECT_CHECKPOINTS, SessionCheckpoint, format_session_start_output,
-    list_checkpoints, parse_checkpoint_markdown, render_checkpoint_markdown, run_hook_capture,
-    run_hook_session_start, sanitize_session_key, write_checkpoint,
+    BRIEF_MAX_CHECKPOINTS, DEFAULT_PROMPT_MAX_CHARS, MAX_DETECTED_PREFERENCES,
+    MAX_PROJECT_CHECKPOINTS, MAX_PROMPT_MAX_CHARS, MAX_TOOL_EVENTS, MIN_PROMPT_MAX_CHARS,
+    SessionCheckpoint, ToolActivityEntry, detect_durable_preference, extract_prompt_search_query,
+    format_prompt_output, format_session_start_output, list_checkpoints, parse_checkpoint_markdown,
+    read_session_checkpoint, redact_sensitive, render_checkpoint_markdown, run_hook_capture,
+    run_hook_prompt, run_hook_session_start, run_hook_tool_use, sanitize_session_key,
+    write_checkpoint,
 };
 pub use install::{
     AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChange, FileChangeKind, InstallAgent,

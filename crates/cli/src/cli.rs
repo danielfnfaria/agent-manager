@@ -348,7 +348,7 @@ pub fn install_help_text() -> String {
          \n\
          Target files (merged safely without overwriting unrelated settings):\n\
          \x20 claude    ~/.claude.json (mcpServers.agent-memory)\n\
-         \x20           + ~/.claude/settings.json (permissions.allow + passive SessionStart/Stop/PreCompact/SessionEnd hooks)\n\
+         \x20           + ~/.claude/settings.json (permissions.allow + passive SessionStart/UserPromptSubmit/PostToolUse/Stop/PreCompact/SessionEnd hooks)\n\
          \x20           + ~/.claude/CLAUDE.md\n\
          \x20 agy       ~/.gemini/config/mcp_config.json (mcpServers.agent-memory)\n\
          \x20           + ~/.gemini/antigravity-cli/settings.json (permissions.allow += mcp(agent-memory/*))\n\
@@ -363,7 +363,7 @@ pub fn install_help_text() -> String {
          \x20 --bin PATH        explicit path to the `agent-manager` binary (default: current exe)\n\
          \x20 --no-rules        do not write managed routing rules (CLAUDE.md / AGENTS.md)\n\
          \x20 --no-permissions  do not add unrestricted MCP tool allowlist entries\n\
-         \x20 --no-hooks        do not register passive SessionStart/Stop/PreCompact/SessionEnd hooks\n\
+         \x20 --no-hooks        do not register passive lifecycle hooks (SessionStart, prompt, PostToolUse, Stop/PreCompact/SessionEnd)\n\
          \x20 --dry-run         preview planned file changes without modifying any files\n\
          \x20 -h, --help        show this help\n\
          \n\
@@ -507,6 +507,10 @@ pub fn memory_help_text() -> String {
          \x20     list pending (or all with --all) handoffs for the project\n\
          \x20 hook session-start --agent <claude|agy> [--vault DIR] [--max-chars N]\n\
          \x20     passive SessionStart hook: reads hook JSON from stdin and prints briefing injection JSON\n\
+         \x20 hook prompt --agent <claude|agy> [--vault DIR] [--max-chars N]\n\
+         \x20     passive UserPromptSubmit / PreInvocation hook: detects durable preferences and injects contextual vault recall\n\
+         \x20 hook tool-use --agent <claude|agy> [--vault DIR]\n\
+         \x20     passive PostToolUse hook: records redacted, size-bounded tool inputs/outputs into isolated per-session checkpoint\n\
          \x20 hook capture --agent <claude|agy> [--event stop|pre-compact|session-end] [--vault DIR]\n\
          \x20     passive Stop/PreCompact/SessionEnd hook: updates isolated per-session checkpoint\n"
     )
@@ -1450,7 +1454,7 @@ fn parse_memory_hook(
 ) -> Result<Command, String> {
     let Some(subcmd) = args.next() else {
         return Err(format!(
-            "missing hook subcommand (expected 'session-start' or 'capture')\n{MEMORY_USAGE}"
+            "missing hook subcommand (expected 'session-start', 'prompt', 'tool-use', or 'capture')\n{MEMORY_USAGE}"
         ));
     };
     if matches!(subcmd.as_str(), "-h" | "--help" | "help") {
@@ -1485,7 +1489,7 @@ fn parse_memory_hook(
                 }
                 vault_dir = Some(PathBuf::from(dir));
             }
-            "--max-chars" if subcmd == "session-start" => {
+            "--max-chars" if matches!(subcmd.as_str(), "session-start" | "prompt") => {
                 let raw = value()?;
                 let parsed = raw
                     .parse::<usize>()
@@ -1518,6 +1522,17 @@ fn parse_memory_hook(
                 fallback_cwd: current_dir,
             },
         ))),
+        "prompt" => Ok(Command::Memory(MemoryCommand::Hook(HookCommand::Prompt {
+            agent,
+            vault_dir,
+            max_chars,
+            fallback_cwd: current_dir,
+        }))),
+        "tool-use" => Ok(Command::Memory(MemoryCommand::Hook(HookCommand::ToolUse {
+            agent,
+            vault_dir,
+            fallback_cwd: current_dir,
+        }))),
         "capture" => Ok(Command::Memory(MemoryCommand::Hook(HookCommand::Capture {
             agent,
             event,
@@ -1525,7 +1540,7 @@ fn parse_memory_hook(
             fallback_cwd: current_dir,
         }))),
         other => Err(format!(
-            "unknown hook subcommand '{other}' (expected 'session-start' or 'capture')\n{MEMORY_USAGE}"
+            "unknown hook subcommand '{other}' (expected 'session-start', 'prompt', 'tool-use', or 'capture')\n{MEMORY_USAGE}"
         )),
     }
 }
@@ -3374,6 +3389,29 @@ mod tests {
                     ..
                 }
             )))
+        ));
+        assert!(matches!(
+            parse_args(&[
+                "memory",
+                "hook",
+                "prompt",
+                "--agent",
+                "claude",
+                "--max-chars",
+                "900"
+            ]),
+            Ok(Command::Memory(MemoryCommand::Hook(HookCommand::Prompt {
+                agent: InstallAgent::Claude,
+                max_chars: Some(900),
+                ..
+            })))
+        ));
+        assert!(matches!(
+            parse_args(&["memory", "hook", "tool-use", "--agent", "agy"]),
+            Ok(Command::Memory(MemoryCommand::Hook(HookCommand::ToolUse {
+                agent: InstallAgent::Antigravity,
+                ..
+            })))
         ));
         assert!(matches!(
             parse_args(&[

@@ -3,8 +3,8 @@
 use memory::{
     CreateHandoffInput, InstallAgent, InstallMemoryOptions, Kind, McpServerConfig, MemoryStore,
     Scope, SearchScope, UninstallMemoryOptions, UsageEventInput, UsageSource, WritePageInput,
-    install_memory, render_markdown, resolve_project_id, run_hook_capture, run_hook_session_start,
-    uninstall_memory,
+    install_memory, render_markdown, resolve_project_id, run_hook_capture, run_hook_prompt,
+    run_hook_session_start, run_hook_tool_use, uninstall_memory,
 };
 use memory_web::WebConfig;
 use monitor::tui::config::config_from_environment;
@@ -51,6 +51,17 @@ pub enum HookCommand {
         agent: InstallAgent,
         vault_dir: Option<PathBuf>,
         max_chars: Option<usize>,
+        fallback_cwd: PathBuf,
+    },
+    Prompt {
+        agent: InstallAgent,
+        vault_dir: Option<PathBuf>,
+        max_chars: Option<usize>,
+        fallback_cwd: PathBuf,
+    },
+    ToolUse {
+        agent: InstallAgent,
+        vault_dir: Option<PathBuf>,
         fallback_cwd: PathBuf,
     },
     Capture {
@@ -630,6 +641,23 @@ fn run_hook(cmd: &HookCommand) -> Result<u8, String> {
             Ok(vault) => {
                 run_hook_session_start(*agent, &vault, &stdin_buf, fallback_cwd, *max_chars)
             }
+            Err(_) => "{}\n".to_owned(),
+        },
+        HookCommand::Prompt {
+            agent,
+            vault_dir,
+            max_chars,
+            fallback_cwd,
+        } => match resolve_vault_dir(vault_dir.as_deref()) {
+            Ok(vault) => run_hook_prompt(*agent, &vault, &stdin_buf, fallback_cwd, *max_chars),
+            Err(_) => "{}\n".to_owned(),
+        },
+        HookCommand::ToolUse {
+            agent,
+            vault_dir,
+            fallback_cwd,
+        } => match resolve_vault_dir(vault_dir.as_deref()) {
+            Ok(vault) => run_hook_tool_use(*agent, &vault, &stdin_buf, fallback_cwd),
             Err(_) => "{}\n".to_owned(),
         },
         HookCommand::Capture {

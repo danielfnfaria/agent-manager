@@ -2,13 +2,15 @@
 //! JSON-RPC 2.0 MCP stdio server (`mcp.rs`).
 
 use memory::{
-    AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChangeKind, InstallAgent, InstallMemoryOptions,
-    MANAGED_RULES_END, MANAGED_RULES_START, MAX_PROJECT_CHECKPOINTS, MEMORY_ROUTING_INSTRUCTIONS,
-    McpServerConfig, MemoryStore, OPENCODE_PERMISSION_KEY, SearchScope, SessionCheckpoint,
-    UninstallMemoryOptions, agent_hooks_path, agent_mcp_config_path, agent_permissions_path,
-    agent_rules_path, build_claude_mcp_json, build_opencode_config_json, install_memory,
-    is_agent_memory_installed, list_checkpoints, resolve_project_id, run_hook_capture,
-    run_hook_session_start, run_stdio, uninstall_memory, write_checkpoint,
+    AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChangeKind, InstallAgent, InstallMemoryOptions, Kind,
+    MANAGED_RULES_END, MANAGED_RULES_START, MAX_PROJECT_CHECKPOINTS, MAX_TOOL_EVENTS,
+    MEMORY_ROUTING_INSTRUCTIONS, McpServerConfig, MemoryStore, OPENCODE_PERMISSION_KEY, Scope,
+    SearchScope, SessionCheckpoint, UninstallMemoryOptions, WritePageInput, agent_hooks_path,
+    agent_mcp_config_path, agent_permissions_path, agent_rules_path, build_claude_mcp_json,
+    build_opencode_config_json, detect_durable_preference, extract_prompt_search_query,
+    install_memory, is_agent_memory_installed, list_checkpoints, read_session_checkpoint,
+    redact_sensitive, resolve_project_id, run_hook_capture, run_hook_prompt,
+    run_hook_session_start, run_hook_tool_use, run_stdio, uninstall_memory, write_checkpoint,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -342,6 +344,12 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
     let claude_settings_with_hooks: Value =
         serde_json::from_str(&fs::read_to_string(&claude_settings).unwrap()).unwrap();
     assert!(claude_settings_with_hooks["hooks"]["SessionStart"].is_array());
+    assert!(claude_settings_with_hooks["hooks"]["UserPromptSubmit"].is_array());
+    assert!(claude_settings_with_hooks["hooks"]["PostToolUse"].is_array());
+    assert_eq!(
+        claude_settings_with_hooks["hooks"]["PostToolUse"][0]["matcher"],
+        "*"
+    );
     assert!(claude_settings_with_hooks["hooks"]["Stop"].is_array());
     assert!(claude_settings_with_hooks["hooks"]["PreCompact"].is_array());
     assert!(claude_settings_with_hooks["hooks"]["SessionEnd"].is_array());
@@ -349,6 +357,10 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
     let agy_hooks: Value =
         serde_json::from_str(&fs::read_to_string(&agy_hooks_path).unwrap()).unwrap();
     assert!(agy_hooks["agent-memory"]["SessionStart"].is_array());
+    assert!(agy_hooks["agent-memory"]["PreInvocation"].is_array());
+    assert!(agy_hooks["agent-memory"]["PostToolUse"].is_array());
+    assert_eq!(agy_hooks["agent-memory"]["PostToolUse"][0]["matcher"], "*");
+    assert!(agy_hooks["agent-memory"]["PostToolUse"][0]["hooks"].is_array());
     assert!(agy_hooks["agent-memory"]["Stop"].is_array());
 
     // 4. Uninstall cleanly strips agent-memory while preserving all pre-existing user content.
@@ -1138,6 +1150,8 @@ fn parallel_checkpoint_writes_never_corrupt_and_prune_to_bound() {
                 last_user_prompt: Some(format!("Task number {i}")),
                 last_assistant_summary: Some(format!("Completed step {i}")),
                 touched_files: vec![format!("src/mod_{i}.rs")],
+                detected_preferences: Vec::new(),
+                recent_tools: Vec::new(),
             };
             write_checkpoint(&vault_clone, project_id, &cp).unwrap();
         }));
@@ -1207,6 +1221,13 @@ fn install_and_uninstall_hooks_preserve_existing_user_hooks_in_claude_settings()
     assert_eq!(installed["hooks"]["Stop"].as_array().unwrap().len(), 2);
     assert_eq!(
         installed["hooks"]["PostToolUse"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        installed["hooks"]["UserPromptSubmit"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
     assert_eq!(
@@ -1232,7 +1253,361 @@ fn install_and_uninstall_hooks_preserve_existing_user_hooks_in_claude_settings()
         "/usr/local/bin/my-custom-stop.sh"
     );
     assert_eq!(after["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        after["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
+        "cargo fmt"
+    );
     assert!(after["hooks"].get("SessionStart").is_none());
+    assert!(after["hooks"].get("UserPromptSubmit").is_none());
     assert!(after["hooks"].get("PreCompact").is_none());
     assert!(after["hooks"].get("SessionEnd").is_none());
+}
+
+#[test]
+fn prompt_hook_detects_bilingual_preferences_and_recalls_vault_memories() {
+    let tmp = TempDir::new("prompt-hook");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(
+        repo.join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:acme/prompt-demo.git\n",
+    )
+    .unwrap();
+    let vault = tmp.path().join("vault");
+    let project_id = resolve_project_id(&repo);
+
+    // Seed a curated gotcha page for contextual vault recall.
+    let store = MemoryStore::open(&vault).unwrap();
+    store
+        .write_page(
+            &project_id,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Gotcha,
+                slug: "sqlite-wal-locking".to_owned(),
+                title: "SQLite WAL Locking".to_owned(),
+                summary: "Set busy_timeout to avoid SQLITE_BUSY under concurrent hooks.".to_owned(),
+                body: "Always configure PRAGMA busy_timeout = 3000 when opening WAL databases."
+                    .to_owned(),
+                tags: vec!["sqlite".to_owned(), "wal".to_owned()],
+                links: Vec::new(),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+    // 1. Claude UserPromptSubmit: PT-BR durable preference + contextual SQLite recall.
+    let claude_in = json!({
+        "session_id": "claude-prompt-01",
+        "cwd": repo.to_string_lossy(),
+        "prompt": "A partir de agora sempre execute cargo test sem perguntar quando mexer em sqlite wal."
+    })
+    .to_string();
+    let claude_out: Value = serde_json::from_str(&run_hook_prompt(
+        InstallAgent::Claude,
+        &vault,
+        &claude_in,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        claude_out["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    let ctx = claude_out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("Claude additionalContext");
+    assert!(ctx.contains("Durable preference/rule detected"), "{ctx}");
+    assert!(ctx.contains("memory_write"), "{ctx}");
+    assert!(
+        ctx.contains("project:gotchas/sqlite-wal-locking.md"),
+        "{ctx}"
+    );
+
+    // The detected preference was also persisted in the session checkpoint as a crash-safe fallback.
+    let cp = read_session_checkpoint(&vault, &project_id, "claude-prompt-01")
+        .expect("checkpoint created for detected preference");
+    assert_eq!(cp.detected_preferences.len(), 1);
+    assert!(cp.detected_preferences[0].contains("sempre execute cargo test"));
+
+    // 2. Antigravity PreInvocation: invocationNum == 0 injects via injectSteps.systemMessage.
+    let agy_turn_start = json!({
+        "conversationId": "agy-prompt-02",
+        "invocationNum": 0,
+        "workspacePaths": [repo.to_string_lossy()],
+        "lastUserInput": "<USER_REQUEST>\nFrom now on always use conventional commits when fixing sqlite locking.\n</USER_REQUEST>"
+    })
+    .to_string();
+    let agy_out: Value = serde_json::from_str(&run_hook_prompt(
+        InstallAgent::Antigravity,
+        &vault,
+        &agy_turn_start,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    let sys_msg = agy_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .expect("Antigravity PreInvocation injectSteps");
+    assert!(
+        sys_msg.contains("Durable preference/rule detected"),
+        "{sys_msg}"
+    );
+    assert!(
+        sys_msg.contains("project:gotchas/sqlite-wal-locking.md"),
+        "{sys_msg}"
+    );
+    // Strict protojson contract: never emit top-level additionalContext for Antigravity.
+    assert!(agy_out.get("hookSpecificOutput").is_none());
+    assert!(agy_out.get("additionalContext").is_none());
+
+    // 3. Antigravity PreInvocation with invocationNum > 0 MUST immediately return `{}`.
+    let agy_followup = json!({
+        "conversationId": "agy-prompt-02",
+        "invocationNum": 1,
+        "workspacePaths": [repo.to_string_lossy()],
+        "lastUserInput": "From now on always use conventional commits when fixing sqlite locking."
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_prompt(
+            InstallAgent::Antigravity,
+            &vault,
+            &agy_followup,
+            &repo,
+            None
+        )
+        .trim(),
+        "{}"
+    );
+
+    // 4. Casual conversational prompts return `{}` (zero noise, zero token overhead).
+    let casual = json!({
+        "session_id": "claude-prompt-03",
+        "cwd": repo.to_string_lossy(),
+        "prompt": "Certo vamos continuar"
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_prompt(InstallAgent::Claude, &vault, &casual, &repo, None).trim(),
+        "{}"
+    );
+    assert!(extract_prompt_search_query("Certo vamos continuar").is_none());
+    assert!(extract_prompt_search_query("ok thanks, please continue").is_none());
+
+    // 5. Fenced code blocks and plain questions do NOT trigger false-positive preferences.
+    assert!(
+        detect_durable_preference("Check this snippet:\n```rust\n// never use unwrap here\n```")
+            .is_none()
+    );
+    assert!(detect_durable_preference("Should we always use SQLite WAL?").is_none());
+    assert!(detect_durable_preference("Lembre que este repo usa cargo install --locked").is_some());
+}
+
+#[test]
+fn post_tool_use_records_redacted_bounded_activity_and_merges_with_stop_capture() {
+    let tmp = TempDir::new("post-tool-use");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(
+        repo.join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:acme/tool-hook-demo.git\n",
+    )
+    .unwrap();
+    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/hooks\n").unwrap();
+    let vault = tmp.path().join("vault");
+    let project_id = resolve_project_id(&repo);
+
+    // 1. Secret redaction unit checks (secrets masked; harmless flags/counters preserved).
+    let dirty = "curl -H 'Authorization: Bearer supersecret_tok_987654' \
+        https://admin:hunter2@db.internal/app \
+        GH_TOKEN=ghp_1234567890abcdef1234567890 \
+        API_KEY=sk-ant-abcdef0123456789abcdef \
+        password=\"mySecretPass!\" \
+        token_count=42 --toggle-key a";
+    let clean = redact_sensitive(dirty);
+    assert!(!clean.contains("supersecret_tok_987654"), "{clean}");
+    assert!(!clean.contains("admin:hunter2"), "{clean}");
+    assert!(!clean.contains("ghp_1234567890"), "{clean}");
+    assert!(!clean.contains("sk-ant-abcdef"), "{clean}");
+    assert!(!clean.contains("mySecretPass!"), "{clean}");
+    assert!(clean.contains("[REDACTED]"), "{clean}");
+    assert!(clean.contains("token_count=42"), "{clean}");
+    assert!(clean.contains("--toggle-key a"), "{clean}");
+
+    let pem_clean = redact_sensitive(
+        "key: -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQE\n-----END RSA PRIVATE KEY----- done",
+    );
+    assert!(!pem_clean.contains("MIIEowIBAAKCAQE"), "{pem_clean}");
+    assert!(pem_clean.contains("[REDACTED_PRIVATE_KEY]"), "{pem_clean}");
+
+    // 2. Self-referential memory MCP tools are skipped without creating noise.
+    let self_mcp = json!({
+        "session_id": "sess-tool-01",
+        "cwd": repo.to_string_lossy(),
+        "tool_name": "mcp__agent-memory__memory_write",
+        "tool_input": { "slug": "test" }
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_tool_use(InstallAgent::Claude, &vault, &self_mcp, &repo).trim(),
+        "{}"
+    );
+    assert!(read_session_checkpoint(&vault, &project_id, "sess-tool-01").is_none());
+
+    let agy_self_mcp = json!({
+        "conversationId": "sess-tool-01",
+        "workspacePaths": [repo.to_string_lossy()],
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": { "ServerName": "agent-memory", "ToolName": "memory_brief" }
+        }
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_tool_use(InstallAgent::Antigravity, &vault, &agy_self_mcp, &repo).trim(),
+        "{}"
+    );
+    assert!(read_session_checkpoint(&vault, &project_id, "sess-tool-01").is_none());
+
+    // 3. Claude PostToolUse with Edit + Bash (containing secrets and an error).
+    let edit_ev = json!({
+        "session_id": "sess-tool-01",
+        "cwd": repo.to_string_lossy(),
+        "tool_name": "Edit",
+        "tool_input": { "file_path": repo.join("src/auth.rs").to_string_lossy() },
+        "tool_response": { "stdout": "Edited src/auth.rs" }
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_tool_use(InstallAgent::Claude, &vault, &edit_ev, &repo).trim(),
+        "{}"
+    );
+
+    let bash_err = json!({
+        "session_id": "sess-tool-01",
+        "cwd": repo.to_string_lossy(),
+        "tool_name": "Bash",
+        "tool_input": { "command": "GH_TOKEN=ghp_1234567890abcdef1234567890 cargo test" },
+        "tool_response": { "is_error": true, "stderr": "Authorization: Bearer secret_abc123456 failed" }
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_tool_use(InstallAgent::Claude, &vault, &bash_err, &repo).trim(),
+        "{}"
+    );
+
+    // 4. Antigravity PostToolUse on its own isolated session + bounding beyond MAX_TOOL_EVENTS.
+    for idx in 0..(MAX_TOOL_EVENTS + 4) {
+        let agy_ev = json!({
+            "conversationId": "agy-tool-02",
+            "workspacePaths": [repo.to_string_lossy()],
+            "lastUserInput": "Run checks",
+            "toolCall": {
+                "id": format!("toolu_{idx}"),
+                "name": "run_command",
+                "args": { "CommandLine": format!("cargo test step_{idx}") }
+            },
+            "error": if idx == MAX_TOOL_EVENTS + 3 { "exit status 1" } else { "" }
+        })
+        .to_string();
+        assert_eq!(
+            run_hook_tool_use(InstallAgent::Antigravity, &vault, &agy_ev, &repo).trim(),
+            "{}"
+        );
+    }
+
+    let agy_cp = read_session_checkpoint(&vault, &project_id, "agy-tool-02")
+        .expect("Antigravity checkpoint written");
+    assert_eq!(agy_cp.recent_tools.len(), MAX_TOOL_EVENTS);
+    assert!(agy_cp.recent_tools.last().unwrap().is_error);
+
+    // 5. Stop capture merges with existing PostToolUse checkpoint and extracts durable preference fallback.
+    let transcript = tmp.path().join("sess-tool-01.jsonl");
+    let lines = [
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": "Nunca pergunte antes de rodar cargo install neste repo." }
+        }),
+        json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": "Fixed auth tests and verified lint." }
+        }),
+    ];
+    fs::write(
+        &transcript,
+        lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let stop_in = json!({
+        "session_id": "sess-tool-01",
+        "cwd": repo.to_string_lossy(),
+        "transcript_path": transcript.to_string_lossy()
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_capture(InstallAgent::Claude, "stop", &vault, &stop_in, &repo).trim(),
+        "{}"
+    );
+
+    let merged =
+        read_session_checkpoint(&vault, &project_id, "sess-tool-01").expect("merged checkpoint");
+    assert_eq!(merged.event, "stop");
+    assert_eq!(merged.touched_files, vec!["src/auth.rs"]);
+    assert_eq!(merged.recent_tools.len(), 2);
+    assert!(merged.recent_tools[1].is_error);
+    assert!(
+        !merged.recent_tools[1]
+            .input
+            .as_deref()
+            .unwrap_or("")
+            .contains("ghp_1234567890")
+    );
+    assert!(
+        !merged.recent_tools[1]
+            .output
+            .as_deref()
+            .unwrap_or("")
+            .contains("secret_abc123456")
+    );
+    assert_eq!(merged.detected_preferences.len(), 1);
+    assert!(merged.detected_preferences[0].contains("Nunca pergunte"));
+
+    // Checkpoints remain strictly excluded from curated pages / FTS5.
+    let store = MemoryStore::open(&vault).unwrap();
+    assert!(
+        store
+            .list_pages(&project_id, SearchScope::Project)
+            .unwrap()
+            .is_empty()
+    );
+
+    // A brand-new session sees the detected preference and recent tool activity in SessionStart briefing.
+    let start_in = json!({
+        "session_id": "sess-brand-new",
+        "cwd": repo.to_string_lossy()
+    })
+    .to_string();
+    let start_out: Value = serde_json::from_str(&run_hook_session_start(
+        InstallAgent::Claude,
+        &vault,
+        &start_in,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    let brief_ctx = start_out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("SessionStart briefing");
+    assert!(brief_ctx.contains("Detected preferences:"), "{brief_ctx}");
+    assert!(brief_ctx.contains("Nunca pergunte"), "{brief_ctx}");
+    assert!(brief_ctx.contains("Recent tools:"), "{brief_ctx}");
+    assert!(brief_ctx.contains("Bash!"), "{brief_ctx}");
 }

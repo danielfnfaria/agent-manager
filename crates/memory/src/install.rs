@@ -1275,6 +1275,20 @@ fn build_agy_hooks_json(bin_path: &Path, vault_dir: Option<&Path>) -> String {
         InstallAgent::Antigravity,
         None,
     );
+    let prompt_cmd = build_hook_command(
+        bin_path,
+        vault_dir,
+        "prompt",
+        InstallAgent::Antigravity,
+        None,
+    );
+    let tool_use_cmd = build_hook_command(
+        bin_path,
+        vault_dir,
+        "tool-use",
+        InstallAgent::Antigravity,
+        None,
+    );
     let stop_cmd = build_hook_command(
         bin_path,
         vault_dir,
@@ -1289,6 +1303,25 @@ fn build_agy_hooks_json(bin_path: &Path, vault_dir: Option<&Path>) -> String {
                     "type": "command",
                     "command": session_start_cmd,
                     "timeout": HOOK_TIMEOUT_SECS
+                }
+            ],
+            "PreInvocation": [
+                {
+                    "type": "command",
+                    "command": prompt_cmd,
+                    "timeout": HOOK_TIMEOUT_SECS
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": tool_use_cmd,
+                            "timeout": HOOK_TIMEOUT_SECS
+                        }
+                    ]
                 }
             ],
             "Stop": [
@@ -1317,12 +1350,33 @@ fn is_managed_claude_hook_group(group: &Value) -> bool {
         .is_some_and(|arr| !arr.is_empty() && arr.iter().all(is_managed_claude_hook_handler))
 }
 
+const CLAUDE_MANAGED_HOOK_EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PostToolUse",
+    "Stop",
+    "PreCompact",
+    "SessionEnd",
+];
+
 fn claude_managed_hook_specs(
     bin_path: &Path,
     vault_dir: Option<&Path>,
-) -> [(&'static str, Value); 4] {
+) -> [(&'static str, Value); 6] {
     let mk = |cmd: String| {
         json!({
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": cmd,
+                    "timeout": HOOK_TIMEOUT_SECS
+                }
+            ]
+        })
+    };
+    let mk_matched = |matcher: &str, cmd: String| {
+        json!({
+            "matcher": matcher,
             "hooks": [
                 {
                     "type": "command",
@@ -1342,6 +1396,23 @@ fn claude_managed_hook_specs(
                 InstallAgent::Claude,
                 None,
             )),
+        ),
+        (
+            "UserPromptSubmit",
+            mk(build_hook_command(
+                bin_path,
+                vault_dir,
+                "prompt",
+                InstallAgent::Claude,
+                None,
+            )),
+        ),
+        (
+            "PostToolUse",
+            mk_matched(
+                "*",
+                build_hook_command(bin_path, vault_dir, "tool-use", InstallAgent::Claude, None),
+            ),
         ),
         (
             "Stop",
@@ -1443,7 +1514,7 @@ fn apply_claude_hooks_upsert(
         agent: InstallAgent::Claude,
         path: path.to_path_buf(),
         kind,
-        detail: "registered passive memory hooks (SessionStart, Stop, PreCompact, SessionEnd)"
+        detail: "registered passive memory hooks (SessionStart, UserPromptSubmit, PostToolUse, Stop, PreCompact, SessionEnd)"
             .to_owned(),
     })
 }
@@ -1472,7 +1543,7 @@ fn apply_claude_hooks_remove(path: &Path, dry_run: bool) -> Result<FileChange, S
 
     if let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) {
         let mut empty_events = Vec::new();
-        for event_name in ["SessionStart", "Stop", "PreCompact", "SessionEnd"] {
+        for &event_name in CLAUDE_MANAGED_HOOK_EVENTS {
             if let Some(arr) = hooks_obj.get_mut(event_name).and_then(Value::as_array_mut) {
                 let before = arr.len();
                 arr.retain(|group| !is_managed_claude_hook_group(group));

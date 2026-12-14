@@ -12,6 +12,7 @@ This session has the `agent-memory` MCP server attached exposing 5 tools: `memor
 Invoke them directly when exposed as first-class tools, or — when lazy-loaded (e.g. Antigravity) — via `call_mcp_tool` with `ServerName: \"agent-memory\"`, `ToolName: \"<tool>\"`, `Arguments: {...}` (do not skip just because they are listed under lazy MCP tools).
 
 - **MANDATORY FIRST STEP (every session, first turn)**: Before running shell commands, searching the codebase, or answering any question, call `memory_brief` once (pass `project_dir` set to the active workspace/repository path when known, or `{}` otherwise) to load active rules, the project page index, and any pending handoffs. You may run it in parallel with initial read-only inspection, but never skip it on turn 1.
+- When a lifecycle hook injects an `[agent-memory]` notice about a detected durable preference/rule or relevant vault memories, act on it immediately: check `memory_search` and persist durable preferences/corrections via `memory_write` (`scope: \"project\"`, `kind: \"rule\"` by default), and call `memory_read` on recalled pages relevant to the task.
 - Before exploring prior decisions, gotchas, architecture notes, or recurring patterns, call `memory_search` first; then call `memory_read` only on relevant hits.
 - When saving durable knowledge with `memory_write`, default to `scope: \"project\"`.
 - Always run `memory_search` before `memory_write` and update an existing page instead of creating duplicates.

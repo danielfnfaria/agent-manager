@@ -204,6 +204,33 @@ fn format_recent_checkpoints(checkpoints: &[SessionCheckpoint]) -> String {
         if !cp.touched_files.is_empty() {
             out.push_str(&format!("- Files: {}\n", cp.touched_files.join(", ")));
         }
+        if !cp.detected_preferences.is_empty() {
+            let joined = cp
+                .detected_preferences
+                .iter()
+                .take(3)
+                .map(|p| truncate_chars(p, 120))
+                .collect::<Vec<_>>()
+                .join(" ; ");
+            out.push_str(&format!("- Detected preferences: {joined}\n"));
+        }
+        if !cp.recent_tools.is_empty() {
+            let summary_parts: Vec<String> = cp
+                .recent_tools
+                .iter()
+                .rev()
+                .take(3)
+                .rev()
+                .map(|t| {
+                    let status = if t.is_error { "!" } else { "" };
+                    match t.input.as_deref() {
+                        Some(inp) => format!("{}{}({})", t.tool, status, truncate_chars(inp, 48)),
+                        None => format!("{}{}", t.tool, status),
+                    }
+                })
+                .collect();
+            out.push_str(&format!("- Recent tools: {}\n", summary_parts.join(", ")));
+        }
         out.push('\n');
     }
     out
