@@ -3,7 +3,7 @@ use super::{
     DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS, INSTALL_USAGE, LAUNCH_USAGE, MCP_USAGE,
     MEMORY_USAGE, NAME, TMUX_POPUP_USAGE, TMUX_STATUS_USAGE, UNINSTALL_USAGE, USAGE,
 };
-use memory::DEFAULT_BRIEF_MAX_CHARS;
+use memory::{DEFAULT_BRIEF_MAX_CHARS, DEFAULT_CHECKPOINT_MAX_AGE_DAYS};
 use memory_web::DEFAULT_WEB_PORT;
 use monitor::tui::config::{DEFAULT_FRAME_RATE, MAX_FRAME_RATE, MIN_FRAME_RATE};
 
@@ -247,7 +247,7 @@ pub fn mcp_help_text() -> String {
          \x20 --agent NAME         agent label recorded in usage telemetry (claude, agy, opencode, codex, etc.)\n\
          \x20 -h, --help           show this help\n\
          \n\
-         Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff.\n\
+         Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff, memory_feedback.\n\
          Alias: `agent-manager memory mcp [OPTIONS]`.\n"
     )
 }
@@ -264,12 +264,12 @@ pub fn memory_help_text() -> String {
          \x20 brief [--project DIR] [--vault DIR] [--max-chars N]\n\
          \x20     compile and print the deterministic session briefing (default {DEFAULT_BRIEF_MAX_CHARS} chars)\n\
          \x20 search [--project DIR] [--vault DIR] [--scope all|project|global] [--limit N] <QUERY...>\n\
-         \x20     run hybrid FTS5 + tag/link search across memory pages (default limit {DEFAULT_MEMORY_SEARCH_LIMIT})\n\
+         \x20     run hybrid FTS5 + tag/link search with salience decay and reinforcement (default limit {DEFAULT_MEMORY_SEARCH_LIMIT})\n\
          \x20 read [--project DIR] [--vault DIR] <REF>\n\
          \x20     print the full rendered Markdown of a page reference\n\
          \x20 write [--project DIR] [--vault DIR] [--scope project|global]\n\
          \x20       --kind KIND --slug SLUG --title TITLE --summary SUMMARY\n\
-         \x20       [--body TEXT | --body-stdin] [--tag TAG]... [--link LINK]... [--expires-at DATE]\n\
+         \x20       [--body TEXT | --body-stdin] [--tag TAG]... [--link LINK]... [--expires-at DATE] [--pinned]\n\
          \x20     create or update a curated memory page and print its canonical reference\n\
          \x20 delete [--project DIR] [--vault DIR] <REF>\n\
          \x20     delete a memory page by reference\n\
@@ -277,6 +277,10 @@ pub fn memory_help_text() -> String {
          \x20     list curated pages in the project and/or global scope\n\
          \x20 reindex [--project DIR] [--vault DIR] [--all]\n\
          \x20     rebuild the SQLite FTS5 index from Markdown files on disk\n\
+         \x20 feedback [--project DIR] [--vault DIR] [--note TEXT] <REF> <helpful|stale|wrong>\n\
+         \x20     record quality feedback on a curated memory page to tune search salience\n\
+         \x20 prune [--project DIR] [--vault DIR] [--scope all|project|global] [--checkpoint-days N] [--dry-run]\n\
+         \x20     remove expired non-pinned pages and cold checkpoints (default >{DEFAULT_CHECKPOINT_MAX_AGE_DAYS}d) and list stale candidates\n\
          \x20 path [--project DIR] [--vault DIR]\n\
          \x20     print resolved vault, project_id, project_dir, and global_dir paths\n\
          \x20 web [--project DIR] [--vault DIR] [--port N] [--open] [--days N]\n\
@@ -290,13 +294,13 @@ pub fn memory_help_text() -> String {
          \x20     mark the specified (or latest pending) handoff as cancelled\n\
          \x20 handoff list [--project DIR] [--vault DIR] [--all]\n\
          \x20     list pending (or all with --all) handoffs for the project\n\
-         \x20 hook session-start --agent <claude|agy> [--vault DIR] [--max-chars N]\n\
-         \x20     passive SessionStart hook: reads hook JSON from stdin and prints briefing injection JSON\n\
-         \x20 hook prompt --agent <claude|agy> [--vault DIR] [--max-chars N]\n\
-         \x20     passive UserPromptSubmit / PreInvocation hook: detects durable preferences and injects contextual vault recall\n\
-         \x20 hook tool-use --agent <claude|agy> [--vault DIR]\n\
+         \x20 hook session-start --agent <claude|agy|codex> [--vault DIR] [--max-chars N]\n\
+         \x20     passive SessionStart hook: prunes cold checkpoints (>30d) and prints briefing injection JSON\n\
+         \x20 hook prompt --agent <claude|agy|codex> [--vault DIR] [--max-chars N]\n\
+         \x20     passive UserPromptSubmit / PreInvocation hook: silently logs prompt to checkpoint; injects only on `reload context` or 1st-turn fallback\n\
+         \x20 hook tool-use --agent <claude|agy|codex> [--vault DIR]\n\
          \x20     passive PostToolUse hook: records redacted, size-bounded tool inputs/outputs into isolated per-session checkpoint\n\
-         \x20 hook capture --agent <claude|agy> [--event stop|pre-compact|session-end] [--vault DIR]\n\
+         \x20 hook capture --agent <claude|agy|codex> [--event stop|pre-compact|session-end] [--vault DIR]\n\
          \x20     passive Stop/PreCompact/SessionEnd hook: updates isolated per-session checkpoint\n"
     )
 }

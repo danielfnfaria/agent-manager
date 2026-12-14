@@ -5,10 +5,12 @@
 //! FTS5 index never wipes historical effective-usage metrics. Uses direct
 //! `libsqlite3` FFI with zero external database crates and zero network access.
 
+use crate::model::{FeedbackVerdict, PageFeedback, PageUsageSignals};
 use crate::sqlite::{Conn, Stmt};
 use crate::vault::current_utc;
 use chrono::SecondsFormat;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Origin channel of a recorded memory operation.
@@ -152,7 +154,23 @@ impl UsageDb {
             CREATE INDEX IF NOT EXISTS idx_usage_day ON usage_events(day);
             CREATE INDEX IF NOT EXISTS idx_usage_project_day ON usage_events(project_id, day);
             CREATE INDEX IF NOT EXISTS idx_usage_tool ON usage_events(tool);
-            CREATE INDEX IF NOT EXISTS idx_usage_page_ref ON usage_events(page_ref);",
+            CREATE INDEX IF NOT EXISTS idx_usage_page_ref ON usage_events(page_ref);
+            CREATE INDEX IF NOT EXISTS idx_usage_session_brief
+                ON usage_events(project_id, session_key, tool);
+
+            CREATE TABLE IF NOT EXISTS page_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                day TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                page_ref TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                note TEXT,
+                agent TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_feedback_project_page
+                ON page_feedback(project_id, page_ref);",
         )
     }
 
@@ -277,6 +295,239 @@ impl UsageDb {
             events.push(row_to_event(&stmt));
         }
         Ok(events)
+    }
+
+    /// Returns `true` when `session_key` has already received a hook briefing
+    /// (`SessionStart`, prompt fallback, or explicit reload) for `project_id`.
+    pub fn has_session_brief_delivery(
+        &self,
+        project_id: &str,
+        session_key: &str,
+    ) -> Result<bool, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT 1
+             FROM usage_events
+             WHERE project_id = ?1
+               AND session_key = ?2
+               AND tool = 'memory_brief'
+               AND ok = 1
+               AND action IN ('hook_session_start', 'hook_prompt_fallback', 'hook_prompt_reload')
+             LIMIT 1",
+        )?;
+        stmt.bind_str(1, project_id)?;
+        stmt.bind_str(2, session_key)?;
+        stmt.step()
+    }
+
+    /// Records a quality verdict (`helpful`, `stale`, or `wrong`) for `page_ref`.
+    pub fn record_feedback(
+        &self,
+        project_id: &str,
+        page_ref: &str,
+        verdict: FeedbackVerdict,
+        note: Option<&str>,
+        agent: &str,
+    ) -> Result<PageFeedback, String> {
+        let ts = current_utc().to_rfc3339_opts(SecondsFormat::Secs, true);
+        let day = ts[..10].to_owned();
+        let norm_agent = normalize_agent_label(Some(agent));
+        let clean_note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO page_feedback (ts, day, project_id, page_ref, verdict, note, agent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        stmt.bind_str(1, &ts)?;
+        stmt.bind_str(2, &day)?;
+        stmt.bind_str(3, project_id)?;
+        stmt.bind_str(4, page_ref)?;
+        stmt.bind_str(5, verdict.as_str())?;
+        stmt.bind_opt_str(6, clean_note.as_deref())?;
+        stmt.bind_str(7, &norm_agent)?;
+        let _ = stmt.step()?;
+
+        let mut id_stmt = self.conn.prepare("SELECT last_insert_rowid()")?;
+        let id = if id_stmt.step()? { id_stmt.i64(0) } else { 0 };
+
+        Ok(PageFeedback {
+            id,
+            ts,
+            day,
+            project_id: project_id.to_owned(),
+            page_ref: page_ref.to_owned(),
+            verdict,
+            note: clean_note,
+            agent: norm_agent,
+        })
+    }
+
+    /// Lists feedback entries newest-first for `project_id`, optionally filtered by `page_ref`.
+    pub fn list_feedback(
+        &self,
+        project_id: &str,
+        page_ref: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PageFeedback>, String> {
+        let limit = limit.clamp(1, 5_000) as i64;
+        let mut stmt = match page_ref {
+            Some(pref) => {
+                let mut s = self.conn.prepare(
+                    "SELECT id, ts, day, project_id, page_ref, verdict, note, agent
+                     FROM page_feedback
+                     WHERE (project_id = ?1 OR page_ref LIKE 'global:%')
+                       AND page_ref = ?2
+                     ORDER BY id DESC
+                     LIMIT ?3",
+                )?;
+                s.bind_str(1, project_id)?;
+                s.bind_str(2, pref)?;
+                s.bind_i64(3, limit)?;
+                s
+            }
+            None => {
+                let mut s = self.conn.prepare(
+                    "SELECT id, ts, day, project_id, page_ref, verdict, note, agent
+                     FROM page_feedback
+                     WHERE project_id = ?1 OR page_ref LIKE 'global:%'
+                     ORDER BY id DESC
+                     LIMIT ?2",
+                )?;
+                s.bind_str(1, project_id)?;
+                s.bind_i64(2, limit)?;
+                s
+            }
+        };
+
+        let mut out = Vec::new();
+        while stmt.step()? {
+            if let Ok(verdict) = FeedbackVerdict::parse(&stmt.text(5).unwrap_or_default()) {
+                out.push(PageFeedback {
+                    id: stmt.i64(0),
+                    ts: stmt.text(1).unwrap_or_default(),
+                    day: stmt.text(2).unwrap_or_default(),
+                    project_id: stmt.text(3).unwrap_or_default(),
+                    page_ref: stmt.text(4).unwrap_or_default(),
+                    verdict,
+                    note: stmt.text(6),
+                    agent: stmt.text(7).unwrap_or_else(|| "unknown".to_owned()),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Aggregates per-page access counts, last access day, and feedback counts
+    /// for all pages relevant to `project_id` (plus global pages).
+    pub fn load_page_signals(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, PageUsageSignals>, String> {
+        let mut map: HashMap<String, PageUsageSignals> = HashMap::new();
+        self.accumulate_read_signals(project_id, &mut map)?;
+        self.accumulate_search_signals(project_id, &mut map)?;
+        self.accumulate_feedback_signals(project_id, &mut map)?;
+        Ok(map)
+    }
+
+    fn accumulate_read_signals(
+        &self,
+        project_id: &str,
+        map: &mut HashMap<String, PageUsageSignals>,
+    ) -> Result<(), String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT page_ref, COUNT(*), MAX(day)
+             FROM usage_events
+             WHERE ok = 1
+               AND tool = 'memory_read'
+               AND page_ref IS NOT NULL
+               AND (project_id = ?1 OR page_ref LIKE 'global:%')
+             GROUP BY page_ref",
+        )?;
+        stmt.bind_str(1, project_id)?;
+        while stmt.step()? {
+            let Some(page_ref) = stmt.text(0) else {
+                continue;
+            };
+            let count = stmt.i64(1).max(0) as usize;
+            let last_day = stmt.text(2);
+            let entry = map.entry(page_ref).or_default();
+            entry.read_count = entry.read_count.saturating_add(count);
+            update_latest_day(&mut entry.last_accessed_day, last_day);
+        }
+        Ok(())
+    }
+
+    fn accumulate_search_signals(
+        &self,
+        project_id: &str,
+        map: &mut HashMap<String, PageUsageSignals>,
+    ) -> Result<(), String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT day, top_refs_json
+             FROM usage_events
+             WHERE ok = 1
+               AND tool = 'memory_search'
+               AND top_refs_json IS NOT NULL
+               AND project_id = ?1",
+        )?;
+        stmt.bind_str(1, project_id)?;
+        while stmt.step()? {
+            let day = stmt.text(0);
+            let Some(raw) = stmt.text(1) else {
+                continue;
+            };
+            let Ok(refs) = serde_json::from_str::<Vec<String>>(&raw) else {
+                continue;
+            };
+            for pref in refs {
+                let entry = map.entry(pref).or_default();
+                entry.search_hit_count = entry.search_hit_count.saturating_add(1);
+                update_latest_day(&mut entry.last_accessed_day, day.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn accumulate_feedback_signals(
+        &self,
+        project_id: &str,
+        map: &mut HashMap<String, PageUsageSignals>,
+    ) -> Result<(), String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT page_ref, verdict, COUNT(*)
+             FROM page_feedback
+             WHERE project_id = ?1 OR page_ref LIKE 'global:%'
+             GROUP BY page_ref, verdict",
+        )?;
+        stmt.bind_str(1, project_id)?;
+        while stmt.step()? {
+            let Some(page_ref) = stmt.text(0) else {
+                continue;
+            };
+            let verdict = stmt.text(1).unwrap_or_default();
+            let count = stmt.i64(2).max(0) as usize;
+            let entry = map.entry(page_ref).or_default();
+            match verdict.as_str() {
+                "helpful" => entry.helpful_count = entry.helpful_count.saturating_add(count),
+                "stale" => entry.stale_count = entry.stale_count.saturating_add(count),
+                "wrong" => entry.wrong_count = entry.wrong_count.saturating_add(count),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn update_latest_day(target: &mut Option<String>, candidate: Option<String>) {
+    let Some(cand) = candidate.filter(|s| s.len() >= 10) else {
+        return;
+    };
+    let should_replace = target.as_deref().is_none_or(|cur| cand.as_str() > cur);
+    if should_replace {
+        *target = Some(cand);
     }
 }
 

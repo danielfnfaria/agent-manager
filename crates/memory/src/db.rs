@@ -5,7 +5,8 @@
 //! curated Markdown files on disk.
 
 use crate::model::{
-    Kind, Page, PageMeta, Scope, SearchScope, canonical_page_ref, excerpt_l0, excerpt_l1, rrf_fuse,
+    Kind, Page, PageMeta, PageUsageSignals, Scope, SearchScope, canonical_page_ref,
+    compute_retention_multiplier, excerpt_l0, excerpt_l1, rrf_fuse,
 };
 use crate::sqlite::Conn;
 use crate::vault::{DiskFile, Vault, current_utc_ymd};
@@ -71,7 +72,8 @@ impl IndexDb {
                 mtime_ns INTEGER NOT NULL,
                 size_bytes INTEGER NOT NULL,
                 updated_at TEXT NOT NULL,
-                expires_at TEXT
+                expires_at TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
@@ -101,7 +103,25 @@ impl IndexDb {
             CREATE INDEX IF NOT EXISTS idx_pages_scope_project ON pages(scope, project_id);
             CREATE INDEX IF NOT EXISTS idx_page_tags_tag ON page_tags(tag);
             CREATE INDEX IF NOT EXISTS idx_page_links_to_ref ON page_links(to_ref);",
-        )
+        )?;
+        self.ensure_pages_pinned_column()
+    }
+
+    fn ensure_pages_pinned_column(&self) -> Result<(), String> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(pages)")?;
+        let mut has_pinned = false;
+        while stmt.step()? {
+            if stmt.text(1).as_deref() == Some("pinned") {
+                has_pinned = true;
+                break;
+            }
+        }
+        drop(stmt);
+        if !has_pinned {
+            self.conn
+                .exec_batch("ALTER TABLE pages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        Ok(())
     }
 
     /// Incrementally synchronizes `_global/` and `projects/<project_id>/` from disk
@@ -215,7 +235,8 @@ impl IndexDb {
 
     /// Hybrid search combining FTS5 BM25, lexical tag/entity matching, and
     /// 1-hop link-neighbor graph expansion via Reciprocal Rank Fusion (`k = 60`,
-    /// `1.5x` boost for pages in the active project).
+    /// `1.5x` boost for pages in the active project), modulated by temporal
+    /// salience decay and usage/feedback reinforcement.
     ///
     /// Runs incremental `sync()` first so manual `.md` edits are immediately searchable.
     pub fn search(
@@ -225,6 +246,19 @@ impl IndexDb {
         query: &str,
         scope: SearchScope,
         limit: usize,
+    ) -> Result<Vec<SearchHit>, String> {
+        self.search_with_signals(vault, project_id, query, scope, limit, None)
+    }
+
+    /// Hybrid search applying optional per-page usage/feedback reinforcement signals.
+    pub fn search_with_signals(
+        &self,
+        vault: &Vault,
+        project_id: &str,
+        query: &str,
+        scope: SearchScope,
+        limit: usize,
+        signals: Option<&HashMap<String, PageUsageSignals>>,
     ) -> Result<Vec<SearchHit>, String> {
         self.sync(vault, project_id)?;
         let trimmed = query.trim();
@@ -252,11 +286,35 @@ impl IndexDb {
         let graph_ranked =
             self.expand_link_neighbors(&fts_ranked, &lexical_ranked, &scoped_pages)?;
 
-        // Fuse channels via RRF with 1.5x boost for current-project pages.
+        // Fuse channels via RRF with 1.5x boost for current-project pages, then
+        // modulate by salience/decay + usage/feedback reinforcement.
         let project_prefix = format!("project:{project_id}:");
-        let fused = rrf_fuse(&[&fts_ranked, &lexical_ranked, &graph_ranked], |key| {
-            key.starts_with(&project_prefix)
-        });
+        let mut fused: Vec<(String, f64)> =
+            rrf_fuse(&[&fts_ranked, &lexical_ranked, &graph_ranked], |key| {
+                key.starts_with(&project_prefix)
+            })
+            .into_iter()
+            .map(|(page_key, base_score)| {
+                let adjusted = match scoped_pages.get(&page_key) {
+                    Some(entry) => {
+                        let page_ref = canonical_page_ref(entry.scope, &entry.rel_path);
+                        let sig = signals.and_then(|s| s.get(&page_ref));
+                        let mult = compute_retention_multiplier(
+                            entry.kind,
+                            entry.pinned,
+                            &entry.updated_at,
+                            &today,
+                            sig,
+                        );
+                        base_score * mult
+                    }
+                    None => base_score,
+                };
+                (page_key, adjusted)
+            })
+            .collect();
+
+        fused.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         let mut hits = Vec::with_capacity(max_results.min(fused.len()));
         for (page_key, score) in fused.into_iter().take(max_results) {
@@ -544,21 +602,21 @@ impl IndexDb {
     ) -> Result<HashMap<String, CatalogEntry>, String> {
         let (sql, bind_project) = match scope {
             SearchScope::All => (
-                "SELECT page_key, scope, rel_path, title
+                "SELECT page_key, scope, kind, rel_path, title, updated_at, pinned
                  FROM pages
                  WHERE (scope = 'global' OR (scope = 'project' AND project_id = ?1))
                    AND (expires_at IS NULL OR expires_at = '' OR substr(expires_at, 1, 10) >= ?2)",
                 true,
             ),
             SearchScope::Project => (
-                "SELECT page_key, scope, rel_path, title
+                "SELECT page_key, scope, kind, rel_path, title, updated_at, pinned
                  FROM pages
                  WHERE scope = 'project' AND project_id = ?1
                    AND (expires_at IS NULL OR expires_at = '' OR substr(expires_at, 1, 10) >= ?2)",
                 true,
             ),
             SearchScope::Global => (
-                "SELECT page_key, scope, rel_path, title
+                "SELECT page_key, scope, kind, rel_path, title, updated_at, pinned
                  FROM pages
                  WHERE scope = 'global'
                    AND (expires_at IS NULL OR expires_at = '' OR substr(expires_at, 1, 10) >= ?1)",
@@ -576,10 +634,17 @@ impl IndexDb {
 
         let mut map = HashMap::new();
         while stmt.step()? {
-            if let (Some(page_key), Some(scope_s), Some(rel_path), Some(title)) =
-                (stmt.text(0), stmt.text(1), stmt.text(2), stmt.text(3))
-            {
+            if let (Some(page_key), Some(scope_s), Some(kind_s), Some(rel_path), Some(title)) = (
+                stmt.text(0),
+                stmt.text(1),
+                stmt.text(2),
+                stmt.text(3),
+                stmt.text(4),
+            ) {
                 let page_scope = Scope::parse(&scope_s).unwrap_or(Scope::Project);
+                let kind = Kind::parse(&kind_s).unwrap_or(Kind::Note);
+                let updated_at = stmt.text(5).unwrap_or_default();
+                let pinned = stmt.i64(6) != 0;
                 let slug = Path::new(&rel_path)
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -589,9 +654,12 @@ impl IndexDb {
                     page_key,
                     CatalogEntry {
                         scope: page_scope,
+                        kind,
                         rel_path,
                         slug,
                         title,
+                        updated_at,
+                        pinned,
                     },
                 );
             }
@@ -601,7 +669,7 @@ impl IndexDb {
 
     fn fetch_search_hit(&self, page_key: &str, score: f64) -> Result<Option<SearchHit>, String> {
         let mut stmt = self.conn.prepare(
-            "SELECT scope, project_id, kind, rel_path, title, summary, body, tags_json, updated_at, expires_at
+            "SELECT scope, project_id, kind, rel_path, title, summary, body, tags_json, updated_at, expires_at, pinned
              FROM pages
              WHERE page_key = ?1",
         )?;
@@ -620,6 +688,7 @@ impl IndexDb {
         let tags_json = stmt.text(7).unwrap_or_else(|| "[]".to_owned());
         let updated_at = stmt.text(8).unwrap_or_default();
         let expires_at = stmt.text(9);
+        let pinned = stmt.i64(10) != 0;
 
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
         let page_ref = canonical_page_ref(scope, &rel_path);
@@ -643,6 +712,7 @@ impl IndexDb {
                 links: Vec::new(),
                 updated_at: updated_at.clone(),
                 expires_at,
+                pinned,
             },
             body,
         };
@@ -725,8 +795,8 @@ impl IndexDb {
         let mut ins_page = self.conn.prepare(
             "INSERT INTO pages (
                 page_key, scope, project_id, kind, rel_path, title, summary, body,
-                tags_json, mtime_ns, size_bytes, updated_at, expires_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                tags_json, mtime_ns, size_bytes, updated_at, expires_at, pinned
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?;
         ins_page.bind_str(1, page_key)?;
         ins_page.bind_str(2, page.meta.scope.as_str())?;
@@ -741,6 +811,7 @@ impl IndexDb {
         ins_page.bind_i64(11, size_bytes)?;
         ins_page.bind_str(12, &page.meta.updated_at)?;
         ins_page.bind_opt_str(13, page.meta.expires_at.as_deref())?;
+        ins_page.bind_i64(14, i64::from(page.meta.pinned))?;
         let _ = ins_page.step()?;
 
         let mut ins_fts = self.conn.prepare(
@@ -785,9 +856,12 @@ impl IndexDb {
 
 struct CatalogEntry {
     scope: Scope,
+    kind: Kind,
     rel_path: String,
     slug: String,
     title: String,
+    updated_at: String,
+    pinned: bool,
 }
 
 impl CatalogEntry {

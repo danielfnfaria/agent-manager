@@ -32,7 +32,7 @@ Working across **Claude Code**, **Antigravity CLI (`agy`)**, **OpenCode**, and *
 `agent-manager` solves both in a **single, zero-network Rust binary** with **zero external LLM calls** and **zero background daemons**:
 
 - **Curated Markdown + SQLite FTS5 memory** — Git-friendly `.md` pages (`_global/` + `projects/<slug>/`), inter-agent handoffs, and atomic passive session checkpoints backed by a rebuildable SQLite WAL + FTS5 + tag + 1-hop `[[link]]` graph index fused with **Reciprocal Rank Fusion (`k = 60`)**.
-- **One-command MCP + hooks setup (`install memory`)** — registers the compact 5-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`), unrestricted tool allowlists, passive lifecycle hooks (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`), and managed routing rules across Claude Code, Antigravity CLI, OpenCode, and Codex CLI.
+- **One-command MCP + hooks setup (`install memory`)** — registers the compact 6-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`, `memory_feedback`), unrestricted tool allowlists, passive lifecycle hooks (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`), and managed routing rules across Claude Code, Antigravity CLI, OpenCode, and Codex CLI.
 - **Offline Memory & Effective-Usage Web UI (`memory web`)** — a loopback-only (`127.0.0.1`) dashboard with zero external network calls to explore your vault, inspect the interactive `[[link]]` knowledge graph, audit knowledge gaps, and measure real search → read adoption.
 - **Tmux workspace orchestration (`launch`, `tmux-status`, `tmux-popup`)** — launches agents inside tmux while preserving your active shell profile, attaches a live boxes-only HUD footer, exposes a one-line status bar widget with agent flow + memory counters, and binds a floating popup overlay.
 - **Strictly read-only live monitor (`0.08%` idle CPU)** — observes Claude Code, Antigravity CLI (`agy`), OpenCode, and Codex CLI sessions with `--auto` discovery, `--follow` session reset hot-swapping, and animated pixel-art mascots (Kitty/iTerm2 graphics with half-block fallback) without ever touching agent transcript files.
@@ -72,10 +72,10 @@ Every component enforces hard boundaries between the **Curated Memory Engine** (
 
 ### How memory flows through a session
 
-1. **Session start (`SessionStart` hook + `memory_brief`)** — compiles a deterministic briefing inside a strict character budget (`max_chars`, default `6,000`): pending cross-agent handoffs, recent sibling session checkpoints, project `_rules/` (which override `_global/_rules/`), and a compact **L0/L1** index of curated pages.
-2. **Per-prompt transparent capture & recall (`UserPromptSubmit` / `PreInvocation` hook)** — on every user prompt (gated on `invocationNum == 0` in Antigravity), runs a sub-millisecond, zero-LLM PT-BR/EN preference/rule detector plus contextual hybrid vault recall, injecting compact guidance (`additionalContext` / `injectSteps`) only when relevant and recording detected preferences as a crash-safe fallback.
-3. **Targeted recall (`memory_search` → `memory_read`)** — instead of dumping raw transcripts into context, the agent runs hybrid **Zero-LLM RRF search** (combining SQLite **FTS5 BM25**, exact tag/entity matching, and **1-hop `[[link]]` graph neighbors** with a `1.5×` project-scope boost) to get compact L0/L1 snippets, then fetches the full Markdown body (**L2**) only for relevant hits.
-4. **Durable capture (`memory_write` & `memory_handoff`)** — curated decisions, gotchas, rules, and notes are written atomically as `.md` files and synced incrementally into `index.sqlite` in milliseconds. When pausing or switching between `claude`, `agy`, `opencode`, and `codex`, `memory_handoff` leaves a structured project baton.
+1. **Session start (`SessionStart` hook + `memory_brief`)** — runs bounded cleanup of cold checkpoints (`>30d`) and compiles a deterministic briefing once per session inside a strict character budget (`max_chars`, default `6,000`): pending cross-agent handoffs, recent sibling session checkpoints, project `_rules/` (which override `_global/_rules/`), and a compact **L0/L1** index of curated pages.
+2. **Silent prompt capture & on-demand reload (`UserPromptSubmit` / `PreInvocation` hook)** — on normal turns (gated on `invocationNum == 0` in Antigravity), silently logs the prompt and any detected durable PT-BR/EN preference into the session's isolated checkpoint and returns `{}` (zero per-turn recall spam). Injects context only on an explicit `reload context` / `recarregar contexto` prompt (e.g. after compaction) or as a one-time 1st-turn fallback if `SessionStart` did not deliver a briefing for that session.
+3. **Targeted on-demand recall with salience & decay (`memory_search` → `memory_read` → `memory_feedback`)** — during the session, the agent queries memory on demand via hybrid **Zero-LLM RRF search** (combining SQLite **FTS5 BM25**, exact tag/entity matching, and **1-hop `[[link]]` graph neighbors** with a `1.5×` project-scope boost), modulated by temporal decay (`exp(-λ·age)`), usage reinforcement from `usage.sqlite`, and page feedback (`helpful`/`stale`/`wrong`). Rules (`_rules/`) and `pinned: true` pages are exempt from age decay.
+4. **Durable capture & vault hygiene (`memory_write`, `memory_handoff`, `memory prune`)** — curated decisions, gotchas, rules, and notes are written atomically as `.md` files (with optional `--pinned` / `expires_at`) and synced incrementally into `index.sqlite` in milliseconds. When pausing or switching between `claude`, `agy`, `opencode`, and `codex`, `memory_handoff` leaves a structured project baton, and `memory prune` removes expired non-pinned pages and cold checkpoints while surfacing stale/wrong pages for review.
 5. **Passive tool & turn continuity (`PostToolUse` + `Stop` / `PreCompact` / `SessionEnd` hooks)** — `PostToolUse` records secret-redacted, size-bounded tool inputs/outputs and edited files, and `Stop`/`PreCompact`/`SessionEnd` merge turn summaries and detected preference fallbacks into each session's own isolated file under `projects/<id>/_checkpoints/<session-id>.md` (concurrency-safe across parallel sessions, auto-pruned to the latest 8, excluded from FTS5).
 6. **Effective-usage analytics (`usage.sqlite` → `memory web`)** — every MCP and CLI memory call is logged locally (kept separate from `index.sqlite` so index rebuilds never wipe history) to measure real coverage, search hit rate, search → read conversion, and knowledge gaps.
 
@@ -112,15 +112,16 @@ Default path: `$XDG_DATA_HOME/agent-manager/memory` or `~/.local/share/agent-man
         └── _checkpoints/         # isolated per-session passive hook snapshots (auto-pruned)
 ```
 
-### Compact 5-tool stdio MCP server (`agent-manager mcp`)
+### Compact 6-tool stdio MCP server (`agent-manager mcp`)
 
 | Tool | Purpose | Token profile |
 | --- | --- | --- |
 | `memory_brief` | Deterministic session briefing: pending handoff, recent checkpoints, project `_rules/`, global `_rules/`, and L0/L1 page index. | Bounded (`max_chars`, default `6000`, clamped `1500..=20000`) |
-| `memory_search` | Hybrid RRF search (`FTS5 BM25` + tags/entities + 1-hop `[[links]]`, `k = 60`, `1.5×` project boost) across `all\|project\|global`. | Compact L0/L1 snippets only |
+| `memory_search` | Hybrid RRF search (`FTS5 BM25` + tags/entities + 1-hop `[[links]]`, `k = 60`, `1.5×` project boost) with temporal decay, usage reinforcement, and feedback weighting across `all\|project\|global`. | Compact L0/L1 snippets only |
 | `memory_read` | Loads the full Markdown body (**L2**) for a single `project:...` or `global:...` reference. | On demand |
-| `memory_write` | Atomically creates/updates a curated `.md` page (`scope` defaults to `"project"`) and syncs `index.sqlite`. | Write payload only |
+| `memory_write` | Atomically creates/updates a curated `.md` page (`scope` defaults to `"project"`, supports `pinned: true` and `expires_at`) and syncs `index.sqlite`. | Write payload only |
 | `memory_handoff` | `create`, `accept`, `cancel`, or `list` project handoffs when pausing or switching agents (`claude` ↔ `agy` ↔ `opencode` ↔ `codex`). | Compact, project-scoped |
+| `memory_feedback` | Records `helpful`, `stale`, or `wrong` feedback on a page to tune search salience and flag outdated pages during pruning. | Tiny confirmation payload |
 
 ### One-command installation (`agent-manager install memory`)
 
@@ -176,10 +177,12 @@ agent-manager memory web [--port 7878] [--open] [--days 30]
 agent-manager memory brief [--max-chars 6000]
 agent-manager memory search [--scope all|project|global] [--limit 10] <query...>
 agent-manager memory read project:decisions/mcp-stdio.md
-agent-manager memory write --kind decision --slug mcp-stdio --title "Use stdio MCP" --summary "No daemon needed" --body "..."
+agent-manager memory write --kind decision --slug mcp-stdio --title "Use stdio MCP" --summary "No daemon needed" --body "..." [--pinned]
 agent-manager memory list [--scope all|project|global]
 agent-manager memory delete project:notes/old-note.md
 agent-manager memory reindex [--all]
+agent-manager memory feedback project:decisions/mcp-stdio.md helpful --note "Saved debugging time"
+agent-manager memory prune [--scope all|project|global] [--checkpoint-days 30] [--dry-run]
 agent-manager memory handoff create --title "Finish retry policy" --summary "Core wired, tests left" --next "Add backoff test"
 agent-manager memory handoff list
 agent-manager memory handoff accept [ID]

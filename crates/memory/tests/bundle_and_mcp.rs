@@ -8,9 +8,10 @@ use memory::{
     SearchScope, SessionCheckpoint, UninstallMemoryOptions, WritePageInput, agent_hooks_path,
     agent_mcp_config_path, agent_permissions_path, agent_rules_path, build_claude_mcp_json,
     build_opencode_config_json, detect_durable_preference, extract_prompt_search_query,
-    install_memory, is_agent_memory_installed, list_checkpoints, read_session_checkpoint,
-    redact_sensitive, resolve_project_id, run_hook_capture, run_hook_prompt,
-    run_hook_session_start, run_hook_tool_use, run_stdio, uninstall_memory, write_checkpoint,
+    install_memory, is_agent_memory_installed, is_reload_context_trigger, list_checkpoints,
+    read_session_checkpoint, redact_sensitive, resolve_project_id, run_hook_capture,
+    run_hook_prompt, run_hook_session_start, run_hook_tool_use, run_stdio, uninstall_memory,
+    write_checkpoint,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -731,7 +732,7 @@ fn mcp_stdio_full_protocol_and_all_five_tools() {
     assert_eq!(responses[3]["result"]["resources"], json!([]));
     assert_eq!(responses[4]["result"]["prompts"], json!([]));
 
-    // id 6: tools/list has exact 5 tools
+    // id 6: tools/list has exact 6 tools
     let tools = responses[5]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -741,7 +742,8 @@ fn mcp_stdio_full_protocol_and_all_five_tools() {
             "memory_search",
             "memory_read",
             "memory_write",
-            "memory_handoff"
+            "memory_handoff",
+            "memory_feedback"
         ]
     );
 
@@ -1292,46 +1294,105 @@ fn prompt_hook_detects_bilingual_preferences_and_recalls_vault_memories() {
                 tags: vec!["sqlite".to_owned(), "wal".to_owned()],
                 links: Vec::new(),
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
 
-    // 1. Claude UserPromptSubmit: PT-BR durable preference + contextual SQLite recall.
+    // 1. After SessionStart delivers the briefing, Claude UserPromptSubmit stays
+    //    100% silent (`{}`) while capturing the prompt and detected preference in the checkpoint.
+    let claude_start_in = json!({
+        "session_id": "claude-prompt-01",
+        "cwd": repo.to_string_lossy(),
+    })
+    .to_string();
+    let claude_start: Value = serde_json::from_str(&run_hook_session_start(
+        InstallAgent::Claude,
+        &vault,
+        &claude_start_in,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    assert!(
+        claude_start["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("project:gotchas/sqlite-wal-locking.md")
+    );
+
     let claude_in = json!({
         "session_id": "claude-prompt-01",
         "cwd": repo.to_string_lossy(),
         "prompt": "A partir de agora sempre execute cargo test sem perguntar quando mexer em sqlite wal."
     })
     .to_string();
-    let claude_out: Value = serde_json::from_str(&run_hook_prompt(
+    assert_eq!(
+        run_hook_prompt(InstallAgent::Claude, &vault, &claude_in, &repo, None).trim(),
+        "{}",
+        "prompt hook must stay silent after SessionStart already delivered the briefing"
+    );
+
+    // Prompt and detected preference were still persisted silently into the session checkpoint.
+    let cp = read_session_checkpoint(&vault, &project_id, "claude-prompt-01")
+        .expect("checkpoint created silently for user prompt");
+    assert_eq!(cp.detected_preferences.len(), 1);
+    assert!(cp.detected_preferences[0].contains("sempre execute cargo test"));
+    assert!(
+        cp.last_user_prompt
+            .as_deref()
+            .unwrap_or("")
+            .contains("sqlite wal")
+    );
+
+    // 2. Explicit `reload context` (or PT-BR `recarregar contexto`) re-injects the
+    //    briefing + current session recap without overwriting last_user_prompt.
+    let reload_in = json!({
+        "session_id": "claude-prompt-01",
+        "cwd": repo.to_string_lossy(),
+        "prompt": "reload context please"
+    })
+    .to_string();
+    let reload_out: Value = serde_json::from_str(&run_hook_prompt(
         InstallAgent::Claude,
         &vault,
-        &claude_in,
+        &reload_in,
         &repo,
         None,
     ))
     .unwrap();
     assert_eq!(
-        claude_out["hookSpecificOutput"]["hookEventName"],
+        reload_out["hookSpecificOutput"]["hookEventName"],
         "UserPromptSubmit"
     );
-    let ctx = claude_out["hookSpecificOutput"]["additionalContext"]
+    let reload_ctx = reload_out["hookSpecificOutput"]["additionalContext"]
         .as_str()
-        .expect("Claude additionalContext");
-    assert!(ctx.contains("Durable preference/rule detected"), "{ctx}");
-    assert!(ctx.contains("memory_write"), "{ctx}");
+        .expect("Claude reload additionalContext");
     assert!(
-        ctx.contains("project:gotchas/sqlite-wal-locking.md"),
-        "{ctx}"
+        reload_ctx.contains("project:gotchas/sqlite-wal-locking.md"),
+        "{reload_ctx}"
+    );
+    assert!(
+        reload_ctx.contains("## Current Session Recap"),
+        "{reload_ctx}"
+    );
+    assert!(
+        reload_ctx.contains("sempre execute cargo test"),
+        "{reload_ctx}"
+    );
+    let cp_after_reload = read_session_checkpoint(&vault, &project_id, "claude-prompt-01").unwrap();
+    assert!(
+        !cp_after_reload
+            .last_user_prompt
+            .as_deref()
+            .unwrap_or("")
+            .contains("reload context"),
+        "reload trigger should not overwrite the previous goal in the checkpoint"
     );
 
-    // The detected preference was also persisted in the session checkpoint as a crash-safe fallback.
-    let cp = read_session_checkpoint(&vault, &project_id, "claude-prompt-01")
-        .expect("checkpoint created for detected preference");
-    assert_eq!(cp.detected_preferences.len(), 1);
-    assert!(cp.detected_preferences[0].contains("sempre execute cargo test"));
-
-    // 2. Antigravity PreInvocation: invocationNum == 0 injects via injectSteps.systemMessage.
+    // 3. Antigravity PreInvocation fallback: when SessionStart did NOT run for a session,
+    //    turn 1 (`invocationNum == 0`) delivers the briefing once via injectSteps, and
+    //    turn 2 returns `{}` (never repeating).
     let agy_turn_start = json!({
         "conversationId": "agy-prompt-02",
         "invocationNum": 0,
@@ -1349,11 +1410,7 @@ fn prompt_hook_detects_bilingual_preferences_and_recalls_vault_memories() {
     .unwrap();
     let sys_msg = agy_out["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
-        .expect("Antigravity PreInvocation injectSteps");
-    assert!(
-        sys_msg.contains("Durable preference/rule detected"),
-        "{sys_msg}"
-    );
+        .expect("Antigravity PreInvocation 1st-turn fallback injectSteps");
     assert!(
         sys_msg.contains("project:gotchas/sqlite-wal-locking.md"),
         "{sys_msg}"
@@ -1362,12 +1419,33 @@ fn prompt_hook_detects_bilingual_preferences_and_recalls_vault_memories() {
     assert!(agy_out.get("hookSpecificOutput").is_none());
     assert!(agy_out.get("additionalContext").is_none());
 
-    // 3. Antigravity PreInvocation with invocationNum > 0 MUST immediately return `{}`.
+    // Turn 2 on the same session stays completely silent while updating the checkpoint log.
+    let agy_turn_2 = json!({
+        "conversationId": "agy-prompt-02",
+        "invocationNum": 0,
+        "workspacePaths": [repo.to_string_lossy()],
+        "lastUserInput": "<USER_REQUEST>\nInvestigate sqlite wal locking further.\n</USER_REQUEST>"
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_prompt(InstallAgent::Antigravity, &vault, &agy_turn_2, &repo, None).trim(),
+        "{}"
+    );
+    let agy_cp = read_session_checkpoint(&vault, &project_id, "agy-prompt-02").unwrap();
+    assert!(
+        agy_cp
+            .last_user_prompt
+            .as_deref()
+            .unwrap_or("")
+            .contains("Investigate sqlite wal locking")
+    );
+
+    // 4. Antigravity PreInvocation with invocationNum > 0 MUST immediately return `{}`.
     let agy_followup = json!({
         "conversationId": "agy-prompt-02",
         "invocationNum": 1,
         "workspacePaths": [repo.to_string_lossy()],
-        "lastUserInput": "From now on always use conventional commits when fixing sqlite locking."
+        "lastUserInput": "reload context"
     })
     .to_string();
     assert_eq!(
@@ -1382,21 +1460,26 @@ fn prompt_hook_detects_bilingual_preferences_and_recalls_vault_memories() {
         "{}"
     );
 
-    // 4. Casual conversational prompts return `{}` (zero noise, zero token overhead).
-    let casual = json!({
-        "session_id": "claude-prompt-03",
+    // 5. Prompt without session_id stays silent unless reload is explicitly requested.
+    let no_sid = json!({
         "cwd": repo.to_string_lossy(),
         "prompt": "Certo vamos continuar"
     })
     .to_string();
     assert_eq!(
-        run_hook_prompt(InstallAgent::Claude, &vault, &casual, &repo, None).trim(),
+        run_hook_prompt(InstallAgent::Claude, &vault, &no_sid, &repo, None).trim(),
         "{}"
     );
+    assert!(is_reload_context_trigger("reload context"));
+    assert!(is_reload_context_trigger("Recarregar contexto agora"));
+    assert!(is_reload_context_trigger("/reload-context"));
+    assert!(!is_reload_context_trigger(
+        "how do we reload context in React?"
+    ));
     assert!(extract_prompt_search_query("Certo vamos continuar").is_none());
     assert!(extract_prompt_search_query("ok thanks, please continue").is_none());
 
-    // 5. Fenced code blocks and plain questions do NOT trigger false-positive preferences.
+    // 6. Fenced code blocks and plain questions do NOT trigger false-positive preferences.
     assert!(
         detect_durable_preference("Check this snippet:\n```rust\n// never use unwrap here\n```")
             .is_none()
@@ -1854,4 +1937,152 @@ fn install_uninstall_and_hooks_for_codex_preserve_user_toml_and_capture_rollout(
     })
     .unwrap_err();
     assert!(err.contains("failed to parse existing TOML"), "{err}");
+}
+
+#[test]
+fn mcp_feedback_pinned_and_session_start_cold_checkpoint_cleanup() {
+    let tmp = TempDir::new("mcp-feedback-and-cleanup");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(
+        repo.join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:acme/feedback-demo.git\n",
+    )
+    .unwrap();
+    let vault = tmp.path().join("vault");
+    let project_id = resolve_project_id(&repo);
+
+    let cfg = McpServerConfig {
+        project_dir: repo.clone(),
+        project_explicit: true,
+        vault_dir: vault.clone(),
+        require_env: None,
+        agent: Some("claude".to_owned()),
+    };
+
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_write",
+                "arguments": {
+                    "kind": "decision",
+                    "slug": "zero-daemon",
+                    "title": "Zero Daemon Architecture",
+                    "summary": "Keep CLI and MCP direct over files with no background daemon.",
+                    "body": "Direct atomic file writes + SQLite WAL.",
+                    "pinned": true
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_feedback",
+                "arguments": {
+                    "ref": "project:decisions/zero-daemon.md",
+                    "verdict": "helpful",
+                    "note": "Prevented unnecessary daemon setup"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_feedback",
+                "arguments": {
+                    "ref": "project:decisions/nonexistent.md",
+                    "verdict": "stale"
+                }
+            }
+        }),
+    ];
+
+    let responses = run_mcp_session(cfg, &requests);
+    assert_eq!(responses.len(), 3);
+    assert_eq!(responses[0]["result"]["isError"], false);
+    let write_json: Value = serde_json::from_str(
+        responses[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(write_json["pinned"], true);
+
+    assert_eq!(responses[1]["result"]["isError"], false);
+    let fb_json: Value = serde_json::from_str(
+        responses[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fb_json["verdict"], "helpful");
+    assert_eq!(fb_json["page_ref"], "project:decisions/zero-daemon.md");
+    assert_eq!(fb_json["note"], "Prevented unnecessary daemon setup");
+
+    // Missing page returns tool-level error.
+    assert_eq!(responses[2]["result"]["isError"], true);
+
+    // Seed a cold (>30d) checkpoint and a fresh checkpoint; SessionStart prunes only the cold one.
+    write_checkpoint(
+        &vault,
+        &project_id,
+        &SessionCheckpoint {
+            session_id: "old-sess-01".to_owned(),
+            agent: "claude".to_owned(),
+            event: "stop".to_owned(),
+            branch: Some("main".to_owned()),
+            updated_at: "2024-01-01T00:00:00Z".to_owned(),
+            last_user_prompt: Some("Ancient task".to_owned()),
+            last_assistant_summary: None,
+            touched_files: vec![],
+            detected_preferences: vec![],
+            recent_tools: vec![],
+        },
+    )
+    .unwrap();
+    write_checkpoint(
+        &vault,
+        &project_id,
+        &SessionCheckpoint {
+            session_id: "fresh-sess-02".to_owned(),
+            agent: "agy".to_owned(),
+            event: "stop".to_owned(),
+            branch: Some("main".to_owned()),
+            updated_at: "2099-01-01T00:00:00Z".to_owned(),
+            last_user_prompt: Some("Fresh task".to_owned()),
+            last_assistant_summary: None,
+            touched_files: vec![],
+            detected_preferences: vec![],
+            recent_tools: vec![],
+        },
+    )
+    .unwrap();
+
+    let start_in = json!({
+        "session_id": "new-sess-03",
+        "cwd": repo.to_string_lossy(),
+    })
+    .to_string();
+    let start_out: Value = serde_json::from_str(&run_hook_session_start(
+        InstallAgent::Claude,
+        &vault,
+        &start_in,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    let brief_ctx = start_out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(brief_ctx.contains("Fresh task"), "{brief_ctx}");
+    assert!(!brief_ctx.contains("Ancient task"), "{brief_ctx}");
+    assert!(read_session_checkpoint(&vault, &project_id, "old-sess-01").is_none());
+    assert!(read_session_checkpoint(&vault, &project_id, "fresh-sess-02").is_some());
 }

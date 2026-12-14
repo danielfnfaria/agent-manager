@@ -85,6 +85,7 @@ fn loopback_web_server_serves_dashboard_and_read_only_apis() {
                 tags: vec!["web".to_owned(), "security".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -101,6 +102,7 @@ fn loopback_web_server_serves_dashboard_and_read_only_apis() {
                 tags: vec!["spa".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();

@@ -1,4 +1,4 @@
-//! Minimal JSON-RPC 2.0 MCP stdio server exposing the 5 curated memory tools.
+//! Minimal JSON-RPC 2.0 MCP stdio server exposing the 6 curated memory tools.
 //!
 //! Reads newline-delimited JSON-RPC requests from `reader` and writes
 //! single-line JSON-RPC responses to `writer`, flushing immediately after each
@@ -6,7 +6,9 @@
 
 use crate::MemoryStore;
 use crate::brief::DEFAULT_BRIEF_MAX_CHARS;
-use crate::model::{CreateHandoffInput, Kind, Scope, SearchScope, WritePageInput, render_markdown};
+use crate::model::{
+    CreateHandoffInput, FeedbackVerdict, Kind, Scope, SearchScope, WritePageInput, render_markdown,
+};
 use crate::project::resolve_project_id;
 use crate::telemetry::{UsageEventInput, UsageSource, normalize_agent_label};
 use serde_json::{Value, json};
@@ -306,7 +308,7 @@ fn handle_tools_call(
 
     let effective_project_id = ctx.resolve_call_project_id(&args);
     let started = Instant::now();
-    match dispatch_tool(opened_store, &effective_project_id, name, &args) {
+    match dispatch_tool(opened_store, &effective_project_id, &ctx.agent, name, &args) {
         Ok(outcome) => {
             let duration_ms = started.elapsed().as_millis() as u64;
             let text = outcome.text.clone();
@@ -437,6 +439,7 @@ impl DispatchOutcome {
 fn dispatch_tool(
     store: &MemoryStore,
     project_id: &str,
+    agent: &str,
     name: &str,
     args: &Value,
 ) -> Result<DispatchOutcome, ToolError> {
@@ -446,6 +449,7 @@ fn dispatch_tool(
         "memory_read" => tool_memory_read(store, project_id, args),
         "memory_write" => tool_memory_write(store, project_id, args),
         "memory_handoff" => tool_memory_handoff(store, project_id, args),
+        "memory_feedback" => tool_memory_feedback(store, project_id, agent, args),
         other => Err(ToolError::UnknownTool(other.to_owned())),
     }
 }
@@ -562,6 +566,7 @@ fn tool_memory_write(
         .get("expires_at")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(false);
 
     let existed = store.vault().page_exists(project_id, scope, kind, &slug);
     let page = store
@@ -577,6 +582,7 @@ fn tool_memory_write(
                 tags,
                 links,
                 expires_at,
+                pinned,
             },
         )
         .map_err(ToolError::Execution)?;
@@ -586,7 +592,8 @@ fn tool_memory_write(
         "scope": page.meta.scope.as_str(),
         "kind": page.meta.kind.as_str(),
         "rel_path": page.meta.rel_path,
-        "updated_at": page.meta.updated_at
+        "updated_at": page.meta.updated_at,
+        "pinned": page.meta.pinned
     }))
     .map_err(|e| ToolError::Execution(e.to_string()))?;
     let mut out = DispatchOutcome::simple(text);
@@ -662,6 +669,28 @@ fn tool_memory_handoff(
     }
 }
 
+fn tool_memory_feedback(
+    store: &MemoryStore,
+    project_id: &str,
+    agent: &str,
+    args: &Value,
+) -> Result<DispatchOutcome, ToolError> {
+    let page_ref = req_str(args, "ref").map_err(ToolError::Execution)?;
+    let verdict_raw = req_str(args, "verdict").map_err(ToolError::Execution)?;
+    let verdict = FeedbackVerdict::parse(verdict_raw).map_err(ToolError::Execution)?;
+    let note = args.get("note").and_then(Value::as_str);
+
+    let feedback = store
+        .record_feedback(project_id, page_ref, verdict, note, agent)
+        .map_err(ToolError::Execution)?;
+    let text =
+        serde_json::to_string_pretty(&feedback).map_err(|e| ToolError::Execution(e.to_string()))?;
+    let mut out = DispatchOutcome::simple(text);
+    out.action = Some(verdict.as_str().to_owned());
+    out.page_ref = Some(feedback.page_ref);
+    Ok(out)
+}
+
 fn format_handoff_outcome(
     handoff: &crate::model::Handoff,
     action: &str,
@@ -698,7 +727,8 @@ fn tool_definitions() -> Value {
         tool_def_search(),
         tool_def_read(),
         tool_def_write(),
-        tool_def_handoff()
+        tool_def_handoff(),
+        tool_def_feedback()
     ])
 }
 
@@ -823,6 +853,10 @@ fn tool_def_write() -> Value {
                     "type": "string",
                     "description": "Optional ISO expiration date (YYYY-MM-DD)."
                 },
+                "pinned": {
+                    "type": "boolean",
+                    "description": "Optional flag exempting this page from temporal decay and expiration pruning (default: false)."
+                },
                 "project_dir": {
                     "type": "string",
                     "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
@@ -878,6 +912,37 @@ fn tool_def_handoff() -> Value {
                 }
             },
             "required": ["action"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn tool_def_feedback() -> Value {
+    json!({
+        "name": "memory_feedback",
+        "description": "Record quality feedback ('helpful', 'stale', or 'wrong') on a curated memory page to tune search salience and surface stale pages during pruning.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {
+                    "type": "string",
+                    "description": "Canonical or relative page reference."
+                },
+                "verdict": {
+                    "type": "string",
+                    "enum": ["helpful", "stale", "wrong"],
+                    "description": "Quality verdict for the page."
+                },
+                "note": {
+                    "type": "string",
+                    "description": "Optional brief explanation (e.g. why the page is stale or wrong)."
+                },
+                "project_dir": {
+                    "type": "string",
+                    "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
+                }
+            },
+            "required": ["ref", "verdict"],
             "additionalProperties": false
         }
     })

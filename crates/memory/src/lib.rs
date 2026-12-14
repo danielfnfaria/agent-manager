@@ -14,6 +14,7 @@ pub mod install;
 pub mod mcp;
 pub mod model;
 pub mod project;
+pub mod prune;
 pub(crate) mod sqlite;
 pub mod telemetry;
 pub mod vault;
@@ -35,13 +36,14 @@ pub use bundle::{
 };
 pub use db::{IndexDb, SearchHit, SyncStats};
 pub use hooks::{
-    BRIEF_MAX_CHECKPOINTS, DEFAULT_PROMPT_MAX_CHARS, MAX_DETECTED_PREFERENCES,
-    MAX_PROJECT_CHECKPOINTS, MAX_PROMPT_MAX_CHARS, MAX_TOOL_EVENTS, MIN_PROMPT_MAX_CHARS,
-    SessionCheckpoint, ToolActivityEntry, detect_durable_preference, extract_prompt_search_query,
-    format_prompt_output, format_session_start_output, list_checkpoints, parse_checkpoint_markdown,
-    read_session_checkpoint, redact_sensitive, render_checkpoint_markdown, run_hook_capture,
-    run_hook_prompt, run_hook_session_start, run_hook_tool_use, sanitize_session_key,
-    write_checkpoint,
+    BRIEF_MAX_CHECKPOINTS, DEFAULT_CHECKPOINT_MAX_AGE_DAYS, DEFAULT_PROMPT_MAX_CHARS,
+    MAX_DETECTED_PREFERENCES, MAX_PROJECT_CHECKPOINTS, MAX_PROMPT_MAX_CHARS, MAX_TOOL_EVENTS,
+    MIN_PROMPT_MAX_CHARS, SessionCheckpoint, ToolActivityEntry, detect_durable_preference,
+    extract_prompt_search_query, format_prompt_output, format_session_start_output,
+    is_reload_context_trigger, list_checkpoints, parse_checkpoint_markdown,
+    prune_checkpoints_older_than, read_session_checkpoint, redact_sensitive,
+    render_checkpoint_markdown, run_hook_capture, run_hook_prompt, run_hook_session_start,
+    run_hook_tool_use, sanitize_session_key, write_checkpoint,
 };
 pub use install::{
     AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChange, FileChangeKind, InstallAgent,
@@ -52,15 +54,17 @@ pub use install::{
 };
 pub use mcp::{McpServerConfig, run_stdio};
 pub use model::{
-    CreateHandoffInput, EXCERPT_L0_MAX_CHARS, EXCERPT_L1_MAX_CHARS, Handoff, HandoffStatus, Kind,
-    PROJECT_SCOPE_BOOST, Page, PageMeta, PathHint, RRF_K, Scope, SearchScope, WritePageInput,
-    canonical_page_ref, excerpt_l0, excerpt_l1, extract_links, is_expired, normalize_slug,
-    normalize_tags, parse_handoff_markdown, parse_markdown, render_handoff_markdown,
-    render_markdown, rrf_fuse, sqlite_page_key,
+    CreateHandoffInput, DEFAULT_DECAY_LAMBDA, EXCERPT_L0_MAX_CHARS, EXCERPT_L1_MAX_CHARS,
+    FeedbackVerdict, Handoff, HandoffStatus, Kind, PROJECT_SCOPE_BOOST, Page, PageFeedback,
+    PageMeta, PageUsageSignals, PathHint, RRF_K, STALE_RETENTION_THRESHOLD, Scope, SearchScope,
+    WritePageInput, canonical_page_ref, compute_retention_multiplier, days_between_ymd, excerpt_l0,
+    excerpt_l1, extract_links, is_expired, normalize_slug, normalize_tags, parse_handoff_markdown,
+    parse_markdown, render_handoff_markdown, render_markdown, rrf_fuse, sqlite_page_key,
 };
 pub use project::{
     default_vault_dir, normalize_git_remote_url, resolve_project_id, vault_dir_from_env,
 };
+pub use prune::{PruneOptions, PruneReport, StalePageCandidate, prune_vault};
 pub use telemetry::{UsageDb, UsageEvent, UsageEventInput, UsageSource, normalize_agent_label};
 pub use vault::{DiskFile, ProjectVaultSummary, Vault};
 
@@ -183,7 +187,8 @@ impl MemoryStore {
         self.vault.list_pages(project_id, scope)
     }
 
-    /// Runs hybrid FTS5 + lexical tag/entity + 1-hop link-neighbor search with RRF.
+    /// Runs hybrid FTS5 + lexical tag/entity + 1-hop link-neighbor search with RRF,
+    /// modulated by temporal salience decay and usage/feedback reinforcement.
     pub fn search(
         &self,
         project_id: &str,
@@ -191,7 +196,46 @@ impl MemoryStore {
         scope: SearchScope,
         limit: usize,
     ) -> Result<Vec<SearchHit>, String> {
-        self.db.search(&self.vault, project_id, query, scope, limit)
+        let signals = self.usage.load_page_signals(project_id).ok();
+        self.db.search_with_signals(
+            &self.vault,
+            project_id,
+            query,
+            scope,
+            limit,
+            signals.as_ref(),
+        )
+    }
+
+    /// Records quality feedback (`helpful`, `stale`, or `wrong`) for an existing
+    /// memory page, validating its reference and normalizing to canonical form.
+    pub fn record_feedback(
+        &self,
+        project_id: &str,
+        page_ref: &str,
+        verdict: FeedbackVerdict,
+        note: Option<&str>,
+        agent: &str,
+    ) -> Result<PageFeedback, String> {
+        let page = self.vault.read_page(project_id, page_ref)?;
+        self.usage
+            .record_feedback(project_id, &page.meta.page_ref, verdict, note, agent)
+    }
+
+    /// Lists recorded feedback entries newest-first for `project_id`.
+    pub fn list_feedback(
+        &self,
+        project_id: &str,
+        page_ref: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PageFeedback>, String> {
+        self.usage.list_feedback(project_id, page_ref, limit)
+    }
+
+    /// Prunes expired non-pinned pages and cold session checkpoints, returning an
+    /// audit of removed items plus advisory stale/low-retention page candidates.
+    pub fn prune(&self, project_id: &str, opts: &PruneOptions) -> Result<PruneReport, String> {
+        prune_vault(self, project_id, opts)
     }
 
     /// Compiles a deterministic session briefing within `max_chars`.

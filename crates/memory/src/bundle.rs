@@ -8,15 +8,14 @@ use std::path::Path;
 pub const MEMORY_ROUTING_INSTRUCTIONS: &str = "\
 # Agent Memory Workflow (MANDATORY)
 
-This session has the `agent-memory` MCP server attached exposing 5 tools: `memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`.
+This session has the `agent-memory` MCP server attached exposing 6 tools: `memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`, `memory_feedback`.
 Invoke them directly when exposed as first-class tools, or — when lazy-loaded (e.g. Antigravity) — via `call_mcp_tool` with `ServerName: \"agent-memory\"`, `ToolName: \"<tool>\"`, `Arguments: {...}` (do not skip just because they are listed under lazy MCP tools).
 
 - **MANDATORY FIRST STEP (every session, first turn)**: Before running shell commands, searching the codebase, or answering any question, call `memory_brief` once (pass `project_dir` set to the active workspace/repository path when known, or `{}` otherwise) to load active rules, the project page index, and any pending handoffs. You may run it in parallel with initial read-only inspection, but never skip it on turn 1.
-- When a lifecycle hook injects an `[agent-memory]` notice about a detected durable preference/rule or relevant vault memories, act on it immediately: check `memory_search` and persist durable preferences/corrections via `memory_write` (`scope: \"project\"`, `kind: \"rule\"` by default), and call `memory_read` on recalled pages relevant to the task.
-- Before exploring prior decisions, gotchas, architecture notes, or recurring patterns, call `memory_search` first; then call `memory_read` only on relevant hits.
-- When saving durable knowledge with `memory_write`, default to `scope: \"project\"`.
-- Always run `memory_search` before `memory_write` and update an existing page instead of creating duplicates.
-- Ask for explicit user confirmation before writing `scope: \"global\"` with `kind: \"rule\"`.
+- Lifecycle hooks capture prompts, tool activity, and turn summaries silently into the session checkpoint without injecting repetitive recall prompts; use `memory_search` and `memory_read` on demand whenever prior decisions, gotchas, architecture notes, or recurring patterns are relevant.
+- When the user states a durable workflow preference or correction, check `memory_search` and persist/update it via `memory_write` (`scope: \"project\"`, `kind: \"rule\"` by default; ask for explicit user confirmation before writing `scope: \"global\"` with `kind: \"rule\"`).
+- When a recalled page proves especially helpful, outdated, or wrong, call `memory_feedback` (`verdict: \"helpful\" | \"stale\" | \"wrong\"`) to tune search salience and surface stale pages during pruning.
+- Always run `memory_search` before `memory_write` and update an existing page instead of creating duplicates; default to `scope: \"project\"` and use `pinned: true` only for timeless pages that should be exempt from temporal decay.
 - Keep pages curated, concise, and linked (`[[rel/path]]`) rather than dumping raw transcripts.
 - When pausing work or switching agents, record state with `memory_handoff` (`action: \"create\"`); once picked up, close it with `action: \"accept\"`.
 ";

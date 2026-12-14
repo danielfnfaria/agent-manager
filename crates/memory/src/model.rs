@@ -20,6 +20,14 @@ pub const RRF_K: f64 = 60.0;
 /// Score multiplier applied to pages belonging to the active project.
 pub const PROJECT_SCOPE_BOOST: f64 = 1.5;
 
+/// Exponential decay rate per day (`ln(2) / 0.01 ≈ 69.3` days half-life) for
+/// unreinforced, non-pinned, non-rule pages.
+pub const DEFAULT_DECAY_LAMBDA: f64 = 0.01;
+
+/// Retention threshold below which a non-pinned, non-rule page is flagged as a
+/// cold/stale candidate during `memory prune`.
+pub const STALE_RETENTION_THRESHOLD: f64 = 0.35;
+
 /// Storage scope for a memory page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -277,6 +285,8 @@ pub struct PageMeta {
     pub links: Vec<String>,
     pub updated_at: String,
     pub expires_at: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// Full curated memory page including metadata and Markdown body.
@@ -314,6 +324,8 @@ pub struct WritePageInput {
     pub links: Vec<String>,
     #[serde(default)]
     pub expires_at: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// Path-derived fallback metadata supplied when parsing a Markdown file from disk.
@@ -357,6 +369,9 @@ pub fn render_markdown(page: &Page) -> String {
         .filter(|s| !s.is_empty())
     {
         out.push_str(&format!("expires_at: {}\n", format_yaml_scalar(exp)));
+    }
+    if page.meta.pinned {
+        out.push_str("pinned: true\n");
     }
     out.push_str("---\n\n");
 
@@ -436,6 +451,12 @@ pub fn parse_markdown(content: &str, hint: PathHint<'_>) -> Result<Page, String>
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null") && *s != "~")
         .map(str::to_owned);
 
+    let pinned = fields
+        .get("pinned")
+        .and_then(FmValue::as_scalar)
+        .map(str::trim)
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "true" | "yes" | "1"));
+
     let rel_path = hint.rel_path.to_owned();
     let page_ref = canonical_page_ref(scope, &rel_path);
 
@@ -453,6 +474,7 @@ pub fn parse_markdown(content: &str, hint: PathHint<'_>) -> Result<Page, String>
             links,
             updated_at,
             expires_at,
+            pinned,
         },
         body,
     })
@@ -886,6 +908,153 @@ where
     fused
 }
 
+/// Quality verdict attached to a curated memory page via `memory_feedback`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FeedbackVerdict {
+    Helpful,
+    Stale,
+    Wrong,
+}
+
+impl FeedbackVerdict {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Helpful => "helpful",
+            Self::Stale => "stale",
+            Self::Wrong => "wrong",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "helpful" => Ok(Self::Helpful),
+            "stale" => Ok(Self::Stale),
+            "wrong" => Ok(Self::Wrong),
+            other => Err(format!(
+                "invalid feedback verdict '{other}'; expected 'helpful', 'stale', or 'wrong'"
+            )),
+        }
+    }
+}
+
+impl fmt::Display for FeedbackVerdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Persisted feedback record for a memory page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageFeedback {
+    pub id: i64,
+    pub ts: String,
+    pub day: String,
+    pub project_id: String,
+    pub page_ref: String,
+    pub verdict: FeedbackVerdict,
+    pub note: Option<String>,
+    pub agent: String,
+}
+
+/// Aggregated access and feedback signals for a single page used to compute
+/// temporal decay and reinforcement during search ranking and pruning.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageUsageSignals {
+    pub read_count: usize,
+    pub search_hit_count: usize,
+    pub last_accessed_day: Option<String>,
+    pub helpful_count: usize,
+    pub stale_count: usize,
+    pub wrong_count: usize,
+}
+
+/// Parses the leading `YYYY-MM-DD` portion of an ISO date/timestamp into days
+/// since Unix epoch (1970-01-01) using Howard Hinnant's civil-date algorithm.
+fn parse_ymd_days(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year: i64 = trimmed[0..4].parse().ok()?;
+    let month: u32 = trimmed[5..7].parse().ok()?;
+    let day: u32 = trimmed[8..10].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u32;
+    let m_adj = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + i64::from(doe) - 719_468)
+}
+
+/// Returns signed whole days between two ISO `YYYY-MM-DD...` strings (`to - from`).
+pub fn days_between_ymd(from_iso: &str, to_iso: &str) -> Option<i64> {
+    Some(parse_ymd_days(to_iso)? - parse_ymd_days(from_iso)?)
+}
+
+/// Computes the salience/decay/reinforcement multiplier applied to a page's
+/// base RRF search score:
+///
+/// `retention = (base_salience * exp(-λ * age_days) + reinforcement_boost) * feedback_factor`
+///
+/// - Rules (`Kind::Rule`) and `pinned` pages are exempt from age decay (`decay = 1.0`).
+/// - Brand-new pages (`age_days == 0`) with no access log or feedback yield `1.0`
+///   so fresh vaults preserve exact base RRF scores.
+pub fn compute_retention_multiplier(
+    kind: Kind,
+    pinned: bool,
+    updated_at: &str,
+    today_ymd: &str,
+    signals: Option<&PageUsageSignals>,
+) -> f64 {
+    let decay_exempt = pinned || kind == Kind::Rule;
+    let base_decayed = if decay_exempt {
+        1.0
+    } else {
+        let age_days = days_between_ymd(updated_at, today_ymd).unwrap_or(0).max(0) as f64;
+        (-DEFAULT_DECAY_LAMBDA * age_days).exp()
+    };
+
+    let (reinforcement, feedback_factor) = match signals {
+        Some(sig) => {
+            let effective_accesses = sig.read_count as f64 + 0.35 * sig.search_hit_count as f64;
+            let reinforcement = if effective_accesses > 0.0 {
+                let recency = sig
+                    .last_accessed_day
+                    .as_deref()
+                    .and_then(|d| days_between_ymd(d, today_ymd))
+                    .map(|days| (-DEFAULT_DECAY_LAMBDA * days.max(0) as f64).exp())
+                    .unwrap_or(0.5);
+                0.35 * (1.0 + effective_accesses).ln() * (0.5 + 0.5 * recency)
+            } else {
+                0.0
+            };
+
+            let helpful = (sig.helpful_count.min(4) as f64) * 0.15;
+            let stale = (sig.stale_count.min(3) as f64) * 0.25;
+            let wrong = (sig.wrong_count.min(2) as f64) * 0.50;
+            let fb = (1.0 + helpful - stale - wrong).clamp(0.15, 1.60);
+            (reinforcement, fb)
+        }
+        None => (0.0, 1.0),
+    };
+
+    let retained = if decay_exempt {
+        (1.0 + reinforcement).clamp(1.0, 2.0)
+    } else {
+        (base_decayed + reinforcement).clamp(0.25, 2.0)
+    };
+    retained * feedback_factor
+}
+
 // ---------------------------------------------------------------------------
 // Internal YAML frontmatter & text helpers
 // ---------------------------------------------------------------------------
@@ -924,7 +1093,7 @@ fn normalize_newlines(input: &str) -> String {
     stripped.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-fn split_frontmatter(input: &str) -> (Option<&str>, &str) {
+pub(crate) fn split_frontmatter(input: &str) -> (Option<&str>, &str) {
     let Some(rest) = input.strip_prefix("---\n") else {
         return (None, input);
     };

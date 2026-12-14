@@ -2,8 +2,10 @@
 //! `build_brief`, and handoff lifecycle.
 
 use memory::{
-    CreateHandoffInput, HandoffStatus, Kind, MAX_BRIEF_MAX_CHARS, MIN_BRIEF_MAX_CHARS, MemoryStore,
-    Scope, SearchScope, WritePageInput,
+    CreateHandoffInput, FeedbackVerdict, HandoffStatus, Kind, MAX_BRIEF_MAX_CHARS,
+    MIN_BRIEF_MAX_CHARS, MemoryStore, PageUsageSignals, PruneOptions, Scope, SearchScope,
+    SessionCheckpoint, UsageEventInput, UsageSource, WritePageInput, compute_retention_multiplier,
+    days_between_ymd, write_checkpoint,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,7 @@ fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry()
                 tags: vec!["protocol".to_owned(), "stdio-transport".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -77,6 +80,7 @@ fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry()
                 tags: vec!["io".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -96,6 +100,7 @@ fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry()
                 tags: vec!["logging".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -114,6 +119,7 @@ fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry()
                 tags: vec!["sqlite".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -131,6 +137,7 @@ fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry()
                 tags: vec!["sqlite".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -149,6 +156,7 @@ fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry()
                 tags: vec!["jsonrpc".to_owned()],
                 links: vec![],
                 expires_at: Some("2000-01-01".to_owned()),
+                pinned: false,
             },
         )
         .unwrap();
@@ -167,6 +175,7 @@ fn hybrid_search_fts_slash_special_chars_tags_links_boost_isolation_and_expiry()
                 tags: vec!["jsonrpc".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -262,6 +271,7 @@ fn incremental_sync_on_manual_edit_and_delete_plus_full_reindex() {
                 tags: vec!["v1".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -319,6 +329,7 @@ fn incremental_sync_on_manual_edit_and_delete_plus_full_reindex() {
                 tags: vec!["rust".to_owned()],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -352,6 +363,7 @@ fn briefing_budget_clamping_precedence_and_handoff_lifecycle() {
                 tags: vec![],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -369,6 +381,7 @@ fn briefing_budget_clamping_precedence_and_handoff_lifecycle() {
                 tags: vec![],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -387,6 +400,7 @@ fn briefing_budget_clamping_precedence_and_handoff_lifecycle() {
                     tags: vec!["arch".to_owned()],
                     links: vec![],
                     expires_at: None,
+                    pinned: false,
                 },
             )
             .unwrap();
@@ -498,6 +512,7 @@ fn project_summary_is_strictly_read_only_and_counts_pages_and_pending_handoffs()
                 tags: vec![],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -514,6 +529,7 @@ fn project_summary_is_strictly_read_only_and_counts_pages_and_pending_handoffs()
                 tags: vec![],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();
@@ -559,5 +575,359 @@ fn project_summary_is_strictly_read_only_and_counts_pages_and_pending_handoffs()
             global_pages: 1,
             pending_handoffs: 0,
         }
+    );
+}
+
+#[test]
+fn retention_multiplier_models_decay_exemption_reinforcement_and_feedback() {
+    assert_eq!(days_between_ymd("2026-01-01", "2026-01-31"), Some(30));
+    assert_eq!(
+        days_between_ymd("2026-01-01T10:00:00Z", "2026-01-01"),
+        Some(0)
+    );
+
+    // Fresh page with no usage or feedback preserves exact base RRF multiplier (1.0).
+    let fresh = compute_retention_multiplier(Kind::Note, false, "2026-12-14", "2026-12-14", None);
+    assert!((fresh - 1.0).abs() < 1e-9, "fresh={fresh}");
+
+    // Old unreinforced note decays significantly.
+    let old = compute_retention_multiplier(Kind::Note, false, "2026-05-01", "2026-12-14", None);
+    assert!(old < 0.35, "old={old}");
+
+    // Rules and pinned pages are exempt from age decay.
+    let old_rule =
+        compute_retention_multiplier(Kind::Rule, false, "2025-01-01", "2026-12-14", None);
+    let old_pinned =
+        compute_retention_multiplier(Kind::Note, true, "2025-01-01", "2026-12-14", None);
+    assert!((old_rule - 1.0).abs() < 1e-9, "old_rule={old_rule}");
+    assert!((old_pinned - 1.0).abs() < 1e-9, "old_pinned={old_pinned}");
+
+    // Frequent reads reinforce an older page above an unreinforced peer.
+    let reinforced = compute_retention_multiplier(
+        Kind::Note,
+        false,
+        "2026-05-01",
+        "2026-12-14",
+        Some(&PageUsageSignals {
+            read_count: 6,
+            search_hit_count: 4,
+            last_accessed_day: Some("2026-12-13".to_owned()),
+            helpful_count: 0,
+            stale_count: 0,
+            wrong_count: 0,
+        }),
+    );
+    assert!(reinforced > old + 0.3, "reinforced={reinforced}, old={old}");
+
+    // Helpful boosts; stale and wrong penalize.
+    let helpful = compute_retention_multiplier(
+        Kind::Note,
+        false,
+        "2026-12-14",
+        "2026-12-14",
+        Some(&PageUsageSignals {
+            helpful_count: 2,
+            ..Default::default()
+        }),
+    );
+    let wrong = compute_retention_multiplier(
+        Kind::Note,
+        false,
+        "2026-12-14",
+        "2026-12-14",
+        Some(&PageUsageSignals {
+            wrong_count: 2,
+            ..Default::default()
+        }),
+    );
+    assert!(helpful > 1.1, "helpful={helpful}");
+    assert!(wrong < 0.6, "wrong={wrong}");
+}
+
+#[test]
+fn search_applies_decay_reinforcement_pinned_and_feedback() {
+    let tmp = TempDir::new("salience-search");
+    let store = MemoryStore::open(tmp.path()).unwrap();
+    let project_id = "acme--salience";
+
+    for slug in ["alpha-cache", "beta-cache"] {
+        store
+            .write_page(
+                project_id,
+                WritePageInput {
+                    scope: Scope::Project,
+                    kind: Kind::Note,
+                    slug: slug.to_owned(),
+                    title: "Cache Invalidation Guide".to_owned(),
+                    summary: "Cache invalidation strategy for worker pools.".to_owned(),
+                    body: "Use cache invalidation keys consistently across workers.".to_owned(),
+                    tags: vec!["cache".to_owned()],
+                    links: vec![],
+                    expires_at: None,
+                    pinned: false,
+                },
+            )
+            .unwrap();
+    }
+
+    // Backdate alpha-cache on disk to 2024 so it decays below fresh beta-cache.
+    let alpha_path = tmp
+        .path()
+        .join("projects")
+        .join(project_id)
+        .join("notes/alpha-cache.md");
+    let alpha_raw = fs::read_to_string(&alpha_path).unwrap();
+    let rewritten: String = alpha_raw
+        .lines()
+        .map(|line| {
+            if line.starts_with("updated_at:") {
+                "updated_at: \"2024-01-01\"".to_owned()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&alpha_path, rewritten).unwrap();
+    store.reindex(Some(project_id)).unwrap();
+
+    let hits = store
+        .search(project_id, "cache invalidation", SearchScope::Project, 5)
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].page_ref, "project:notes/beta-cache.md");
+    assert_eq!(hits[1].page_ref, "project:notes/alpha-cache.md");
+    assert!(hits[0].score > hits[1].score);
+
+    // Marking beta-cache as wrong + reinforcing alpha-cache flips the ranking.
+    store
+        .record_feedback(
+            project_id,
+            "project:notes/beta-cache.md",
+            FeedbackVerdict::Wrong,
+            Some("Outdated approach"),
+            "claude",
+        )
+        .unwrap();
+    store
+        .record_feedback(
+            project_id,
+            "project:notes/alpha-cache.md",
+            FeedbackVerdict::Helpful,
+            None,
+            "claude",
+        )
+        .unwrap();
+    for _ in 0..4 {
+        store
+            .record_usage(&UsageEventInput {
+                ts: None,
+                source: UsageSource::Mcp,
+                agent: "claude".to_owned(),
+                session_key: Some("s1".to_owned()),
+                project_id: project_id.to_owned(),
+                tool: "memory_read".to_owned(),
+                action: None,
+                scope: Some("project".to_owned()),
+                page_ref: Some("project:notes/alpha-cache.md".to_owned()),
+                query: None,
+                hit_count: None,
+                top_refs: Vec::new(),
+                chars_returned: None,
+                budget_chars: None,
+                truncated: None,
+                duration_ms: None,
+                ok: true,
+            })
+            .unwrap();
+    }
+
+    let reranked = store
+        .search(project_id, "cache invalidation", SearchScope::Project, 5)
+        .unwrap();
+    assert_eq!(reranked[0].page_ref, "project:notes/alpha-cache.md");
+    assert_eq!(reranked[1].page_ref, "project:notes/beta-cache.md");
+}
+
+#[test]
+fn prune_removes_expired_and_cold_checkpoints_while_protecting_pinned_and_reporting_stale() {
+    let tmp = TempDir::new("vault-prune");
+    let store = MemoryStore::open(tmp.path()).unwrap();
+    let project_id = "acme--prune";
+
+    store
+        .write_page(
+            project_id,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Note,
+                slug: "expired-note".to_owned(),
+                title: "Expired Note".to_owned(),
+                summary: "Temporary workaround.".to_owned(),
+                body: "Delete after migration.".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: Some("2020-01-01".to_owned()),
+                pinned: false,
+            },
+        )
+        .unwrap();
+    store
+        .write_page(
+            project_id,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Note,
+                slug: "pinned-note".to_owned(),
+                title: "Pinned Reference".to_owned(),
+                summary: "Pinned despite expiration date.".to_owned(),
+                body: "Keep this.".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: Some("2020-01-01".to_owned()),
+                pinned: true,
+            },
+        )
+        .unwrap();
+    store
+        .write_page(
+            project_id,
+            WritePageInput {
+                scope: Scope::Project,
+                kind: Kind::Gotcha,
+                slug: "stale-gotcha".to_owned(),
+                title: "Stale Gotcha".to_owned(),
+                summary: "Might no longer apply.".to_owned(),
+                body: "Check after upgrade.".to_owned(),
+                tags: vec![],
+                links: vec![],
+                expires_at: None,
+                pinned: false,
+            },
+        )
+        .unwrap();
+    store
+        .record_feedback(
+            project_id,
+            "project:gotchas/stale-gotcha.md",
+            FeedbackVerdict::Stale,
+            Some("Needs verification"),
+            "agy",
+        )
+        .unwrap();
+
+    write_checkpoint(
+        tmp.path(),
+        project_id,
+        &SessionCheckpoint {
+            session_id: "cold-sess".to_owned(),
+            agent: "claude".to_owned(),
+            event: "stop".to_owned(),
+            branch: Some("main".to_owned()),
+            updated_at: "2024-01-01T12:00:00Z".to_owned(),
+            last_user_prompt: Some("Old task".to_owned()),
+            last_assistant_summary: None,
+            touched_files: vec![],
+            detected_preferences: vec![],
+            recent_tools: vec![],
+        },
+    )
+    .unwrap();
+    write_checkpoint(
+        tmp.path(),
+        project_id,
+        &SessionCheckpoint {
+            session_id: "fresh-sess".to_owned(),
+            agent: "agy".to_owned(),
+            event: "stop".to_owned(),
+            branch: Some("main".to_owned()),
+            updated_at: "2099-01-01T12:00:00Z".to_owned(),
+            last_user_prompt: Some("Current task".to_owned()),
+            last_assistant_summary: None,
+            touched_files: vec![],
+            detected_preferences: vec![],
+            recent_tools: vec![],
+        },
+    )
+    .unwrap();
+
+    let dry = store
+        .prune(
+            project_id,
+            &PruneOptions {
+                scope: SearchScope::All,
+                checkpoint_max_age_days: 30,
+                dry_run: true,
+            },
+        )
+        .unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(
+        dry.expired_pages_removed,
+        vec!["project:notes/expired-note.md"]
+    );
+    assert_eq!(
+        dry.cold_checkpoints_removed,
+        vec!["_checkpoints/cold-sess.md"]
+    );
+    assert_eq!(dry.stale_candidates.len(), 1);
+    assert_eq!(
+        dry.stale_candidates[0].page_ref,
+        "project:gotchas/stale-gotcha.md"
+    );
+    assert!(
+        store
+            .read_page(project_id, "project:notes/expired-note.md")
+            .is_ok()
+    );
+
+    let live = store
+        .prune(
+            project_id,
+            &PruneOptions {
+                scope: SearchScope::All,
+                checkpoint_max_age_days: 30,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+    assert!(!live.dry_run);
+    assert_eq!(
+        live.expired_pages_removed,
+        vec!["project:notes/expired-note.md"]
+    );
+    assert_eq!(
+        live.cold_checkpoints_removed,
+        vec!["_checkpoints/cold-sess.md"]
+    );
+    assert!(
+        store
+            .read_page(project_id, "project:notes/expired-note.md")
+            .is_err()
+    );
+    assert!(
+        store
+            .read_page(project_id, "project:notes/pinned-note.md")
+            .is_ok()
+    );
+    assert!(
+        store
+            .read_page(project_id, "project:gotchas/stale-gotcha.md")
+            .is_ok()
+    );
+    assert!(
+        !tmp.path()
+            .join("projects")
+            .join(project_id)
+            .join("_checkpoints/cold-sess.md")
+            .exists()
+    );
+    assert!(
+        tmp.path()
+            .join("projects")
+            .join(project_id)
+            .join("_checkpoints/fresh-sess.md")
+            .exists()
     );
 }

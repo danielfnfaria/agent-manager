@@ -501,7 +501,7 @@ fn mcp_stdio_server_top_level_memory_alias_and_require_env() {
     let tools = responses[2]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 5, "expected 5 memory tools");
+    assert_eq!(tools.len(), 6, "expected 6 memory tools");
 
     let write_text = responses[3]["result"]["content"][0]["text"]
         .as_str()
@@ -567,7 +567,7 @@ fn mcp_stdio_server_top_level_memory_alias_and_require_env() {
             .as_array()
             .unwrap()
             .len(),
-        5
+        6
     );
     assert!(
         alias_responses[2]["result"]["content"][0]["text"]
@@ -615,8 +615,8 @@ fn mcp_stdio_server_top_level_memory_alias_and_require_env() {
     assert_eq!(gated_on.len(), 1);
     assert_eq!(
         gated_on[0]["result"]["tools"].as_array().unwrap().len(),
-        5,
-        "expected 5 tools when --require-env var is set"
+        6,
+        "expected 6 tools when --require-env var is set"
     );
 }
 
@@ -1227,7 +1227,8 @@ fn memory_hook_binary_roundtrip_capture_and_session_start() {
     assert_eq!(tool_out.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&tool_out.stdout).trim(), "{}");
 
-    // 4. `memory hook prompt` detects durable preference and formats Claude UserPromptSubmit JSON.
+    // 4. `memory hook prompt` stays silent (`{}`) after SessionStart already delivered
+    //    the briefing for `claude-next`, while silently recording prompt + preference in the checkpoint.
     let mut prompt_child = binary()
         .args([
             "memory",
@@ -1255,18 +1256,56 @@ fn memory_hook_binary_roundtrip_capture_and_session_start() {
     }
     let prompt_out = prompt_child.wait_with_output().unwrap();
     assert_eq!(prompt_out.status.code(), Some(0));
-    let prompt_parsed: Value =
-        serde_json::from_str(&String::from_utf8_lossy(&prompt_out.stdout)).unwrap();
     assert_eq!(
-        prompt_parsed["hookSpecificOutput"]["hookEventName"],
+        String::from_utf8_lossy(&prompt_out.stdout).trim(),
+        "{}",
+        "prompt hook must stay silent after SessionStart already delivered briefing"
+    );
+
+    // 4b. Explicit `reload context` re-injects briefing + current session recap.
+    let mut reload_child = binary()
+        .args([
+            "memory",
+            "hook",
+            "prompt",
+            "--agent",
+            "claude",
+            "--vault",
+            &vault.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = reload_child.stdin.take().unwrap();
+        let payload = json!({
+            "session_id": "claude-next",
+            "cwd": repo.to_string_lossy(),
+            "prompt": "reload context"
+        })
+        .to_string();
+        stdin.write_all(payload.as_bytes()).unwrap();
+    }
+    let reload_out = reload_child.wait_with_output().unwrap();
+    assert_eq!(reload_out.status.code(), Some(0));
+    let reload_parsed: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&reload_out.stdout)).unwrap();
+    assert_eq!(
+        reload_parsed["hookSpecificOutput"]["hookEventName"],
         "UserPromptSubmit"
     );
-    let prompt_ctx = prompt_parsed["hookSpecificOutput"]["additionalContext"]
+    let reload_ctx = reload_parsed["hookSpecificOutput"]["additionalContext"]
         .as_str()
-        .expect("prompt additionalContext");
+        .expect("reload additionalContext");
     assert!(
-        prompt_ctx.contains("Durable preference/rule detected"),
-        "{prompt_ctx}"
+        reload_ctx.contains("## Current Session Recap"),
+        "{reload_ctx}"
+    );
+    assert!(
+        reload_ctx.contains("sempre execute cargo fmt"),
+        "{reload_ctx}"
     );
 
     // 5. Antigravity PreInvocation with invocationNum=1 returns `{}` (strict gating).
@@ -1291,7 +1330,7 @@ fn memory_hook_binary_roundtrip_capture_and_session_start() {
             "conversationId": "agy-turn",
             "invocationNum": 1,
             "workspacePaths": [repo.to_string_lossy()],
-            "lastUserInput": "From now on always run clippy."
+            "lastUserInput": "reload context"
         })
         .to_string();
         stdin.write_all(payload.as_bytes()).unwrap();
@@ -1299,4 +1338,99 @@ fn memory_hook_binary_roundtrip_capture_and_session_start() {
     let agy_skip_out = agy_skip.wait_with_output().unwrap();
     assert_eq!(agy_skip_out.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&agy_skip_out.stdout).trim(), "{}");
+
+    // 6. CLI `memory write --pinned`, `memory feedback`, and `memory prune --dry-run` work end-to-end.
+    let write_out = binary()
+        .args([
+            "memory",
+            "write",
+            "--project",
+            &repo.to_string_lossy(),
+            "--vault",
+            &vault.to_string_lossy(),
+            "--kind",
+            "note",
+            "--slug",
+            "expiring-tip",
+            "--title",
+            "Expiring Tip",
+            "--summary",
+            "Temporary note.",
+            "--body",
+            "Clean up after rollout.",
+            "--expires-at",
+            "2020-01-01",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(write_out.status.code(), Some(0));
+
+    let write_pinned = binary()
+        .args([
+            "memory",
+            "write",
+            "--project",
+            &repo.to_string_lossy(),
+            "--vault",
+            &vault.to_string_lossy(),
+            "--kind",
+            "decision",
+            "--slug",
+            "core-rule",
+            "--title",
+            "Core Decision",
+            "--summary",
+            "Pinned timeless decision.",
+            "--body",
+            "Keep forever.",
+            "--pinned",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(write_pinned.status.code(), Some(0));
+
+    let fb_out = binary()
+        .args([
+            "memory",
+            "feedback",
+            "--project",
+            &repo.to_string_lossy(),
+            "--vault",
+            &vault.to_string_lossy(),
+            "--note",
+            "Verified accurate",
+            "project:decisions/core-rule.md",
+            "helpful",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(fb_out.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&fb_out.stdout).contains("recorded feedback helpful"),
+        "{}",
+        String::from_utf8_lossy(&fb_out.stdout)
+    );
+
+    let prune_dry = binary()
+        .args([
+            "memory",
+            "prune",
+            "--project",
+            &repo.to_string_lossy(),
+            "--vault",
+            &vault.to_string_lossy(),
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(prune_dry.status.code(), Some(0));
+    let prune_dry_stdout = String::from_utf8_lossy(&prune_dry.stdout);
+    assert!(
+        prune_dry_stdout.contains("expired_pages=1"),
+        "{prune_dry_stdout}"
+    );
+    assert!(
+        prune_dry_stdout.contains("project:notes/expiring-tip.md"),
+        "{prune_dry_stdout}"
+    );
 }

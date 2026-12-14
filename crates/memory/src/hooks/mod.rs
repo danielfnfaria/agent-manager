@@ -10,9 +10,11 @@
 //!   session checkpoints from other sessions + rules + L0/L1 index) and returns
 //!   the native hook JSON payload for Claude Code or Antigravity CLI.
 //! - `prompt`: runs on `UserPromptSubmit` (Claude Code) and `PreInvocation`
-//!   gated on `invocationNum == 0` (Antigravity CLI); detects durable PT-BR/EN
-//!   preferences or rules and runs zero-LLM contextual vault recall, injecting
-//!   compact guidance via `additionalContext` / `injectSteps`.
+//!   gated on `invocationNum == 0` (Antigravity CLI); silently logs the prompt
+//!   and any detected durable preferences into the per-session checkpoint,
+//!   returning `{}` on normal turns. Only injects context on explicit
+//!   `reload context` triggers or as a 1st-turn briefing fallback when
+//!   `SessionStart` has not delivered a briefing for that session.
 //! - `tool-use`: runs on `PostToolUse` (Claude Code & Antigravity CLI); records
 //!   secret-redacted, size-bounded tool inputs/outputs and edited files into the
 //!   isolated per-session checkpoint file and always outputs `{}`.
@@ -29,13 +31,15 @@ mod redact;
 mod transcript;
 
 pub use checkpoint::{
-    BRIEF_MAX_CHECKPOINTS, MAX_DETECTED_PREFERENCES, MAX_PROJECT_CHECKPOINTS, MAX_TOOL_EVENTS,
-    SessionCheckpoint, ToolActivityEntry, list_checkpoints, parse_checkpoint_markdown,
+    BRIEF_MAX_CHECKPOINTS, DEFAULT_CHECKPOINT_MAX_AGE_DAYS, MAX_DETECTED_PREFERENCES,
+    MAX_PROJECT_CHECKPOINTS, MAX_TOOL_EVENTS, SessionCheckpoint, ToolActivityEntry,
+    list_checkpoints, parse_checkpoint_markdown, prune_checkpoints_older_than,
     read_session_checkpoint, render_checkpoint_markdown, sanitize_session_key, write_checkpoint,
 };
 pub use prompt::{
     DEFAULT_PROMPT_MAX_CHARS, MAX_PROMPT_MAX_CHARS, MIN_PROMPT_MAX_CHARS,
-    detect_durable_preference, extract_prompt_search_query, format_prompt_output, run_hook_prompt,
+    detect_durable_preference, extract_prompt_search_query, format_prompt_output,
+    is_reload_context_trigger, run_hook_prompt,
 };
 pub use redact::redact_sensitive;
 
@@ -45,7 +49,7 @@ use crate::install::InstallAgent;
 use crate::model::truncate_chars;
 use crate::project::resolve_project_id;
 use crate::telemetry::{UsageEventInput, UsageSource};
-use crate::vault::current_utc_rfc3339;
+use crate::vault::{current_utc_rfc3339, current_utc_ymd};
 use checkpoint::MAX_TOUCHED_FILES;
 use prompt::fold_ascii_lower;
 use serde_json::{Value, json};
@@ -85,6 +89,15 @@ pub fn run_hook_session_start(
     if !vault_dir.exists() {
         return "{}\n".to_owned();
     }
+
+    // Bounded, fail-open cleanup of cold session checkpoints (>30d old).
+    let _ = prune_checkpoints_older_than(
+        vault_dir,
+        &project_id,
+        DEFAULT_CHECKPOINT_MAX_AGE_DAYS,
+        &current_utc_ymd(),
+        false,
+    );
 
     let Ok(store) = MemoryStore::open(vault_dir) else {
         return "{}\n".to_owned();
@@ -745,7 +758,12 @@ fn is_memory_self_tool(tool_name: &str, raw_input: Option<&Value>) -> bool {
         || lower.starts_with("agent-memory_")
         || matches!(
             lower.as_str(),
-            "memory_brief" | "memory_search" | "memory_read" | "memory_write" | "memory_handoff"
+            "memory_brief"
+                | "memory_search"
+                | "memory_read"
+                | "memory_write"
+                | "memory_handoff"
+                | "memory_feedback"
         )
     {
         return true;

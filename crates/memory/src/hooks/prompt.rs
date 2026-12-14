@@ -1,16 +1,19 @@
-//! Passive prompt hook (`UserPromptSubmit` / `PreInvocation`): bilingual
-//! durable-preference detection and zero-LLM contextual vault recall.
+//! Passive prompt hook (`UserPromptSubmit` / `PreInvocation`): silent per-session
+//! prompt & preference capture, 1st-turn briefing fallback when `SessionStart`
+//! did not deliver, and explicit `reload context` recap injection.
 
-use super::checkpoint::{MAX_DETECTED_PREFERENCES, read_session_checkpoint, write_checkpoint};
+use super::checkpoint::{
+    MAX_DETECTED_PREFERENCES, SessionCheckpoint, read_session_checkpoint, write_checkpoint,
+};
 use super::redact::redact_sensitive;
 use super::{
     clean_snippet, clean_snippet_280, extract_project_dir, extract_session_id,
     extract_user_request_tag_or_plain, new_empty_checkpoint, push_unique_bounded, read_git_branch,
 };
 use crate::MemoryStore;
-use crate::db::SearchHit;
+use crate::brief::{DEFAULT_BRIEF_MAX_CHARS, build_brief_excluding_session};
 use crate::install::InstallAgent;
-use crate::model::{SearchScope, truncate_chars};
+use crate::model::truncate_chars;
 use crate::project::resolve_project_id;
 use crate::telemetry::{UsageEventInput, UsageSource};
 use crate::vault::current_utc_rfc3339;
@@ -26,9 +29,6 @@ pub const MIN_PROMPT_MAX_CHARS: usize = 300;
 
 /// Maximum allowed character budget for `prompt` hook injection.
 pub const MAX_PROMPT_MAX_CHARS: usize = 4_000;
-
-/// Maximum contextual vault search hits surfaced on a prompt hook.
-const PROMPT_RECALL_LIMIT: usize = 3;
 
 /// Formats the agent-specific `UserPromptSubmit` / `PreInvocation` stdout JSON envelope.
 pub fn format_prompt_output(agent: InstallAgent, context_markdown: &str) -> String {
@@ -59,10 +59,20 @@ pub fn format_prompt_output(agent: InstallAgent, context_markdown: &str) -> Stri
 /// Handles a passive `UserPromptSubmit` (Claude Code) or `PreInvocation`
 /// (Antigravity CLI, gated on `invocationNum == 0`) hook invocation.
 ///
-/// Runs a fast, zero-LLM PT-BR/EN durable preference/rule detector and
-/// contextual FTS5/tag/link vault recall, injecting compact guidance only when
-/// relevant. Strictly fail-open: returns `{}` on non-zero `invocationNum`,
-/// empty prompts, no signal, or any error.
+/// Follows the silent-capture lifecycle pattern:
+/// 1. Silently logs the prompt (and any detected durable preference) into the
+///    session's isolated checkpoint file (`_checkpoints/<session_id>.md`).
+/// 2. Returns `{}` on normal turns — mid-session memory recall happens on
+///    demand via MCP (`memory_search` / `memory_read`), avoiding repetitive
+///    per-turn context injection.
+/// 3. Injects context only on:
+///    - an explicit `reload context` / `recarregar contexto` prompt (injects
+///      the project briefing + current session recap, e.g. after compaction), or
+///    - 1st-turn briefing fallback when `SessionStart` has not yet delivered
+///      a briefing for this `session_id` (for harnesses that ignore `SessionStart`).
+///
+/// Strictly fail-open: returns `{}` on non-zero `invocationNum`, empty prompts,
+/// missing vault, or any error.
 pub fn run_hook_prompt(
     agent: InstallAgent,
     vault_dir: &Path,
@@ -73,7 +83,7 @@ pub fn run_hook_prompt(
     let payload: Value = serde_json::from_str(stdin_json).unwrap_or(Value::Null);
 
     // Antigravity `PreInvocation` fires before EVERY model call inside a turn;
-    // gate strictly on `invocationNum == 0` so we inject at most once per user turn.
+    // gate strictly on `invocationNum == 0` so we run at most once per user turn.
     if agent == InstallAgent::Antigravity
         && payload
             .get("invocationNum")
@@ -90,52 +100,90 @@ pub fn run_hook_prompt(
     let project_dir = extract_project_dir(&payload, fallback_cwd);
     let session_id = extract_session_id(&payload);
     let project_id = resolve_project_id(&project_dir);
-    let budget = max_chars
-        .unwrap_or(DEFAULT_PROMPT_MAX_CHARS)
-        .clamp(MIN_PROMPT_MAX_CHARS, MAX_PROMPT_MAX_CHARS);
+    let reload_requested = is_reload_context_trigger(&prompt);
+    let detected_pref = if reload_requested {
+        None
+    } else {
+        detect_durable_preference(&prompt)
+    };
 
-    let detected_pref = detect_durable_preference(&prompt);
-    if let (Some(pref), Some(sid)) = (detected_pref.as_deref(), session_id.as_deref()) {
-        persist_detected_preference(
-            vault_dir,
-            &project_id,
-            &project_dir,
-            agent,
-            sid,
-            &prompt,
-            pref,
-        );
+    // Always capture user prompt & detected preferences silently into the session log
+    // (skip overwriting last_user_prompt when the user only typed `reload context`).
+    let existing_cp = session_id
+        .as_deref()
+        .and_then(|sid| read_session_checkpoint(vault_dir, &project_id, sid));
+    if !reload_requested {
+        if let Some(sid) = session_id.as_deref() {
+            capture_prompt_checkpoint(
+                vault_dir,
+                &project_id,
+                &project_dir,
+                agent,
+                sid,
+                &prompt,
+                detected_pref.as_deref(),
+            );
+        }
     }
 
-    let recall_hits = recall_prompt_memories(
-        vault_dir,
-        &project_id,
-        agent,
-        session_id.as_deref(),
-        &prompt,
-        budget,
-    );
-
-    if detected_pref.is_none() && recall_hits.is_empty() {
+    if !vault_dir.exists() {
         return "{}\n".to_owned();
     }
 
-    let rendered = render_prompt_context(detected_pref.as_deref(), &recall_hits, budget);
-    let final_text = truncate_chars(rendered.trim_end(), budget);
-    format_prompt_output(agent, &final_text)
+    if reload_requested {
+        let budget = max_chars.unwrap_or(DEFAULT_BRIEF_MAX_CHARS);
+        return deliver_reload_context(
+            agent,
+            vault_dir,
+            &project_id,
+            session_id.as_deref(),
+            existing_cp.as_ref(),
+            budget,
+        );
+    }
+
+    // 1st-turn fallback delivery for harnesses where `SessionStart` did not deliver.
+    if let Some(sid) = session_id.as_deref() {
+        let budget = max_chars.unwrap_or(DEFAULT_BRIEF_MAX_CHARS);
+        return deliver_fallback_brief_if_needed(agent, vault_dir, &project_id, sid, budget);
+    }
+
+    "{}\n".to_owned()
 }
 
-/// Persists a detected durable preference into the session's own checkpoint as a
-/// crash-safe fallback so it survives even if the model forgets `memory_write`
-/// or the session ends abruptly before `Stop`.
-fn persist_detected_preference(
+/// Returns `true` when the user prompt explicitly requests reloading session
+/// memory context (e.g. after context compaction).
+pub fn is_reload_context_trigger(raw: &str) -> bool {
+    let first_line = raw.lines().next().unwrap_or("").trim();
+    let folded = fold_ascii_lower(first_line);
+    let cleaned = folded.trim_start_matches(['/', '!', '@']).trim();
+    const TRIGGERS: &[&str] = &[
+        "reload context",
+        "reload-context",
+        "reload memory",
+        "recarregar contexto",
+        "recarrega contexto",
+        "recarregar memoria",
+        "recarrega memoria",
+    ];
+    TRIGGERS.iter().any(|t| {
+        cleaned == *t
+            || cleaned
+                .strip_prefix(t)
+                .is_some_and(|rest| rest.starts_with([' ', ':', '.', ',', '!', '?']))
+    })
+}
+
+/// Silently records the user prompt (and any detected durable preference) into
+/// the session's isolated checkpoint file (`_checkpoints/<session_id>.md`).
+fn capture_prompt_checkpoint(
     vault_dir: &Path,
     project_id: &str,
     project_dir: &Path,
     agent: InstallAgent,
     session_id: &str,
     prompt: &str,
-    pref: &str,
+    detected_pref: Option<&str>,
 ) {
     let now = current_utc_rfc3339();
     let mut cp = read_session_checkpoint(vault_dir, project_id, session_id).unwrap_or_else(|| {
@@ -148,97 +196,151 @@ fn persist_detected_preference(
     if let Some(goal) = clean_snippet_280(prompt) {
         cp.last_user_prompt = Some(redact_sensitive(&goal));
     }
-    push_unique_bounded(
-        &mut cp.detected_preferences,
-        redact_sensitive(pref),
-        MAX_DETECTED_PREFERENCES,
-    );
+    if let Some(pref) = detected_pref {
+        push_unique_bounded(
+            &mut cp.detected_preferences,
+            redact_sensitive(pref),
+            MAX_DETECTED_PREFERENCES,
+        );
+    }
     let _ = write_checkpoint(vault_dir, project_id, &cp);
 }
 
-/// Zero-LLM contextual vault recall (strictly read-only if vault does not exist).
-fn recall_prompt_memories(
+fn deliver_fallback_brief_if_needed(
+    agent: InstallAgent,
     vault_dir: &Path,
     project_id: &str,
-    agent: InstallAgent,
-    session_id: Option<&str>,
-    prompt: &str,
+    session_id: &str,
     budget: usize,
-) -> Vec<SearchHit> {
-    if !vault_dir.exists() {
-        return Vec::new();
-    }
-    let Some(query) = extract_prompt_search_query(prompt) else {
-        return Vec::new();
-    };
+) -> String {
     let Ok(store) = MemoryStore::open(vault_dir) else {
-        return Vec::new();
+        return "{}\n".to_owned();
     };
-    let Ok(hits) = store.search(project_id, &query, SearchScope::All, PROMPT_RECALL_LIMIT) else {
-        return Vec::new();
+    if store
+        .usage()
+        .has_session_brief_delivery(project_id, session_id)
+        .unwrap_or(false)
+    {
+        return "{}\n".to_owned();
+    }
+    let Ok(briefing) = build_brief_excluding_session(&store, project_id, budget, Some(session_id))
+    else {
+        return "{}\n".to_owned();
     };
-    if hits.is_empty() {
-        return Vec::new();
+    if briefing.stats.pending_handoffs == 0
+        && briefing.stats.recent_checkpoints == 0
+        && briefing.stats.project_pages == 0
+        && briefing.stats.global_rules == 0
+    {
+        return "{}\n".to_owned();
     }
 
-    let top_refs: Vec<String> = hits.iter().map(|h| h.page_ref.clone()).collect();
+    record_prompt_brief_usage(
+        &store,
+        agent,
+        project_id,
+        Some(session_id),
+        "hook_prompt_fallback",
+        briefing.stats.chars,
+        briefing.stats.max_chars,
+    );
+    format_prompt_output(agent, &briefing.rendered)
+}
+
+fn deliver_reload_context(
+    agent: InstallAgent,
+    vault_dir: &Path,
+    project_id: &str,
+    session_id: Option<&str>,
+    current_cp: Option<&SessionCheckpoint>,
+    budget: usize,
+) -> String {
+    let Ok(store) = MemoryStore::open(vault_dir) else {
+        return "{}\n".to_owned();
+    };
+    let Ok(briefing) = build_brief_excluding_session(&store, project_id, budget, session_id) else {
+        return "{}\n".to_owned();
+    };
+
+    let mut rendered = briefing.rendered;
+    if let Some(cp) = current_cp {
+        let recap = format_current_session_recap(cp);
+        if !recap.is_empty() {
+            rendered.push_str("\n## Current Session Recap\n\n");
+            rendered.push_str(&recap);
+        }
+    }
+    let final_text = truncate_chars(rendered.trim_end(), briefing.stats.max_chars);
+    if final_text.is_empty() {
+        return "{}\n".to_owned();
+    }
+
+    record_prompt_brief_usage(
+        &store,
+        agent,
+        project_id,
+        session_id,
+        "hook_prompt_reload",
+        final_text.chars().count(),
+        briefing.stats.max_chars,
+    );
+    format_prompt_output(agent, &final_text)
+}
+
+fn format_current_session_recap(cp: &SessionCheckpoint) -> String {
+    let mut out = String::new();
+    if let Some(branch) = cp.branch.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("- Branch: `{branch}`\n"));
+    }
+    if let Some(goal) = cp.last_user_prompt.as_deref() {
+        out.push_str(&format!("- Last goal: {}\n", truncate_chars(goal, 220)));
+    }
+    if let Some(summary) = cp.last_assistant_summary.as_deref() {
+        out.push_str(&format!(
+            "- Last output: {}\n",
+            truncate_chars(summary, 280)
+        ));
+    }
+    if !cp.touched_files.is_empty() {
+        out.push_str(&format!("- Files: {}\n", cp.touched_files.join(", ")));
+    }
+    if !cp.detected_preferences.is_empty() {
+        out.push_str(&format!(
+            "- Detected preferences: {}\n",
+            cp.detected_preferences.join(" ; ")
+        ));
+    }
+    out
+}
+
+fn record_prompt_brief_usage(
+    store: &MemoryStore,
+    agent: InstallAgent,
+    project_id: &str,
+    session_id: Option<&str>,
+    action: &str,
+    chars: usize,
+    max_chars: usize,
+) {
     let _ = store.record_usage(&UsageEventInput {
         ts: None,
         source: UsageSource::Cli,
         agent: agent.as_str().to_owned(),
         session_key: session_id.map(str::to_owned),
         project_id: project_id.to_owned(),
-        tool: "memory_search".to_owned(),
-        action: Some("hook_prompt".to_owned()),
-        scope: Some(SearchScope::All.as_str().to_owned()),
+        tool: "memory_brief".to_owned(),
+        action: Some(action.to_owned()),
+        scope: None,
         page_ref: None,
-        query: Some(query),
-        hit_count: Some(hits.len()),
-        top_refs,
-        chars_returned: None,
-        budget_chars: Some(budget),
-        truncated: None,
+        query: None,
+        hit_count: None,
+        top_refs: Vec::new(),
+        chars_returned: Some(chars),
+        budget_chars: Some(max_chars),
+        truncated: Some(chars >= max_chars.saturating_sub(8)),
         duration_ms: None,
         ok: true,
     });
-    hits
-}
-
-fn render_prompt_context(
-    detected_pref: Option<&str>,
-    recall_hits: &[SearchHit],
-    budget: usize,
-) -> String {
-    let mut rendered = String::new();
-    if let Some(pref) = detected_pref {
-        let safe_pref = redact_sensitive(pref);
-        rendered.push_str(&format!(
-            "[agent-memory] Durable preference/rule detected in user prompt: \"{safe_pref}\"\n\
-             Persist it via `memory_write` (`scope: \"project\"`, `kind: \"rule\"`) after checking `memory_search` to update any existing rule page instead of duplicating. Ask the user before promoting to `scope: \"global\"`.\n"
-        ));
-    }
-
-    if !recall_hits.is_empty() {
-        if !rendered.is_empty() {
-            rendered.push('\n');
-        }
-        rendered.push_str(
-            "[agent-memory] Relevant vault memories for this prompt (call `memory_read` if needed):\n",
-        );
-        for hit in recall_hits {
-            let snippet = clean_snippet(&hit.snippet, 160).unwrap_or_default();
-            let line = if snippet.is_empty() {
-                format!("- `{}` — {}\n", hit.page_ref, hit.title)
-            } else {
-                format!("- `{}` — {}: {}\n", hit.page_ref, hit.title, snippet)
-            };
-            if rendered.chars().count() + line.chars().count() > budget {
-                break;
-            }
-            rendered.push_str(&line);
-        }
-    }
-    rendered
 }
 
 fn extract_prompt_text(payload: &Value) -> Option<String> {

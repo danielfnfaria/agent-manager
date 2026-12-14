@@ -1472,6 +1472,7 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
                     tags: vec![],
                     links: vec![],
                     expires_at: None,
+                    pinned: false,
                 },
             )
             .unwrap();
@@ -1489,6 +1490,7 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
                 tags: vec![],
                 links: vec![],
                 expires_at: None,
+                pinned: false,
             },
         )
         .unwrap();

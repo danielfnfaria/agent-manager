@@ -150,6 +150,7 @@ fn telemetry_survives_index_rebuild_and_computes_effective_usage() {
                     tags: vec!["orphan".to_owned()],
                     links: vec![],
                     expires_at: None,
+                    pinned: false,
                 },
             )
             .unwrap();
@@ -166,6 +167,7 @@ fn telemetry_survives_index_rebuild_and_computes_effective_usage() {
                     tags: vec![],
                     links: vec![],
                     expires_at: Some("2020-01-01".to_owned()),
+                    pinned: false,
                 },
             )
             .unwrap();
@@ -182,6 +184,7 @@ fn telemetry_survives_index_rebuild_and_computes_effective_usage() {
                     tags: vec!["sqlite".to_owned()],
                     links: vec![],
                     expires_at: None,
+                    pinned: false,
                 },
             )
             .unwrap();

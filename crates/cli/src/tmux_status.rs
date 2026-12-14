@@ -1345,6 +1345,7 @@ mod tests {
                     tags: vec![],
                     links: vec![],
                     expires_at: None,
+                    pinned: false,
                 },
             )
             .unwrap();
@@ -1361,6 +1362,7 @@ mod tests {
                     tags: vec![],
                     links: vec![],
                     expires_at: None,
+                    pinned: false,
                 },
             )
             .unwrap();

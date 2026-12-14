@@ -1,10 +1,10 @@
 //! CLI execution handlers for `agent-manager mcp` and `agent-manager memory ...`.
 
 use memory::{
-    CreateHandoffInput, InstallAgent, InstallMemoryOptions, Kind, McpServerConfig, MemoryStore,
-    Scope, SearchScope, UninstallMemoryOptions, UsageEventInput, UsageSource, WritePageInput,
-    install_memory, render_markdown, resolve_project_id, run_hook_capture, run_hook_prompt,
-    run_hook_session_start, run_hook_tool_use, uninstall_memory,
+    CreateHandoffInput, FeedbackVerdict, InstallAgent, InstallMemoryOptions, Kind, McpServerConfig,
+    MemoryStore, PruneOptions, Scope, SearchScope, UninstallMemoryOptions, UsageEventInput,
+    UsageSource, WritePageInput, install_memory, render_markdown, resolve_project_id,
+    run_hook_capture, run_hook_prompt, run_hook_session_start, run_hook_tool_use, uninstall_memory,
 };
 use memory_web::WebConfig;
 use monitor::tui::config::config_from_environment;
@@ -135,6 +135,7 @@ pub enum MemoryCommand {
         tags: Vec<String>,
         links: Vec<String>,
         expires_at: Option<String>,
+        pinned: bool,
     },
     Delete {
         project_dir: PathBuf,
@@ -150,6 +151,20 @@ pub enum MemoryCommand {
         project_dir: PathBuf,
         vault_dir: Option<PathBuf>,
         all: bool,
+    },
+    Feedback {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        page_ref: String,
+        verdict: FeedbackVerdict,
+        note: Option<String>,
+    },
+    Prune {
+        project_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
+        scope: SearchScope,
+        checkpoint_max_age_days: usize,
+        dry_run: bool,
     },
     Path {
         project_dir: PathBuf,
@@ -377,33 +392,7 @@ pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
             vault_dir,
             page_ref,
         } => run_memory_read(project_dir, vault_dir.as_deref(), page_ref),
-        MemoryCommand::Write {
-            project_dir,
-            vault_dir,
-            scope,
-            kind,
-            slug,
-            title,
-            summary,
-            body,
-            body_stdin,
-            tags,
-            links,
-            expires_at,
-        } => run_memory_write(MemoryWriteRequest {
-            project_dir,
-            vault_dir: vault_dir.as_deref(),
-            scope: *scope,
-            kind: *kind,
-            slug,
-            title,
-            summary,
-            body: body.as_deref(),
-            body_stdin: *body_stdin,
-            tags,
-            links,
-            expires_at: expires_at.as_deref(),
-        }),
+        MemoryCommand::Write { .. } => dispatch_memory_write(cmd),
         MemoryCommand::Delete {
             project_dir,
             vault_dir,
@@ -419,6 +408,32 @@ pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
             vault_dir,
             all,
         } => run_memory_reindex(project_dir, vault_dir.as_deref(), *all),
+        MemoryCommand::Feedback {
+            project_dir,
+            vault_dir,
+            page_ref,
+            verdict,
+            note,
+        } => run_memory_feedback(
+            project_dir,
+            vault_dir.as_deref(),
+            page_ref,
+            *verdict,
+            note.as_deref(),
+        ),
+        MemoryCommand::Prune {
+            project_dir,
+            vault_dir,
+            scope,
+            checkpoint_max_age_days,
+            dry_run,
+        } => run_memory_prune(
+            project_dir,
+            vault_dir.as_deref(),
+            *scope,
+            *checkpoint_max_age_days,
+            *dry_run,
+        ),
         MemoryCommand::Path {
             project_dir,
             vault_dir,
@@ -435,6 +450,42 @@ pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
     }
 }
 
+fn dispatch_memory_write(cmd: &MemoryCommand) -> Result<u8, String> {
+    let MemoryCommand::Write {
+        project_dir,
+        vault_dir,
+        scope,
+        kind,
+        slug,
+        title,
+        summary,
+        body,
+        body_stdin,
+        tags,
+        links,
+        expires_at,
+        pinned,
+    } = cmd
+    else {
+        return Ok(0);
+    };
+    run_memory_write(MemoryWriteRequest {
+        project_dir,
+        vault_dir: vault_dir.as_deref(),
+        scope: *scope,
+        kind: *kind,
+        slug,
+        title,
+        summary,
+        body: body.as_deref(),
+        body_stdin: *body_stdin,
+        tags,
+        links,
+        expires_at: expires_at.as_deref(),
+        pinned: *pinned,
+    })
+}
+
 struct MemoryWriteRequest<'a> {
     project_dir: &'a Path,
     vault_dir: Option<&'a Path>,
@@ -448,6 +499,7 @@ struct MemoryWriteRequest<'a> {
     tags: &'a [String],
     links: &'a [String],
     expires_at: Option<&'a str>,
+    pinned: bool,
 }
 
 fn run_memory_brief(
@@ -569,6 +621,7 @@ fn run_memory_write(req: MemoryWriteRequest<'_>) -> Result<u8, String> {
             tags: req.tags.to_vec(),
             links: req.links.to_vec(),
             expires_at: req.expires_at.map(str::to_owned),
+            pinned: req.pinned,
         },
     )?;
     let mut usage = cli_usage_event(
@@ -647,6 +700,84 @@ fn run_memory_reindex(
         "reindexed: indexed={} removed={} unchanged={}",
         stats.indexed, stats.removed, stats.unchanged
     );
+    Ok(0)
+}
+
+fn run_memory_feedback(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    page_ref: &str,
+    verdict: FeedbackVerdict,
+    note: Option<&str>,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let fb = store.record_feedback(&project_id, page_ref, verdict, note, "cli")?;
+    let mut usage = cli_usage_event(
+        project_id,
+        "memory_feedback",
+        started.elapsed().as_millis() as u64,
+    );
+    usage.action = Some(verdict.as_str().to_owned());
+    usage.page_ref = Some(fb.page_ref.clone());
+    let _ = store.record_usage(&usage);
+    println!(
+        "recorded feedback {} for {}",
+        fb.verdict.as_str(),
+        fb.page_ref
+    );
+    Ok(0)
+}
+
+fn run_memory_prune(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    scope: SearchScope,
+    checkpoint_max_age_days: usize,
+    dry_run: bool,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let report = store.prune(
+        &project_id,
+        &PruneOptions {
+            scope,
+            checkpoint_max_age_days,
+            dry_run,
+        },
+    )?;
+    if !dry_run {
+        let mut usage = cli_usage_event(
+            project_id,
+            "memory_prune",
+            started.elapsed().as_millis() as u64,
+        );
+        usage.scope = Some(scope.as_str().to_owned());
+        usage.hit_count =
+            Some(report.expired_pages_removed.len() + report.cold_checkpoints_removed.len());
+        let _ = store.record_usage(&usage);
+    }
+    if dry_run {
+        println!("dry-run: planned prune actions (no files deleted)");
+    }
+    println!(
+        "pruned: expired_pages={} cold_checkpoints={} stale_candidates={}",
+        report.expired_pages_removed.len(),
+        report.cold_checkpoints_removed.len(),
+        report.stale_candidates.len()
+    );
+    for page_ref in &report.expired_pages_removed {
+        println!("  expired: {page_ref}");
+    }
+    for cp in &report.cold_checkpoints_removed {
+        println!("  checkpoint: {cp}");
+    }
+    for cand in &report.stale_candidates {
+        println!(
+            "  review: {} ({}, updated {}) — {}",
+            cand.page_ref, cand.reason, cand.updated_at, cand.title
+        );
+    }
     Ok(0)
 }
 

@@ -98,6 +98,7 @@ fn frontmatter_roundtrip_with_special_yaml_chars() {
             ],
             updated_at: "2026-12-13".to_owned(),
             expires_at: Some("2027-01-15".to_owned()),
+            pinned: false,
         },
         body: "# Rationale\n\nSee [[gotchas/locking.md]] and [SQLite WAL](global:patterns/sqlite-wal.md).\n\n```\n[[ignored-in-code-block]]\n```".to_owned(),
     };
@@ -213,6 +214,7 @@ fn excerpts_and_expiration_and_link_extraction() {
             links: vec![],
             updated_at: "2026-12-13".to_owned(),
             expires_at: None,
+            pinned: false,
         },
         body: long_body,
     };

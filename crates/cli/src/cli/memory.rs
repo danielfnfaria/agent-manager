@@ -7,7 +7,8 @@ use crate::memory_cli::{
     UninstallMemoryCliOptions,
 };
 use memory::{
-    DEFAULT_ANALYTICS_DAYS, DEFAULT_BRIEF_MAX_CHARS, InstallAgent, Kind, Scope, SearchScope,
+    DEFAULT_ANALYTICS_DAYS, DEFAULT_BRIEF_MAX_CHARS, DEFAULT_CHECKPOINT_MAX_AGE_DAYS,
+    FeedbackVerdict, InstallAgent, Kind, Scope, SearchScope,
 };
 use memory_web::DEFAULT_WEB_PORT;
 use std::path::PathBuf;
@@ -228,6 +229,8 @@ pub(super) fn parse_memory(
         "delete" => parse_memory_delete(args, current_dir),
         "list" => parse_memory_list(args, current_dir),
         "reindex" => parse_memory_reindex(args, current_dir),
+        "feedback" => parse_memory_feedback(args, current_dir),
+        "prune" => parse_memory_prune(args, current_dir),
         "path" => parse_memory_path(args, current_dir),
         "web" => parse_memory_web(args, current_dir),
         "handoff" => parse_memory_handoff(args, current_dir),
@@ -460,6 +463,7 @@ struct MemoryWriteBuilder {
     tags: Vec<String>,
     links: Vec<String>,
     expires_at: Option<String>,
+    pinned: bool,
 }
 
 impl MemoryWriteBuilder {
@@ -477,6 +481,7 @@ impl MemoryWriteBuilder {
             tags: Vec::new(),
             links: Vec::new(),
             expires_at: None,
+            pinned: false,
         }
     }
 
@@ -505,6 +510,7 @@ impl MemoryWriteBuilder {
             "--tag" => cursor.push_if_non_empty("--tag", &mut self.tags)?,
             "--link" => cursor.push_if_non_empty("--link", &mut self.links)?,
             "--expires-at" => self.expires_at = Some(cursor.require_non_empty("--expires-at")?),
+            "--pinned" => self.pinned = true,
             other if other.starts_with('-') => {
                 return Err(cursor.err(format!("unknown memory write option: {other}")));
             }
@@ -545,6 +551,7 @@ impl MemoryWriteBuilder {
             tags: self.tags,
             links: self.links,
             expires_at: self.expires_at,
+            pinned: self.pinned,
         }))
     }
 }
@@ -637,6 +644,99 @@ fn parse_memory_reindex(
         project_dir,
         vault_dir,
         all,
+    }))
+}
+
+fn parse_memory_feedback(
+    args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut cursor = ArgCursor::new(args, MEMORY_USAGE);
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut note: Option<String> = None;
+    let mut page_ref: Option<String> = None;
+    let mut verdict: Option<FeedbackVerdict> = None;
+
+    while let Some(token) = cursor.next_arg() {
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = cursor.require_path("--project")?,
+            "--vault" => vault_dir = Some(cursor.require_path("--vault")?),
+            "--note" => note = Some(cursor.require_non_empty("--note")?),
+            other if other.starts_with('-') => {
+                return Err(cursor.err(format!("unknown memory feedback option: {other}")));
+            }
+            positional => {
+                if page_ref.is_none() {
+                    if positional.trim().is_empty() {
+                        return Err(cursor.err("page reference cannot be empty"));
+                    }
+                    page_ref = Some(positional.to_owned());
+                } else if verdict.is_none() {
+                    verdict = Some(FeedbackVerdict::parse(positional).map_err(|e| cursor.err(e))?);
+                } else {
+                    return Err(cursor.err(format!("unexpected argument: {positional}")));
+                }
+            }
+        }
+    }
+
+    let Some(page_ref) = page_ref else {
+        return Err(cursor.err("missing page reference"));
+    };
+    let Some(verdict) = verdict else {
+        return Err(
+            cursor.err("missing feedback verdict (expected 'helpful', 'stale', or 'wrong')")
+        );
+    };
+
+    Ok(Command::Memory(MemoryCommand::Feedback {
+        project_dir,
+        vault_dir,
+        page_ref,
+        verdict,
+        note,
+    }))
+}
+
+fn parse_memory_prune(
+    args: impl Iterator<Item = String>,
+    current_dir: PathBuf,
+) -> Result<Command, String> {
+    let mut cursor = ArgCursor::new(args, MEMORY_USAGE);
+    let mut project_dir = current_dir;
+    let mut vault_dir: Option<PathBuf> = None;
+    let mut scope = SearchScope::All;
+    let mut checkpoint_max_age_days = DEFAULT_CHECKPOINT_MAX_AGE_DAYS;
+    let mut dry_run = false;
+
+    while let Some(token) = cursor.next_arg() {
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::MemoryHelp),
+            "--project" => project_dir = cursor.require_path("--project")?,
+            "--vault" => vault_dir = Some(cursor.require_path("--vault")?),
+            "--scope" => {
+                let raw = cursor.require_value("--scope")?;
+                scope = SearchScope::parse(&raw).map_err(|e| cursor.err(e))?;
+            }
+            "--checkpoint-days" => {
+                checkpoint_max_age_days = cursor.require_positive_usize("--checkpoint-days")?;
+            }
+            "--dry-run" => dry_run = true,
+            other if other.starts_with('-') => {
+                return Err(cursor.err(format!("unknown memory prune option: {other}")));
+            }
+            other => return Err(cursor.err(format!("unexpected argument: {other}"))),
+        }
+    }
+
+    Ok(Command::Memory(MemoryCommand::Prune {
+        project_dir,
+        vault_dir,
+        scope,
+        checkpoint_max_age_days,
+        dry_run,
     }))
 }
 

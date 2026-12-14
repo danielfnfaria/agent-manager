@@ -150,6 +150,7 @@ impl Vault {
                 links,
                 updated_at,
                 expires_at,
+                pinned: input.pinned,
             },
             body: input.body.trim_matches('\n').to_owned(),
         };

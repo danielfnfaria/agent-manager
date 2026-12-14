@@ -872,6 +872,7 @@ fn mcp_and_memory_subcommands_parse_and_validate() {
         tags,
         links,
         expires_at,
+        pinned,
         ..
     })) = parse_args(&[
         "memory",
@@ -896,6 +897,7 @@ fn mcp_and_memory_subcommands_parse_and_validate() {
         "project:notes/ref.md",
         "--expires-at",
         "2030-01-01",
+        "--pinned",
     ])
     else {
         panic!("expected memory write");
@@ -910,6 +912,48 @@ fn mcp_and_memory_subcommands_parse_and_validate() {
     assert_eq!(tags, vec!["mcp", "stdio"]);
     assert_eq!(links, vec!["project:notes/ref.md"]);
     assert_eq!(expires_at.as_deref(), Some("2030-01-01"));
+    assert!(pinned);
+
+    let Ok(Command::Memory(MemoryCommand::Feedback {
+        page_ref,
+        verdict,
+        note,
+        ..
+    })) = parse_args(&[
+        "memory",
+        "feedback",
+        "--note",
+        "Still accurate",
+        "project:decisions/mcp-stdio.md",
+        "helpful",
+    ])
+    else {
+        panic!("expected memory feedback");
+    };
+    assert_eq!(page_ref, "project:decisions/mcp-stdio.md");
+    assert_eq!(verdict, ::memory::FeedbackVerdict::Helpful);
+    assert_eq!(note.as_deref(), Some("Still accurate"));
+
+    let Ok(Command::Memory(MemoryCommand::Prune {
+        scope,
+        checkpoint_max_age_days,
+        dry_run,
+        ..
+    })) = parse_args(&[
+        "memory",
+        "prune",
+        "--scope",
+        "project",
+        "--checkpoint-days",
+        "14",
+        "--dry-run",
+    ])
+    else {
+        panic!("expected memory prune");
+    };
+    assert_eq!(scope, SearchScope::Project);
+    assert_eq!(checkpoint_max_age_days, 14);
+    assert!(dry_run);
 
     let err = parse_args(&[
         "memory",

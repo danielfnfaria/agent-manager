@@ -1,5 +1,6 @@
 //! Per-session Markdown checkpoint serialization, parsing, atomic storage, and pruning.
 
+use crate::model::{days_between_ymd, split_frontmatter};
 use crate::vault::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -7,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 /// Maximum number of per-session checkpoint files retained per project.
 pub const MAX_PROJECT_CHECKPOINTS: usize = 8;
+
+/// Default maximum age in days before an idle session checkpoint is considered cold and pruned.
+pub const DEFAULT_CHECKPOINT_MAX_AGE_DAYS: usize = 30;
 
 /// Maximum number of recent session checkpoints rendered into a session briefing.
 pub const BRIEF_MAX_CHECKPOINTS: usize = 3;
@@ -467,6 +471,55 @@ pub fn list_checkpoints(
     items
 }
 
+/// Removes (or lists, when `dry_run` is `true`) checkpoint files whose
+/// `updated_at` timestamp is strictly older than `max_age_days` relative to
+/// `today_ymd` (`YYYY-MM-DD`). Returns relative checkpoint labels
+/// (`_checkpoints/<name>`) sorted deterministically.
+pub fn prune_checkpoints_older_than(
+    vault_root: &Path,
+    project_id: &str,
+    max_age_days: usize,
+    today_ymd: &str,
+    dry_run: bool,
+) -> Vec<String> {
+    if project_id.is_empty()
+        || project_id.contains('/')
+        || project_id.contains('\\')
+        || project_id.contains("..")
+    {
+        return Vec::new();
+    }
+    let dir = checkpoints_dir(vault_root, project_id);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let threshold = max_age_days as i64;
+    let mut pruned = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || !name.ends_with(".md") || !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let updated = parse_checkpoint_markdown(&raw, name).updated_at;
+        let is_cold = days_between_ymd(&updated, today_ymd).is_some_and(|age| age > threshold);
+        if !is_cold {
+            continue;
+        }
+        if !dry_run && fs::remove_file(&path).is_err() {
+            continue;
+        }
+        pruned.push(format!("_checkpoints/{name}"));
+    }
+    pruned.sort();
+    pruned
+}
+
 fn checkpoints_dir(vault_root: &Path, project_id: &str) -> PathBuf {
     vault_root
         .join("projects")
@@ -501,23 +554,6 @@ fn prune_checkpoints(dir: &Path, max_keep: usize) {
         // Ignore NotFound when parallel sessions prune concurrently.
         let _ = fs::remove_file(old_path);
     }
-}
-
-fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
-    let Some(rest) = text.strip_prefix("---\n") else {
-        return (None, text);
-    };
-    if let Some(end) = rest.find("\n---\n") {
-        let fm = &rest[..end];
-        let body = &rest[end + 5..];
-        return (Some(fm), body);
-    }
-    if let Some(end) = rest.find("\n---") {
-        let fm = &rest[..end];
-        let body = &rest[end + 4..];
-        return (Some(fm), body);
-    }
-    (None, text)
 }
 
 fn yaml_quote(s: &str) -> String {
