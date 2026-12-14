@@ -7,81 +7,11 @@
 use crate::model::{
     Kind, Page, PageMeta, Scope, SearchScope, canonical_page_ref, excerpt_l0, excerpt_l1, rrf_fuse,
 };
+use crate::sqlite::Conn;
 use crate::vault::{DiskFile, Vault, current_utc_ymd};
-use libc::{c_char, c_int, c_void};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::{CStr, CString};
-use std::fs;
 use std::path::Path;
-use std::ptr;
-
-#[repr(C)]
-struct Sqlite3 {
-    _private: [u8; 0],
-}
-
-#[repr(C)]
-struct Sqlite3Stmt {
-    _private: [u8; 0],
-}
-
-const SQLITE_OK: c_int = 0;
-const SQLITE_ROW: c_int = 100;
-const SQLITE_DONE: c_int = 101;
-const SQLITE_NULL: c_int = 5;
-
-const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
-const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
-const SQLITE_OPEN_NOMUTEX: c_int = 0x0000_8000;
-
-/// Special destructor instructing SQLite to copy bound strings immediately.
-const SQLITE_TRANSIENT: isize = -1;
-
-#[link(name = "sqlite3")]
-unsafe extern "C" {
-    fn sqlite3_open_v2(
-        filename: *const c_char,
-        pp_db: *mut *mut Sqlite3,
-        flags: c_int,
-        z_vfs: *const c_char,
-    ) -> c_int;
-    fn sqlite3_close_v2(db: *mut Sqlite3) -> c_int;
-    fn sqlite3_exec(
-        db: *mut Sqlite3,
-        sql: *const c_char,
-        callback: Option<
-            unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
-        >,
-        arg: *mut c_void,
-        errmsg: *mut *mut c_char,
-    ) -> c_int;
-    fn sqlite3_free(ptr: *mut c_void);
-    fn sqlite3_busy_timeout(db: *mut Sqlite3, ms: c_int) -> c_int;
-    fn sqlite3_errmsg(db: *mut Sqlite3) -> *const c_char;
-    fn sqlite3_prepare_v2(
-        db: *mut Sqlite3,
-        z_sql: *const c_char,
-        n_byte: c_int,
-        pp_stmt: *mut *mut Sqlite3Stmt,
-        pz_tail: *mut *const c_char,
-    ) -> c_int;
-    fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
-    fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
-    fn sqlite3_bind_text(
-        stmt: *mut Sqlite3Stmt,
-        index: c_int,
-        val: *const c_char,
-        n: c_int,
-        destructor: isize,
-    ) -> c_int;
-    fn sqlite3_bind_int64(stmt: *mut Sqlite3Stmt, index: c_int, val: i64) -> c_int;
-    fn sqlite3_bind_null(stmt: *mut Sqlite3Stmt, index: c_int) -> c_int;
-    fn sqlite3_column_type(stmt: *mut Sqlite3Stmt, i_col: c_int) -> c_int;
-    fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, i_col: c_int) -> *const u8;
-    fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, i_col: c_int) -> c_int;
-    fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, i_col: c_int) -> i64;
-}
 
 /// Summary statistics from an index sync or full reindex operation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,65 +37,27 @@ pub struct SearchHit {
 /// Read-write handle to `<vault>/index.sqlite`.
 #[derive(Debug)]
 pub struct IndexDb {
-    raw: *mut Sqlite3,
+    conn: Conn,
 }
-
-// Each `IndexDb` owns its connection handle exclusively with `SQLITE_OPEN_NOMUTEX`.
-unsafe impl Send for IndexDb {}
 
 impl IndexDb {
     /// Opens or creates the SQLite index database at `path`, applying WAL pragmas
     /// and initializing the schema.
     pub fn open(path: &Path) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create index directory: {e}"))?;
-        }
-
-        let path_str = path.to_string_lossy();
-        let c_path = CString::new(path_str.as_ref())
-            .map_err(|_| "index path contains NUL byte".to_owned())?;
-
-        let mut raw: *mut Sqlite3 = ptr::null_mut();
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX;
-        let rc = unsafe { sqlite3_open_v2(c_path.as_ptr(), &mut raw, flags, ptr::null()) };
-        if rc != SQLITE_OK || raw.is_null() {
-            let msg = if raw.is_null() {
-                format!("sqlite open failed ({rc})")
-            } else {
-                let err = unsafe {
-                    let p = sqlite3_errmsg(raw);
-                    if p.is_null() {
-                        format!("sqlite open failed ({rc})")
-                    } else {
-                        CStr::from_ptr(p).to_string_lossy().into_owned()
-                    }
-                };
-                unsafe {
-                    let _ = sqlite3_close_v2(raw);
-                }
-                err
-            };
-            return Err(msg);
-        }
-
-        unsafe {
-            let _ = sqlite3_busy_timeout(raw, 5000);
-        }
-
-        let db = Self { raw };
-        db.exec_batch(
+        let conn = Conn::open(path, "index")?;
+        conn.exec_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;",
         )?;
+        let db = Self { conn };
         db.ensure_schema()?;
         Ok(db)
     }
 
     fn ensure_schema(&self) -> Result<(), String> {
-        self.exec_batch(
+        self.conn.exec_batch(
             "CREATE TABLE IF NOT EXISTS pages (
                 page_key TEXT PRIMARY KEY,
                 scope TEXT NOT NULL,
@@ -254,7 +146,7 @@ impl IndexDb {
             });
         }
 
-        self.in_transaction(|| {
+        self.conn.in_transaction(|| {
             for key in &removed {
                 self.delete_page_key(key)?;
             }
@@ -287,7 +179,7 @@ impl IndexDb {
         };
 
         let mut removed = 0usize;
-        self.in_transaction(|| {
+        self.conn.in_transaction(|| {
             match project_id {
                 Some(pid) => {
                     let keys = self.load_fingerprints_for_project(pid)?;
@@ -298,7 +190,7 @@ impl IndexDb {
                 }
                 None => {
                     removed = self.count_all_pages()?;
-                    self.exec_batch(
+                    self.conn.exec_batch(
                         "DELETE FROM pages_fts;
                          DELETE FROM page_tags;
                          DELETE FROM page_links;
@@ -448,7 +340,7 @@ impl IndexDb {
             ),
         };
 
-        let mut stmt = self.prepare(sql)?;
+        let mut stmt = self.conn.prepare(sql)?;
         stmt.bind_str(1, fts_expr)?;
         if bind_project {
             stmt.bind_str(2, project_id)?;
@@ -511,7 +403,7 @@ impl IndexDb {
             ),
         };
 
-        let mut stmt = self.prepare(sql)?;
+        let mut stmt = self.conn.prepare(sql)?;
         if bind_project {
             stmt.bind_str(1, project_id)?;
             stmt.bind_str(2, today)?;
@@ -591,7 +483,9 @@ impl IndexDb {
         let mut neighbor_scores: BTreeMap<String, usize> = BTreeMap::new();
 
         // Outgoing 1-hop links from each seed.
-        let mut out_stmt = self.prepare("SELECT to_ref FROM page_links WHERE from_key = ?1")?;
+        let mut out_stmt = self
+            .conn
+            .prepare("SELECT to_ref FROM page_links WHERE from_key = ?1")?;
         for (seed_idx, seed_key) in seeds.iter().enumerate() {
             let weight = seeds.len().saturating_sub(seed_idx).max(1);
             out_stmt.reset()?;
@@ -622,7 +516,9 @@ impl IndexDb {
             }
         }
 
-        let mut in_stmt = self.prepare("SELECT from_key, to_ref FROM page_links")?;
+        let mut in_stmt = self
+            .conn
+            .prepare("SELECT from_key, to_ref FROM page_links")?;
         while in_stmt.step()? {
             if let (Some(from_key), Some(to_ref)) = (in_stmt.text(0), in_stmt.text(1)) {
                 if !catalog.contains_key(&from_key) || seen_seeds.contains(from_key.as_str()) {
@@ -670,7 +566,7 @@ impl IndexDb {
             ),
         };
 
-        let mut stmt = self.prepare(sql)?;
+        let mut stmt = self.conn.prepare(sql)?;
         if bind_project {
             stmt.bind_str(1, project_id)?;
             stmt.bind_str(2, today)?;
@@ -704,7 +600,7 @@ impl IndexDb {
     }
 
     fn fetch_search_hit(&self, page_key: &str, score: f64) -> Result<Option<SearchHit>, String> {
-        let mut stmt = self.prepare(
+        let mut stmt = self.conn.prepare(
             "SELECT scope, project_id, kind, rel_path, title, summary, body, tags_json, updated_at, expires_at
              FROM pages
              WHERE page_key = ?1",
@@ -773,7 +669,7 @@ impl IndexDb {
         &self,
         project_id: &str,
     ) -> Result<HashMap<String, (i64, i64)>, String> {
-        let mut stmt = self.prepare(
+        let mut stmt = self.conn.prepare(
             "SELECT page_key, mtime_ns, size_bytes
              FROM pages
              WHERE scope = 'global' OR (scope = 'project' AND project_id = ?1)",
@@ -792,7 +688,7 @@ impl IndexDb {
     }
 
     fn count_all_pages(&self) -> Result<usize, String> {
-        let mut stmt = self.prepare("SELECT COUNT(*) FROM pages")?;
+        let mut stmt = self.conn.prepare("SELECT COUNT(*) FROM pages")?;
         if stmt.step()? {
             Ok(stmt.i64(0).max(0) as usize)
         } else {
@@ -801,11 +697,13 @@ impl IndexDb {
     }
 
     fn delete_page_key(&self, page_key: &str) -> Result<(), String> {
-        let mut fts_del = self.prepare("DELETE FROM pages_fts WHERE page_key = ?1")?;
+        let mut fts_del = self
+            .conn
+            .prepare("DELETE FROM pages_fts WHERE page_key = ?1")?;
         fts_del.bind_str(1, page_key)?;
         let _ = fts_del.step()?;
 
-        let mut page_del = self.prepare("DELETE FROM pages WHERE page_key = ?1")?;
+        let mut page_del = self.conn.prepare("DELETE FROM pages WHERE page_key = ?1")?;
         page_del.bind_str(1, page_key)?;
         let _ = page_del.step()?;
         Ok(())
@@ -824,7 +722,7 @@ impl IndexDb {
         let tags_json = serde_json::to_string(&page.meta.tags).unwrap_or_else(|_| "[]".to_owned());
         let tags_text = page.meta.tags.join(" ");
 
-        let mut ins_page = self.prepare(
+        let mut ins_page = self.conn.prepare(
             "INSERT INTO pages (
                 page_key, scope, project_id, kind, rel_path, title, summary, body,
                 tags_json, mtime_ns, size_bytes, updated_at, expires_at
@@ -845,7 +743,7 @@ impl IndexDb {
         ins_page.bind_opt_str(13, page.meta.expires_at.as_deref())?;
         let _ = ins_page.step()?;
 
-        let mut ins_fts = self.prepare(
+        let mut ins_fts = self.conn.prepare(
             "INSERT INTO pages_fts (page_key, title, summary, body, tags, rel_path)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
@@ -858,8 +756,9 @@ impl IndexDb {
         let _ = ins_fts.step()?;
 
         if !page.meta.tags.is_empty() {
-            let mut ins_tag =
-                self.prepare("INSERT OR IGNORE INTO page_tags (page_key, tag) VALUES (?1, ?2)")?;
+            let mut ins_tag = self
+                .conn
+                .prepare("INSERT OR IGNORE INTO page_tags (page_key, tag) VALUES (?1, ?2)")?;
             for tag in &page.meta.tags {
                 ins_tag.reset()?;
                 ins_tag.bind_str(1, page_key)?;
@@ -870,6 +769,7 @@ impl IndexDb {
 
         if !page.meta.links.is_empty() {
             let mut ins_link = self
+                .conn
                 .prepare("INSERT OR IGNORE INTO page_links (from_key, to_ref) VALUES (?1, ?2)")?;
             for link in &page.meta.links {
                 ins_link.reset()?;
@@ -880,185 +780,6 @@ impl IndexDb {
         }
 
         Ok(())
-    }
-
-    fn in_transaction<T, F>(&self, f: F) -> Result<T, String>
-    where
-        F: FnOnce() -> Result<T, String>,
-    {
-        self.exec_batch("BEGIN IMMEDIATE;")?;
-        match f() {
-            Ok(val) => {
-                self.exec_batch("COMMIT;")?;
-                Ok(val)
-            }
-            Err(err) => {
-                let _ = self.exec_batch("ROLLBACK;");
-                Err(err)
-            }
-        }
-    }
-
-    fn exec_batch(&self, sql: &str) -> Result<(), String> {
-        let c_sql = CString::new(sql).map_err(|_| "SQL contains NUL byte".to_owned())?;
-        let mut errmsg: *mut c_char = ptr::null_mut();
-        let rc =
-            unsafe { sqlite3_exec(self.raw, c_sql.as_ptr(), None, ptr::null_mut(), &mut errmsg) };
-        if rc != SQLITE_OK {
-            let msg = if errmsg.is_null() {
-                self.last_error(rc)
-            } else {
-                let s = unsafe { CStr::from_ptr(errmsg).to_string_lossy().into_owned() };
-                unsafe { sqlite3_free(errmsg.cast::<c_void>()) };
-                s
-            };
-            return Err(msg);
-        }
-        Ok(())
-    }
-
-    fn prepare(&self, sql: &str) -> Result<Stmt<'_>, String> {
-        let c_sql = CString::new(sql).map_err(|_| "SQL contains NUL byte".to_owned())?;
-        let mut stmt: *mut Sqlite3Stmt = ptr::null_mut();
-        let rc = unsafe {
-            sqlite3_prepare_v2(
-                self.raw,
-                c_sql.as_ptr(),
-                c_sql.as_bytes().len() as c_int,
-                &mut stmt,
-                ptr::null_mut(),
-            )
-        };
-        if rc != SQLITE_OK || stmt.is_null() {
-            return Err(self.last_error(rc));
-        }
-        Ok(Stmt {
-            raw: stmt,
-            db: self,
-        })
-    }
-
-    fn last_error(&self, rc: c_int) -> String {
-        unsafe {
-            let p = sqlite3_errmsg(self.raw);
-            if p.is_null() {
-                format!("sqlite error {rc}")
-            } else {
-                CStr::from_ptr(p).to_string_lossy().into_owned()
-            }
-        }
-    }
-}
-
-impl Drop for IndexDb {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe {
-                let _ = sqlite3_close_v2(self.raw);
-            }
-            self.raw = ptr::null_mut();
-        }
-    }
-}
-
-#[link(name = "sqlite3")]
-unsafe extern "C" {
-    fn sqlite3_reset(stmt: *mut Sqlite3Stmt) -> c_int;
-    fn sqlite3_clear_bindings(stmt: *mut Sqlite3Stmt) -> c_int;
-}
-
-struct Stmt<'a> {
-    raw: *mut Sqlite3Stmt,
-    db: &'a IndexDb,
-}
-
-impl<'a> Stmt<'a> {
-    fn reset(&mut self) -> Result<(), String> {
-        let rc = unsafe { sqlite3_reset(self.raw) };
-        if rc != SQLITE_OK {
-            return Err(self.db.last_error(rc));
-        }
-        let rc2 = unsafe { sqlite3_clear_bindings(self.raw) };
-        if rc2 != SQLITE_OK {
-            return Err(self.db.last_error(rc2));
-        }
-        Ok(())
-    }
-
-    fn bind_str(&mut self, index: usize, value: &str) -> Result<(), String> {
-        let rc = unsafe {
-            sqlite3_bind_text(
-                self.raw,
-                index as c_int,
-                value.as_ptr().cast::<c_char>(),
-                value.len() as c_int,
-                SQLITE_TRANSIENT,
-            )
-        };
-        if rc != SQLITE_OK {
-            return Err(self.db.last_error(rc));
-        }
-        Ok(())
-    }
-
-    fn bind_opt_str(&mut self, index: usize, value: Option<&str>) -> Result<(), String> {
-        match value {
-            Some(s) => self.bind_str(index, s),
-            None => {
-                let rc = unsafe { sqlite3_bind_null(self.raw, index as c_int) };
-                if rc != SQLITE_OK {
-                    return Err(self.db.last_error(rc));
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn bind_i64(&mut self, index: usize, value: i64) -> Result<(), String> {
-        let rc = unsafe { sqlite3_bind_int64(self.raw, index as c_int, value) };
-        if rc != SQLITE_OK {
-            return Err(self.db.last_error(rc));
-        }
-        Ok(())
-    }
-
-    fn step(&mut self) -> Result<bool, String> {
-        let rc = unsafe { sqlite3_step(self.raw) };
-        match rc {
-            SQLITE_ROW => Ok(true),
-            SQLITE_DONE => Ok(false),
-            other => Err(self.db.last_error(other)),
-        }
-    }
-
-    fn text(&self, col: usize) -> Option<String> {
-        let c = col as c_int;
-        let ty = unsafe { sqlite3_column_type(self.raw, c) };
-        if ty == SQLITE_NULL {
-            return None;
-        }
-        let ptr = unsafe { sqlite3_column_text(self.raw, c) };
-        if ptr.is_null() {
-            return Some(String::new());
-        }
-        let len = unsafe { sqlite3_column_bytes(self.raw, c) }.max(0) as usize;
-        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-        Some(String::from_utf8_lossy(bytes).into_owned())
-    }
-
-    fn i64(&self, col: usize) -> i64 {
-        unsafe { sqlite3_column_int64(self.raw, col as c_int) }
-    }
-}
-
-impl Drop for Stmt<'_> {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe {
-                let _ = sqlite3_finalize(self.raw);
-            }
-            self.raw = ptr::null_mut();
-        }
     }
 }
 

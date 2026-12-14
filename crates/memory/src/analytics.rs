@@ -335,57 +335,8 @@ pub fn build_analytics_snapshot(
         project_ids.insert(pf.to_owned());
     }
 
-    // Build per-project summaries across all known projects (so the project selector always has totals).
-    let mut ops_by_project: HashMap<String, usize> = HashMap::new();
-    for ev in &all_events_window {
-        *ops_by_project.entry(ev.project_id.clone()).or_insert(0) += 1;
-    }
-
-    let mut project_summaries = Vec::with_capacity(project_ids.len());
-    for pid in &project_ids {
-        let mut total_pages = 0usize;
-        let mut rules = 0usize;
-        let mut decisions = 0usize;
-        let mut gotchas = 0usize;
-        let mut notes = 0usize;
-        let mut total_bytes = 0usize;
-        for (page, bytes) in &all_pages {
-            if page.meta.scope == Scope::Project && page.meta.project_id.as_deref() == Some(pid) {
-                total_pages += 1;
-                total_bytes += *bytes;
-                match page.meta.kind {
-                    Kind::Rule => rules += 1,
-                    Kind::Decision => decisions += 1,
-                    Kind::Gotcha => gotchas += 1,
-                    Kind::Note => notes += 1,
-                    Kind::Pattern | Kind::Tool => {}
-                }
-            }
-        }
-        let all_handoffs = store.vault().list_handoffs(pid, true).unwrap_or_default();
-        let pending_handoffs = all_handoffs
-            .iter()
-            .filter(|h| h.status == HandoffStatus::Pending)
-            .count();
-        project_summaries.push(ProjectSummary {
-            project_id: pid.clone(),
-            total_pages,
-            rules,
-            decisions,
-            gotchas,
-            notes,
-            pending_handoffs,
-            total_handoffs: all_handoffs.len(),
-            total_bytes,
-            usage_ops: ops_by_project.get(pid).copied().unwrap_or(0),
-        });
-    }
-    project_summaries.sort_by(|a, b| {
-        b.usage_ops
-            .cmp(&a.usage_ops)
-            .then_with(|| b.total_pages.cmp(&a.total_pages))
-            .then_with(|| a.project_id.cmp(&b.project_id))
-    });
+    let project_summaries =
+        build_project_summaries(store, &project_ids, &all_pages, &all_events_window);
 
     // Filter pages & events to active scope (`project_filter` includes that project + `_global`).
     let filtered_pages: Vec<&(Page, usize)> = all_pages
@@ -407,20 +358,114 @@ pub fn build_analytics_snapshot(
 
     // Load all-time events (up to 50k) for page read/write/hit counts so page health stays accurate.
     let all_time_events = store.usage().load_events(project_filter, None, 50_000)?;
-
-    // Build link resolution index for filtered pages.
     let link_analysis = analyze_links(&filtered_pages);
-
-    // Aggregate per-page usage stats from all-time events.
     let page_usage = aggregate_page_usage(&all_time_events);
 
-    // Inventory & page insights.
+    let (inventory, health, page_insights) =
+        build_inventory_and_page_insights(&filtered_pages, &link_analysis, &page_usage, &today_ymd);
+
+    let (mut effective_usage, daily_activity, zero_result_queries, top_queries) =
+        compute_usage_metrics(&filtered_events, now, days);
+    effective_usage.effective_coverage_pct = if health.active_pages > 0 {
+        Some(round1(
+            (health.read_pages as f64 / health.active_pages as f64) * 100.0,
+        ))
+    } else {
+        None
+    };
+
+    let handoffs = build_handoffs_analytics(store, project_filter, &project_ids)?;
+    let recent_events = filtered_events.into_iter().take(100).collect();
+
+    Ok(VaultAnalytics {
+        vault_path: store.vault().root().to_string_lossy().into_owned(),
+        generated_at: current_utc_rfc3339(),
+        project_filter: project_filter.map(str::to_owned),
+        window_days: days,
+        projects: project_summaries,
+        inventory,
+        effective_usage,
+        daily_activity,
+        zero_result_queries,
+        top_queries,
+        health,
+        pages: page_insights,
+        handoffs,
+        recent_events,
+    })
+}
+
+fn build_project_summaries(
+    store: &MemoryStore,
+    project_ids: &BTreeSet<String>,
+    all_pages: &[(Page, usize)],
+    all_events_window: &[UsageEvent],
+) -> Vec<ProjectSummary> {
+    let mut ops_by_project: HashMap<&str, usize> = HashMap::new();
+    for ev in all_events_window {
+        *ops_by_project.entry(ev.project_id.as_str()).or_insert(0) += 1;
+    }
+
+    let mut summaries = Vec::with_capacity(project_ids.len());
+    for pid in project_ids {
+        let mut total_pages = 0usize;
+        let mut rules = 0usize;
+        let mut decisions = 0usize;
+        let mut gotchas = 0usize;
+        let mut notes = 0usize;
+        let mut total_bytes = 0usize;
+        for (page, bytes) in all_pages {
+            if page.meta.scope == Scope::Project && page.meta.project_id.as_deref() == Some(pid) {
+                total_pages += 1;
+                total_bytes += *bytes;
+                match page.meta.kind {
+                    Kind::Rule => rules += 1,
+                    Kind::Decision => decisions += 1,
+                    Kind::Gotcha => gotchas += 1,
+                    Kind::Note => notes += 1,
+                    Kind::Pattern | Kind::Tool => {}
+                }
+            }
+        }
+        let all_handoffs = store.vault().list_handoffs(pid, true).unwrap_or_default();
+        let pending_handoffs = all_handoffs
+            .iter()
+            .filter(|h| h.status == HandoffStatus::Pending)
+            .count();
+        summaries.push(ProjectSummary {
+            project_id: pid.clone(),
+            total_pages,
+            rules,
+            decisions,
+            gotchas,
+            notes,
+            pending_handoffs,
+            total_handoffs: all_handoffs.len(),
+            total_bytes,
+            usage_ops: ops_by_project.get(pid.as_str()).copied().unwrap_or(0),
+        });
+    }
+    summaries.sort_by(|a, b| {
+        b.usage_ops
+            .cmp(&a.usage_ops)
+            .then_with(|| b.total_pages.cmp(&a.total_pages))
+            .then_with(|| a.project_id.cmp(&b.project_id))
+    });
+    summaries
+}
+
+fn build_inventory_and_page_insights(
+    filtered_pages: &[&(Page, usize)],
+    link_analysis: &LinkAnalysis,
+    page_usage: &HashMap<String, PageUsageAcc>,
+    today_ymd: &str,
+) -> (InventorySummary, HealthSummary, Vec<PageInsight>) {
     let mut inventory = InventorySummary::default();
     let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut page_insights = Vec::with_capacity(filtered_pages.len());
     let mut health = HealthSummary::default();
 
-    for (page, bytes) in &filtered_pages {
+    for (page, bytes) in filtered_pages {
         inventory.total_pages += 1;
         inventory.total_bytes += *bytes;
         inventory.total_links += page.meta.links.len();
@@ -433,65 +478,15 @@ pub fn build_analytics_snapshot(
             *tag_counts.entry(tag.clone()).or_insert(0) += 1;
         }
 
-        let key = page.sqlite_key();
-        let expired = is_expired(page.meta.expires_at.as_deref(), &today_ymd);
-        let usage = lookup_page_usage(&page_usage, page);
-        let resolved_out = link_analysis
-            .resolved_out_count
-            .get(&key)
-            .copied()
-            .unwrap_or(0);
-        let backlinks = link_analysis
-            .backlinks_by_key
-            .get(&key)
-            .map(Vec::len)
-            .unwrap_or(0);
-        let broken_links = link_analysis
-            .broken_by_key
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
-        let is_orphan = resolved_out == 0 && backlinks == 0;
-
-        if expired {
-            health.expired_pages += 1;
-        } else {
-            health.active_pages += 1;
-            if usage.reads > 0 {
-                health.read_pages += 1;
-            } else {
-                health.never_read_pages += 1;
-            }
-        }
-        if is_orphan {
-            health.orphan_pages += 1;
-        }
-        health.broken_link_count += broken_links.len();
-
-        page_insights.push(PageInsight {
-            key,
-            page_ref: page.meta.page_ref.clone(),
-            scope: page.meta.scope,
-            project_id: page.meta.project_id.clone(),
-            kind: page.meta.kind,
-            slug: page.meta.slug.clone(),
-            rel_path: page.meta.rel_path.clone(),
-            title: page.meta.title.clone(),
-            summary: page.meta.summary.clone(),
-            tags: page.meta.tags.clone(),
-            updated_at: page.meta.updated_at.clone(),
-            expires_at: page.meta.expires_at.clone(),
-            is_expired: expired,
-            size_bytes: *bytes,
-            read_count: usage.reads,
-            search_hit_count: usage.search_hits,
-            write_count: usage.writes,
-            last_read_at: usage.last_read_at,
-            out_links: page.meta.links.len(),
-            backlink_count: backlinks,
-            broken_links,
-            is_orphan,
-        });
+        let insight = build_single_page_insight(
+            page,
+            *bytes,
+            link_analysis,
+            page_usage,
+            today_ymd,
+            &mut health,
+        );
+        page_insights.push(insight);
     }
 
     inventory.unique_tags = tag_counts.len();
@@ -512,38 +507,76 @@ pub fn build_analytics_snapshot(
             .then_with(|| a.page_ref.cmp(&b.page_ref))
     });
 
-    // Compute effective usage summary, daily activity, and query statistics.
-    let (mut effective_usage, daily_activity, zero_result_queries, top_queries) =
-        compute_usage_metrics(&filtered_events, now, days);
-    effective_usage.effective_coverage_pct = if health.active_pages > 0 {
-        Some(round1(
-            (health.read_pages as f64 / health.active_pages as f64) * 100.0,
-        ))
+    (inventory, health, page_insights)
+}
+
+fn build_single_page_insight(
+    page: &Page,
+    bytes: usize,
+    link_analysis: &LinkAnalysis,
+    page_usage: &HashMap<String, PageUsageAcc>,
+    today_ymd: &str,
+    health: &mut HealthSummary,
+) -> PageInsight {
+    let key = page.sqlite_key();
+    let expired = is_expired(page.meta.expires_at.as_deref(), today_ymd);
+    let usage = lookup_page_usage(page_usage, page);
+    let resolved_out = link_analysis
+        .resolved_out_count
+        .get(&key)
+        .copied()
+        .unwrap_or(0);
+    let backlinks = link_analysis
+        .backlinks_by_key
+        .get(&key)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let broken_links = link_analysis
+        .broken_by_key
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let is_orphan = resolved_out == 0 && backlinks == 0;
+
+    if expired {
+        health.expired_pages += 1;
     } else {
-        None
-    };
+        health.active_pages += 1;
+        if usage.reads > 0 {
+            health.read_pages += 1;
+        } else {
+            health.never_read_pages += 1;
+        }
+    }
+    if is_orphan {
+        health.orphan_pages += 1;
+    }
+    health.broken_link_count += broken_links.len();
 
-    // Handoffs across active project or all projects.
-    let handoffs = build_handoffs_analytics(store, project_filter, &project_ids)?;
-
-    let recent_events = filtered_events.into_iter().take(100).collect();
-
-    Ok(VaultAnalytics {
-        vault_path: store.vault().root().to_string_lossy().into_owned(),
-        generated_at: current_utc_rfc3339(),
-        project_filter: project_filter.map(str::to_owned),
-        window_days: days,
-        projects: project_summaries,
-        inventory,
-        effective_usage,
-        daily_activity,
-        zero_result_queries,
-        top_queries,
-        health,
-        pages: page_insights,
-        handoffs,
-        recent_events,
-    })
+    PageInsight {
+        key,
+        page_ref: page.meta.page_ref.clone(),
+        scope: page.meta.scope,
+        project_id: page.meta.project_id.clone(),
+        kind: page.meta.kind,
+        slug: page.meta.slug.clone(),
+        rel_path: page.meta.rel_path.clone(),
+        title: page.meta.title.clone(),
+        summary: page.meta.summary.clone(),
+        tags: page.meta.tags.clone(),
+        updated_at: page.meta.updated_at.clone(),
+        expires_at: page.meta.expires_at.clone(),
+        is_expired: expired,
+        size_bytes: bytes,
+        read_count: usage.reads,
+        search_hit_count: usage.search_hits,
+        write_count: usage.writes,
+        last_read_at: usage.last_read_at,
+        out_links: page.meta.links.len(),
+        backlink_count: backlinks,
+        broken_links,
+        is_orphan,
+    }
 }
 
 /// Builds nodes and edges for the interactive knowledge link graph.
@@ -863,6 +896,25 @@ fn lookup_page_usage(map: &HashMap<String, PageUsageAcc>, page: &Page) -> PageUs
     map.get(&key).cloned().unwrap_or_default()
 }
 
+#[derive(Default)]
+struct QueryAcc {
+    display: String,
+    count: usize,
+    zero_hit_count: usize,
+    hit_sum: usize,
+    last_seen: String,
+    projects: BTreeSet<String>,
+    agents: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct BriefUtilAcc {
+    chars_sum: usize,
+    budget_sum: usize,
+    util_sum: f64,
+    util_count: usize,
+}
+
 fn compute_usage_metrics(
     events: &[UsageEvent],
     now: DateTime<Utc>,
@@ -876,40 +928,9 @@ fn compute_usage_metrics(
     let mut summary = EffectiveUsageSummary::default();
     let mut mcp_sessions: HashSet<String> = HashSet::new();
     let mut by_agent_map: BTreeMap<String, AgentUsage> = BTreeMap::new();
-
-    // Pre-populate contiguous daily buckets.
-    let mut daily_map: BTreeMap<String, DailyActivity> = BTreeMap::new();
-    for offset in (0..days).rev() {
-        let day = (now - Duration::days(offset as i64))
-            .format("%Y-%m-%d")
-            .to_string();
-        daily_map.insert(
-            day.clone(),
-            DailyActivity {
-                day,
-                ..DailyActivity::default()
-            },
-        );
-    }
-
-    let mut brief_chars_sum = 0usize;
-    let mut brief_budget_sum = 0usize;
-    let mut brief_util_sum = 0.0f64;
-    let mut brief_util_count = 0usize;
-
-    #[derive(Default)]
-    struct QueryAcc {
-        display: String,
-        count: usize,
-        zero_hit_count: usize,
-        hit_sum: usize,
-        last_seen: String,
-        projects: BTreeSet<String>,
-        agents: BTreeSet<String>,
-    }
+    let mut daily_map = init_daily_buckets(now, days);
+    let mut brief_acc = BriefUtilAcc::default();
     let mut queries: HashMap<String, QueryAcc> = HashMap::new();
-
-    // Group MCP events by session_key in chronological order to compute Search -> Read conversion.
     let mut session_events: HashMap<&str, Vec<&UsageEvent>> = HashMap::new();
 
     for ev in events {
@@ -928,136 +949,191 @@ fn compute_usage_metrics(
             summary.error_ops += 1;
         }
 
-        let agent_entry = by_agent_map
-            .entry(ev.agent.clone())
-            .or_insert_with(|| AgentUsage {
-                agent: ev.agent.clone(),
-                total_ops: 0,
-                briefs: 0,
-                searches: 0,
-                reads: 0,
-                writes: 0,
-                deletes: 0,
-                handoffs: 0,
-                last_seen: ev.ts.clone(),
-            });
-        agent_entry.total_ops += 1;
-        if ev.ts > agent_entry.last_seen {
-            agent_entry.last_seen = ev.ts.clone();
-        }
-
+        let agent_entry = bump_agent_usage(&mut by_agent_map, ev);
         let daily_entry = daily_map.get_mut(&ev.day);
+        record_event_tool_metrics(
+            ev,
+            &mut summary,
+            agent_entry,
+            daily_entry,
+            &mut brief_acc,
+            &mut queries,
+        );
+    }
 
+    let (eligible, converted) = compute_search_read_funnel(session_events);
+    summary.search_funnel_eligible = eligible;
+    summary.search_funnel_converted = converted;
+    finalize_usage_summary(&mut summary, mcp_sessions.len(), &brief_acc, by_agent_map);
+
+    let daily_activity: Vec<DailyActivity> = daily_map.into_values().collect();
+    let (zero_result_queries, top_queries) = finalize_query_stats(queries);
+
+    (summary, daily_activity, zero_result_queries, top_queries)
+}
+
+fn init_daily_buckets(now: DateTime<Utc>, days: usize) -> BTreeMap<String, DailyActivity> {
+    let mut daily_map = BTreeMap::new();
+    for offset in (0..days).rev() {
+        let day = (now - Duration::days(offset as i64))
+            .format("%Y-%m-%d")
+            .to_string();
+        daily_map.insert(
+            day.clone(),
+            DailyActivity {
+                day,
+                ..DailyActivity::default()
+            },
+        );
+    }
+    daily_map
+}
+
+fn bump_agent_usage<'a>(
+    by_agent_map: &'a mut BTreeMap<String, AgentUsage>,
+    ev: &UsageEvent,
+) -> &'a mut AgentUsage {
+    let agent_entry = by_agent_map
+        .entry(ev.agent.clone())
+        .or_insert_with(|| AgentUsage {
+            agent: ev.agent.clone(),
+            total_ops: 0,
+            briefs: 0,
+            searches: 0,
+            reads: 0,
+            writes: 0,
+            deletes: 0,
+            handoffs: 0,
+            last_seen: ev.ts.clone(),
+        });
+    agent_entry.total_ops += 1;
+    if ev.ts > agent_entry.last_seen {
+        agent_entry.last_seen = ev.ts.clone();
+    }
+    agent_entry
+}
+
+fn record_event_tool_metrics(
+    ev: &UsageEvent,
+    summary: &mut EffectiveUsageSummary,
+    agent_entry: &mut AgentUsage,
+    daily_entry: Option<&mut DailyActivity>,
+    brief_acc: &mut BriefUtilAcc,
+    queries: &mut HashMap<String, QueryAcc>,
+) {
+    if let Some(d) = daily_entry {
+        d.total += 1;
         match ev.tool.as_str() {
-            "memory_brief" => {
-                summary.by_tool.brief += 1;
-                agent_entry.briefs += 1;
-                if let Some(d) = daily_entry {
-                    d.brief += 1;
-                    d.total += 1;
-                }
-                if ev.ok {
-                    summary.brief_count += 1;
-                    if let Some(c) = ev.chars_returned {
-                        brief_chars_sum += c;
-                    }
-                    if let Some(b) = ev.budget_chars {
-                        brief_budget_sum += b;
-                        if b > 0 {
-                            if let Some(c) = ev.chars_returned {
-                                brief_util_sum += (c as f64 / b as f64) * 100.0;
-                                brief_util_count += 1;
-                            }
-                        }
-                    }
-                    if ev.truncated == Some(true) {
-                        summary.brief_truncated_count += 1;
-                    }
-                }
-            }
-            "memory_search" => {
-                summary.by_tool.search += 1;
-                agent_entry.searches += 1;
-                if let Some(d) = daily_entry {
-                    d.search += 1;
-                    d.total += 1;
-                }
-                if ev.ok {
-                    summary.search_total += 1;
-                    let hits = ev.hit_count.unwrap_or(0);
-                    if hits > 0 {
-                        summary.search_with_hits += 1;
-                    } else {
-                        summary.search_zero_hits += 1;
-                    }
-                    if let Some(raw_q) = ev.query.as_deref() {
-                        let clean = raw_q.trim();
-                        if !clean.is_empty() {
-                            let norm = clean.to_ascii_lowercase();
-                            let q = queries.entry(norm).or_insert_with(|| QueryAcc {
-                                display: clean.to_owned(),
-                                ..QueryAcc::default()
-                            });
-                            q.count += 1;
-                            q.hit_sum += hits;
-                            if hits == 0 {
-                                q.zero_hit_count += 1;
-                            }
-                            if ev.ts > q.last_seen {
-                                q.last_seen = ev.ts.clone();
-                            }
-                            q.projects.insert(ev.project_id.clone());
-                            q.agents.insert(ev.agent.clone());
-                        }
-                    }
-                }
-            }
-            "memory_read" => {
-                summary.by_tool.read += 1;
-                agent_entry.reads += 1;
-                if let Some(d) = daily_entry {
-                    d.read += 1;
-                    d.total += 1;
-                }
-            }
-            "memory_write" => {
-                summary.by_tool.write += 1;
-                agent_entry.writes += 1;
-                if let Some(d) = daily_entry {
-                    d.write += 1;
-                    d.total += 1;
-                }
-                if ev.ok {
-                    match ev.action.as_deref() {
-                        Some("update") => summary.write_updates += 1,
-                        _ => summary.write_creates += 1,
-                    }
-                }
-            }
-            "memory_delete" => {
-                summary.by_tool.delete += 1;
-                agent_entry.deletes += 1;
-                if let Some(d) = daily_entry {
-                    d.total += 1;
-                }
-            }
-            "memory_handoff" => {
-                summary.by_tool.handoff += 1;
-                agent_entry.handoffs += 1;
-                if let Some(d) = daily_entry {
-                    d.handoff += 1;
-                    d.total += 1;
-                }
-            }
-            _ => {
-                if let Some(d) = daily_entry {
-                    d.total += 1;
-                }
-            }
+            "memory_brief" => d.brief += 1,
+            "memory_search" => d.search += 1,
+            "memory_read" => d.read += 1,
+            "memory_write" => d.write += 1,
+            "memory_handoff" => d.handoff += 1,
+            _ => {}
         }
     }
 
-    // Compute Search -> Read funnel conversion per MCP session.
+    match ev.tool.as_str() {
+        "memory_brief" => {
+            summary.by_tool.brief += 1;
+            agent_entry.briefs += 1;
+            record_brief_metrics(ev, summary, brief_acc);
+        }
+        "memory_search" => {
+            summary.by_tool.search += 1;
+            agent_entry.searches += 1;
+            record_search_metrics(ev, summary, queries);
+        }
+        "memory_read" => {
+            summary.by_tool.read += 1;
+            agent_entry.reads += 1;
+        }
+        "memory_write" => {
+            summary.by_tool.write += 1;
+            agent_entry.writes += 1;
+            if ev.ok {
+                match ev.action.as_deref() {
+                    Some("update") => summary.write_updates += 1,
+                    _ => summary.write_creates += 1,
+                }
+            }
+        }
+        "memory_delete" => {
+            summary.by_tool.delete += 1;
+            agent_entry.deletes += 1;
+        }
+        "memory_handoff" => {
+            summary.by_tool.handoff += 1;
+            agent_entry.handoffs += 1;
+        }
+        _ => {}
+    }
+}
+
+fn record_brief_metrics(
+    ev: &UsageEvent,
+    summary: &mut EffectiveUsageSummary,
+    brief_acc: &mut BriefUtilAcc,
+) {
+    if !ev.ok {
+        return;
+    }
+    summary.brief_count += 1;
+    if let Some(c) = ev.chars_returned {
+        brief_acc.chars_sum += c;
+    }
+    if let Some(b) = ev.budget_chars {
+        brief_acc.budget_sum += b;
+        if b > 0 {
+            if let Some(c) = ev.chars_returned {
+                brief_acc.util_sum += (c as f64 / b as f64) * 100.0;
+                brief_acc.util_count += 1;
+            }
+        }
+    }
+    if ev.truncated == Some(true) {
+        summary.brief_truncated_count += 1;
+    }
+}
+
+fn record_search_metrics(
+    ev: &UsageEvent,
+    summary: &mut EffectiveUsageSummary,
+    queries: &mut HashMap<String, QueryAcc>,
+) {
+    if !ev.ok {
+        return;
+    }
+    summary.search_total += 1;
+    let hits = ev.hit_count.unwrap_or(0);
+    if hits > 0 {
+        summary.search_with_hits += 1;
+    } else {
+        summary.search_zero_hits += 1;
+    }
+    let Some(clean) = ev.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let norm = clean.to_ascii_lowercase();
+    let q = queries.entry(norm).or_insert_with(|| QueryAcc {
+        display: clean.to_owned(),
+        ..QueryAcc::default()
+    });
+    q.count += 1;
+    q.hit_sum += hits;
+    if hits == 0 {
+        q.zero_hit_count += 1;
+    }
+    if ev.ts > q.last_seen {
+        q.last_seen = ev.ts.clone();
+    }
+    q.projects.insert(ev.project_id.clone());
+    q.agents.insert(ev.agent.clone());
+}
+
+fn compute_search_read_funnel(session_events: HashMap<&str, Vec<&UsageEvent>>) -> (usize, usize) {
+    let mut eligible = 0usize;
+    let mut converted = 0usize;
     for mut evs in session_events.into_values() {
         evs.sort_by_key(|e| e.id);
         for (idx, ev) in evs.iter().enumerate() {
@@ -1066,9 +1142,9 @@ fn compute_usage_metrics(
                 && ev.hit_count.unwrap_or(0) > 0
                 && !ev.top_refs.is_empty()
             {
-                summary.search_funnel_eligible += 1;
+                eligible += 1;
                 let returned: HashSet<&str> = ev.top_refs.iter().map(String::as_str).collect();
-                let converted = evs[idx + 1..].iter().any(|later| {
+                let did_convert = evs[idx + 1..].iter().any(|later| {
                     later.tool == "memory_read"
                         && later.ok
                         && later.page_ref.as_deref().is_some_and(|r| {
@@ -1076,14 +1152,22 @@ fn compute_usage_metrics(
                                 && (r.starts_with("global:") || later.project_id == ev.project_id)
                         })
                 });
-                if converted {
-                    summary.search_funnel_converted += 1;
+                if did_convert {
+                    converted += 1;
                 }
             }
         }
     }
+    (eligible, converted)
+}
 
-    summary.distinct_mcp_sessions = mcp_sessions.len();
+fn finalize_usage_summary(
+    summary: &mut EffectiveUsageSummary,
+    distinct_sessions: usize,
+    brief_acc: &BriefUtilAcc,
+    by_agent_map: BTreeMap<String, AgentUsage>,
+) {
+    summary.distinct_mcp_sessions = distinct_sessions;
     summary.search_hit_rate_pct = if summary.search_total > 0 {
         Some(round1(
             (summary.search_with_hits as f64 / summary.search_total as f64) * 100.0,
@@ -1099,10 +1183,11 @@ fn compute_usage_metrics(
     } else {
         None
     };
-    summary.brief_avg_chars = brief_chars_sum.checked_div(summary.brief_count);
-    summary.brief_avg_budget = brief_budget_sum.checked_div(summary.brief_count);
-    if brief_util_count > 0 {
-        summary.brief_avg_utilization_pct = Some(round1(brief_util_sum / brief_util_count as f64));
+    summary.brief_avg_chars = brief_acc.chars_sum.checked_div(summary.brief_count);
+    summary.brief_avg_budget = brief_acc.budget_sum.checked_div(summary.brief_count);
+    if brief_acc.util_count > 0 {
+        summary.brief_avg_utilization_pct =
+            Some(round1(brief_acc.util_sum / brief_acc.util_count as f64));
     }
 
     let mut by_agent: Vec<AgentUsage> = by_agent_map.into_values().collect();
@@ -1112,9 +1197,9 @@ fn compute_usage_metrics(
             .then_with(|| a.agent.cmp(&b.agent))
     });
     summary.by_agent = by_agent;
+}
 
-    let daily_activity: Vec<DailyActivity> = daily_map.into_values().collect();
-
+fn finalize_query_stats(queries: HashMap<String, QueryAcc>) -> (Vec<QueryStat>, Vec<QueryStat>) {
     let mut all_query_stats: Vec<QueryStat> = queries
         .into_values()
         .map(|q| QueryStat {
@@ -1149,12 +1234,7 @@ fn compute_usage_metrics(
     });
     all_query_stats.truncate(25);
 
-    (
-        summary,
-        daily_activity,
-        zero_result_queries,
-        all_query_stats,
-    )
+    (zero_result_queries, all_query_stats)
 }
 
 struct LinkAnalysis {
