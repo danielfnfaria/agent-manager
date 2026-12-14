@@ -1236,3 +1236,247 @@ fn install_and_uninstall_hooks_preserve_existing_user_hooks_in_claude_settings()
     assert!(after["hooks"].get("PreCompact").is_none());
     assert!(after["hooks"].get("SessionEnd").is_none());
 }
+
+#[test]
+fn install_uninstall_and_hooks_for_codex_preserve_user_toml_and_capture_rollout() {
+    let tmp = TempDir::new("codex-install-hooks");
+    let home = tmp.path().join("home");
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir).unwrap();
+
+    // Pre-existing Codex config.toml with user TUI & project trust settings.
+    let config_path = codex_dir.join("config.toml");
+    fs::write(
+        &config_path,
+        "[tui]\ntheme = \"catppuccin-mocha\"\n\n[projects.\"/tmp/demo\"]\ntrust_level = \"trusted\"\n",
+    )
+    .unwrap();
+
+    let agents_md = codex_dir.join("AGENTS.md");
+    fs::write(&agents_md, "# Existing user Codex notes\n").unwrap();
+
+    let hooks_path = codex_dir.join("hooks.json");
+    fs::write(
+        &hooks_path,
+        serde_json::to_string_pretty(&json!({
+            "hooks": {
+                "Stop": [
+                    { "hooks": [{ "type": "command", "command": "/usr/local/bin/user-codex-stop.sh" }] }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let bin = PathBuf::from("/Users/dev/.cargo/bin/agent-manager");
+    assert!(!is_agent_memory_installed(
+        InstallAgent::Codex,
+        Some(&home),
+        None
+    ));
+
+    let installed = install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Codex],
+        bin_path: bin.clone(),
+        vault_dir: None,
+        include_rules: true,
+        include_permissions: true,
+        include_hooks: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: None,
+    })
+    .unwrap();
+    assert!(
+        installed
+            .iter()
+            .any(|c| c.path == config_path && c.kind == FileChangeKind::Updated)
+    );
+    assert!(is_agent_memory_installed(
+        InstallAgent::Codex,
+        Some(&home),
+        None
+    ));
+
+    // Verify TOML preserved user tables and added [mcp_servers.agent-memory].
+    let cfg_raw = fs::read_to_string(&config_path).unwrap();
+    let cfg: toml::Table = toml::from_str(&cfg_raw).unwrap();
+    assert_eq!(cfg["tui"]["theme"].as_str(), Some("catppuccin-mocha"));
+    assert_eq!(
+        cfg["projects"]["/tmp/demo"]["trust_level"].as_str(),
+        Some("trusted")
+    );
+    assert_eq!(
+        cfg["mcp_servers"]["agent-memory"]["command"].as_str(),
+        Some("/Users/dev/.cargo/bin/agent-manager")
+    );
+    let args = cfg["mcp_servers"]["agent-memory"]["args"]
+        .as_array()
+        .unwrap();
+    assert!(args.iter().any(|v| v.as_str() == Some("codex")));
+
+    // Second install is idempotent.
+    let second = install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Codex],
+        bin_path: bin,
+        vault_dir: None,
+        include_rules: true,
+        include_permissions: true,
+        include_hooks: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: None,
+    })
+    .unwrap();
+    assert!(second.iter().all(|c| c.kind == FileChangeKind::Unchanged));
+
+    // Verify hooks.json merged alongside user Stop hook.
+    let hooks_val: Value = serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert_eq!(
+        hooks_val["hooks"]["SessionStart"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(hooks_val["hooks"]["Stop"].as_array().unwrap().len(), 2);
+
+    // Verify AGENTS.md kept user header and added managed memory block.
+    let rules_raw = fs::read_to_string(&agents_md).unwrap();
+    assert!(rules_raw.contains("# Existing user Codex notes"));
+    assert!(rules_raw.contains(MANAGED_RULES_START));
+
+    // Passive hook capture on a Codex rollout JSONL extracts goal, summary, and apply_patch files.
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let rollout = tmp.path().join("rollout-codex.jsonl");
+    let rollout_lines = [
+        json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "UserMessage",
+                    "content": [{"type": "text", "text": "Add Codex support to monitor"}]
+                }
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "name": "apply_patch",
+                "call_id": "c_patch",
+                "input": "*** Begin Patch\n*** Update File: crates/monitor/src/nodes_codex.rs\n*** End Patch"
+            }
+        }),
+        json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "last_agent_message": "Implemented Codex rollout parser and discovery."
+            }
+        }),
+    ];
+    fs::write(
+        &rollout,
+        rollout_lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let stop_in = json!({
+        "session_id": "codex-sess-42",
+        "cwd": repo.to_string_lossy(),
+        "transcript_path": rollout.to_string_lossy(),
+    })
+    .to_string();
+    assert_eq!(
+        run_hook_capture(InstallAgent::Codex, "stop", &vault, &stop_in, &repo).trim(),
+        "{}"
+    );
+    let pid = resolve_project_id(&repo);
+    let cps = list_checkpoints(&vault, &pid, None, 5);
+    assert_eq!(cps.len(), 1);
+    assert_eq!(cps[0].agent, "codex");
+    assert_eq!(
+        cps[0].last_user_prompt.as_deref(),
+        Some("Add Codex support to monitor")
+    );
+    assert_eq!(
+        cps[0].last_assistant_summary.as_deref(),
+        Some("Implemented Codex rollout parser and discovery.")
+    );
+    assert_eq!(
+        cps[0].touched_files,
+        vec!["crates/monitor/src/nodes_codex.rs"]
+    );
+
+    // SessionStart emits hookSpecificOutput.additionalContext with the checkpoint.
+    let start_in = json!({
+        "session_id": "codex-sess-next",
+        "cwd": repo.to_string_lossy(),
+    })
+    .to_string();
+    let start_out: Value = serde_json::from_str(&run_hook_session_start(
+        InstallAgent::Codex,
+        &vault,
+        &start_in,
+        &repo,
+        None,
+    ))
+    .unwrap();
+    let ctx = start_out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("Codex additionalContext");
+    assert!(ctx.contains("Add Codex support to monitor"), "{ctx}");
+
+    // Uninstall cleanly removes managed entries while preserving user config, hooks, and rules.
+    uninstall_memory(&UninstallMemoryOptions {
+        agents: vec![InstallAgent::Codex],
+        include_rules: true,
+        include_permissions: true,
+        include_hooks: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: None,
+    })
+    .unwrap();
+    assert!(!is_agent_memory_installed(
+        InstallAgent::Codex,
+        Some(&home),
+        None
+    ));
+    let cfg_after: toml::Table =
+        toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert_eq!(cfg_after["tui"]["theme"].as_str(), Some("catppuccin-mocha"));
+    assert!(cfg_after.get("mcp_servers").is_none());
+
+    let hooks_after: Value =
+        serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert_eq!(hooks_after["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert!(hooks_after["hooks"].get("SessionStart").is_none());
+
+    let rules_after = fs::read_to_string(&agents_md).unwrap();
+    assert!(rules_after.contains("# Existing user Codex notes"));
+    assert!(!rules_after.contains(MANAGED_RULES_START));
+
+    // Refuses to overwrite malformed TOML.
+    fs::write(&config_path, "[tui\nbroken = ").unwrap();
+    let err = install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Codex],
+        bin_path: PathBuf::from("/usr/local/bin/agent-manager"),
+        vault_dir: None,
+        include_rules: false,
+        include_permissions: false,
+        include_hooks: false,
+        dry_run: false,
+        home_dir: home,
+        xdg_config_home: None,
+    })
+    .unwrap_err();
+    assert!(err.contains("failed to parse existing TOML"), "{err}");
+}

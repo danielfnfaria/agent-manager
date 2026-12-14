@@ -14,15 +14,15 @@ use super::frame::{
 };
 use super::layout::{MainSession, Snapshot, abbreviate_model, indicator};
 use super::swarm_art::{
-    BeeKind, BeePalette, CLAUDE_LEAD_PALETTE, CROWN_BRIGHT, GOOGLE_CREATURE_PALETTE,
-    MINI_BEE_WIDTH, MascotKind, MonsterKind, OPENCODE_LEAD_PALETTE, OctopusKind, PaletteKey,
-    PixelCell, QUEEN_PALETTE, RobotKind, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, SoloRootIcon,
-    SpriteGlyph, SpriteKey, SpritePlacement, SpriteVariant, WORKING_GREEN, active_mascot,
-    effective_monster_palette, effective_octopus_palette, effective_robot_palette,
-    effective_worker_palette, is_swarm_worker, monster_palette_key, octopus_label,
-    octopus_palette_key, render_bee, render_mini_bee, render_mini_monster, render_mini_octopus,
-    render_mini_robot, render_monster, render_octopus, render_robot, robot_palette_key,
-    solo_root_icon, worker_label, worker_status_badge,
+    BeeKind, BeePalette, CLAUDE_LEAD_PALETTE, CODEX_LEAD_PALETTE, CROWN_BRIGHT,
+    GOOGLE_CREATURE_PALETTE, MINI_BEE_WIDTH, MascotKind, MonsterKind, OPENCODE_LEAD_PALETTE,
+    OctopusKind, PaletteKey, PixelCell, QUEEN_PALETTE, RobotKind, SLEEP_MUTED, SPRITE_HEIGHT,
+    SPRITE_WIDTH, SoloRootIcon, SpriteGlyph, SpriteKey, SpritePlacement, SpriteVariant,
+    WORKING_GREEN, active_mascot, effective_monster_palette, effective_octopus_palette,
+    effective_robot_palette, effective_worker_palette, is_swarm_worker, monster_palette_key,
+    octopus_label, octopus_palette_key, render_bee, render_mini_bee, render_mini_monster,
+    render_mini_octopus, render_mini_robot, render_monster, render_octopus, render_robot,
+    robot_palette_key, solo_root_icon, worker_label, worker_status_badge,
 };
 use super::theme::{Family, Role};
 use monitor_domain::{AgentId, AgentState, AgentView, Parent, Tree};
@@ -423,6 +423,7 @@ impl<'a> Graph<'a> {
             Some(MascotKind::Bee) => PaneGraph::new_swarm(i),
             Some(MascotKind::Octopus) => PaneGraph::new_octopus(i),
             Some(MascotKind::Robot) => PaneGraph::new_robot(i),
+            Some(MascotKind::Codex) => PaneGraph::new_codex(i),
         };
         Self { pane }
     }
@@ -499,6 +500,21 @@ impl<'a> PaneGraph<'a> {
         Self::from_nodes(i, nodes, Some(MascotKind::Robot), None)
     }
 
+    fn new_codex(i: &'a Snapshot) -> Self {
+        let keep = octopus_keep_set(&i.tree);
+        let mut nodes = Vec::new();
+        descend(
+            &i.tree,
+            &Parent::Session,
+            None,
+            1,
+            &keep,
+            Some(MascotKind::Codex),
+            &mut nodes,
+        );
+        Self::from_nodes(i, nodes, Some(MascotKind::Codex), None)
+    }
+
     fn from_nodes(
         i: &'a Snapshot,
         nodes: Vec<Node<'a>>,
@@ -546,7 +562,9 @@ impl<'a> PaneGraph<'a> {
             Some(MascotKind::Octopus) => {
                 is_active_octopus_agent(agent).then_some(CardMascot::Octopus)
             }
-            Some(MascotKind::Robot) => is_active_octopus_agent(agent).then_some(CardMascot::Robot),
+            Some(MascotKind::Robot | MascotKind::Codex) => {
+                is_active_octopus_agent(agent).then_some(CardMascot::Robot)
+            }
             None if self.solo_icon == Some(SoloRootIcon::Gemini) => {
                 (agent.state == AgentState::Running).then_some(CardMascot::Monster)
             }
@@ -1520,7 +1538,9 @@ impl<'a> PaneGraph<'a> {
         if self.nodes.is_empty() {
             let msg = match self.mascot {
                 Some(MascotKind::Bee) => "(no active workers)",
-                Some(MascotKind::Octopus | MascotKind::Robot) => "(no active agents)",
+                Some(MascotKind::Octopus | MascotKind::Robot | MascotKind::Codex) => {
+                    "(no active agents)"
+                }
                 None => "(no agents running)",
             };
             let mut m = LineBuilder::new();
@@ -1629,6 +1649,12 @@ impl<'a> PaneGraph<'a> {
                     &["opencode ♛", "oc ♛", "♛"],
                     "♛ ",
                 ),
+                RootStyle::Mascot(MascotKind::Codex) => (
+                    CODEX_LEAD_PALETTE,
+                    PaletteKey::CodexLead,
+                    &["codex ♛", "cx ♛", "♛"],
+                    "♛ ",
+                ),
                 RootStyle::Solo(SoloRootIcon::Gemini) => (
                     GOOGLE_CREATURE_PALETTE,
                     PaletteKey::Google,
@@ -1646,6 +1672,12 @@ impl<'a> PaneGraph<'a> {
                     PaletteKey::OpenCodeLead,
                     &["main session", "main"],
                     "◈ ",
+                ),
+                RootStyle::Solo(SoloRootIcon::Codex) => (
+                    CODEX_LEAD_PALETTE,
+                    PaletteKey::CodexLead,
+                    &["main session", "main"],
+                    "◎ ",
                 ),
             };
         let gold = palette.accent;
@@ -1934,7 +1966,7 @@ impl<'a> PaneGraph<'a> {
                     },
                     palette,
                 ),
-                RootStyle::Mascot(MascotKind::Robot) => render_robot(
+                RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex) => render_robot(
                     RobotKind::Lead {
                         busy: s.busy,
                         tick: self.i.tick,
@@ -1955,7 +1987,7 @@ impl<'a> PaneGraph<'a> {
                     },
                     palette,
                 ),
-                RootStyle::Solo(SoloRootIcon::OpenCode) => render_robot(
+                RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex) => render_robot(
                     RobotKind::Agent {
                         state: solo_state,
                         tick: self.i.tick,
@@ -1994,13 +2026,15 @@ impl<'a> PaneGraph<'a> {
                     (RootStyle::Mascot(MascotKind::Octopus), false) => {
                         SpriteVariant::OctopusLeadWaiting
                     }
-                    (RootStyle::Mascot(MascotKind::Robot), true) if self.i.tick % 2 == 0 => {
+                    (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), true)
+                        if self.i.tick % 2 == 0 =>
+                    {
                         SpriteVariant::RobotLeadWorking0
                     }
-                    (RootStyle::Mascot(MascotKind::Robot), true) => {
+                    (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), true) => {
                         SpriteVariant::RobotLeadWorking1
                     }
-                    (RootStyle::Mascot(MascotKind::Robot), false) => {
+                    (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), false) => {
                         SpriteVariant::RobotLeadWaiting
                     }
                     (RootStyle::Solo(SoloRootIcon::Gemini), true) if self.i.tick % 2 == 0 => {
@@ -2021,13 +2055,15 @@ impl<'a> PaneGraph<'a> {
                     (RootStyle::Solo(SoloRootIcon::Claude), false) => {
                         SpriteVariant::OctopusAgentWaiting
                     }
-                    (RootStyle::Solo(SoloRootIcon::OpenCode), true) if self.i.tick % 2 == 0 => {
+                    (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true)
+                        if self.i.tick % 2 == 0 =>
+                    {
                         SpriteVariant::RobotAgentWorking0
                     }
-                    (RootStyle::Solo(SoloRootIcon::OpenCode), true) => {
+                    (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true) => {
                         SpriteVariant::RobotAgentWorking1
                     }
-                    (RootStyle::Solo(SoloRootIcon::OpenCode), false) => {
+                    (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), false) => {
                         SpriteVariant::RobotAgentWaiting
                     }
                 };
@@ -2070,7 +2106,7 @@ impl<'a> PaneGraph<'a> {
                     },
                     palette,
                 ),
-                RootStyle::Mascot(MascotKind::Robot) => render_mini_robot(
+                RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex) => render_mini_robot(
                     RobotKind::Lead {
                         busy: s.busy,
                         tick: self.i.tick,
@@ -2091,7 +2127,7 @@ impl<'a> PaneGraph<'a> {
                     },
                     palette,
                 ),
-                RootStyle::Solo(SoloRootIcon::OpenCode) => render_mini_robot(
+                RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex) => render_mini_robot(
                     RobotKind::Agent {
                         state: solo_state,
                         tick: self.i.tick,
@@ -3252,7 +3288,9 @@ fn descend<'a>(
         let target = match mascot {
             None => live,
             Some(MascotKind::Bee) => live || is_alive_swarm_worker(child),
-            Some(MascotKind::Octopus | MascotKind::Robot) => is_active_octopus_agent(child),
+            Some(MascotKind::Octopus | MascotKind::Robot | MascotKind::Codex) => {
+                is_active_octopus_agent(child)
+            }
         };
         let idx = out.len();
         out.push(Node {
@@ -3282,7 +3320,9 @@ fn root_mini_variant(style: RootStyle, busy: bool, tick: u64) -> SpriteVariant {
     match (style, busy) {
         (RootStyle::Mascot(MascotKind::Bee), _) => SpriteVariant::MiniQueen,
         (RootStyle::Mascot(MascotKind::Octopus), _) => SpriteVariant::MiniOctopusLead,
-        (RootStyle::Mascot(MascotKind::Robot), _) => SpriteVariant::MiniRobotLead,
+        (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), _) => {
+            SpriteVariant::MiniRobotLead
+        }
         (RootStyle::Solo(SoloRootIcon::Gemini), true) if tick % 2 == 0 => {
             SpriteVariant::MiniMonsterWorking0
         }
@@ -3293,11 +3333,15 @@ fn root_mini_variant(style: RootStyle, busy: bool, tick: u64) -> SpriteVariant {
         }
         (RootStyle::Solo(SoloRootIcon::Claude), true) => SpriteVariant::MiniOctopusWorking1,
         (RootStyle::Solo(SoloRootIcon::Claude), false) => SpriteVariant::MiniOctopusWaiting,
-        (RootStyle::Solo(SoloRootIcon::OpenCode), true) if tick % 2 == 0 => {
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true) if tick % 2 == 0 => {
             SpriteVariant::MiniRobotWorking0
         }
-        (RootStyle::Solo(SoloRootIcon::OpenCode), true) => SpriteVariant::MiniRobotWorking1,
-        (RootStyle::Solo(SoloRootIcon::OpenCode), false) => SpriteVariant::MiniRobotWaiting,
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true) => {
+            SpriteVariant::MiniRobotWorking1
+        }
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), false) => {
+            SpriteVariant::MiniRobotWaiting
+        }
     }
 }
 
@@ -3306,6 +3350,7 @@ fn natural_root_style_width(s: &MainSession, style: RootStyle) -> usize {
         RootStyle::Mascot(MascotKind::Bee) => 21,
         RootStyle::Mascot(MascotKind::Octopus) => 16,
         RootStyle::Mascot(MascotKind::Robot) => 18,
+        RootStyle::Mascot(MascotKind::Codex) => 16,
         RootStyle::Solo(_) => 18,
     };
     let prefix_and_borders = 2 + 1 + SPRITE_WIDTH + 2 + 1;

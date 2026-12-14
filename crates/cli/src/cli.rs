@@ -19,13 +19,13 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode|codex] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode|codex] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode|codex] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode|codex> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode|codex] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
 
-pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]";
+pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode|codex] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]";
 
-pub const UNINSTALL_USAGE: &str = "usage: agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]";
+pub const UNINSTALL_USAGE: &str = "usage: agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode|codex] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]";
 
-pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]";
+pub const LAUNCH_USAGE: &str = "usage: agent-manager launch [-H|--height N] [--no-auto-resize] [--no-follow] [--boxes-only] [-w|--new-window] [--in-place|--here] [--toggle-key KEY | --no-toggle-key] [--popup-key KEY | --no-popup-key] [--term-key KEY | --no-term-key] [--status-key KEY | --no-status-key] [--session-name NAME] [--log-lines N] [--tmux-status | --no-tmux-status] [--memory | --no-memory] [--vault DIR] [--dry-run] <claude|agy|antigravity|opencode|codex> [--] [AGENT_ARGS...]";
 
 pub const MCP_USAGE: &str =
     "usage: agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]";
@@ -37,7 +37,7 @@ pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-manager tmux-toggle [PANE_ID]"
 pub const TMUX_POPUP_USAGE: &str =
     "usage: agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]";
 
-pub const TMUX_STATUS_USAGE: &str = "usage: agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]";
+pub const TMUX_STATUS_USAGE: &str = "usage: agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]";
 
 /// Default number of visible log lines in the tmux footer.
 pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
@@ -55,6 +55,7 @@ pub enum LaunchAgent {
     Claude,
     Antigravity,
     OpenCode,
+    Codex,
 }
 
 impl LaunchAgent {
@@ -63,6 +64,7 @@ impl LaunchAgent {
             "claude" => Some(Self::Claude),
             "agy" | "antigravity" => Some(Self::Antigravity),
             "opencode" => Some(Self::OpenCode),
+            "codex" => Some(Self::Codex),
             _ => None,
         }
     }
@@ -73,6 +75,7 @@ impl LaunchAgent {
             Self::Claude => "claude",
             Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
+            Self::Codex => "codex",
         }
     }
 
@@ -82,6 +85,7 @@ impl LaunchAgent {
             Self::Claude => "claude",
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
+            Self::Codex => "codex",
         }
     }
 
@@ -90,6 +94,7 @@ impl LaunchAgent {
             Self::Claude => SourceChoice::Claude,
             Self::Antigravity => SourceChoice::Antigravity,
             Self::OpenCode => SourceChoice::OpenCode,
+            Self::Codex => SourceChoice::Codex,
         }
     }
 
@@ -98,6 +103,7 @@ impl LaunchAgent {
             Self::Claude => "claude",
             Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
+            Self::Codex => "codex",
         }
     }
 }
@@ -233,17 +239,17 @@ pub struct Target {
 pub fn help_text() -> String {
     format!(
         "agent-manager {version}: read-only terminal panel for a Claude Code,\n\
-         Antigravity CLI, or OpenCode session and its sub-agents.\n\
+         Antigravity CLI, OpenCode, or Codex CLI session and its sub-agents.\n\
          \n\
          {USAGE}\n\
          \n\
          Subcommands:\n\
          \x20 install memory [OPTS]  register the stdio `agent-memory` MCP server and routing rules in\n\
-         \x20                        Claude Code, Antigravity CLI, and OpenCode user config files\n\
+         \x20                        Claude Code, Antigravity CLI, OpenCode, and Codex CLI user config files\n\
          \x20                        (run `agent-manager install --help` for options)\n\
          \x20 uninstall memory [OPTS] remove the `agent-memory` MCP entry and managed routing rules\n\
          \x20                        from user agent config files (preserving all other settings)\n\
-         \x20 launch <agent>         launch claude, agy (antigravity), or opencode in tmux with a\n\
+         \x20 launch <agent>         launch claude, agy (antigravity), opencode, or codex in tmux with a\n\
          \x20                        footer split running agent-manager attached to that session\n\
          \x20                        (run `agent-manager launch --help` for launch options)\n\
          \x20 mcp [OPTIONS]          run the local stdio MCP memory server (JSON-RPC 2.0)\n\
@@ -263,11 +269,11 @@ pub fn help_text() -> String {
          Target options:\n\
          \x20 --auto          automatically detect the active source and best matching session for\n\
          \x20                 the current directory (or --project) and attach immediately\n\
-         \x20 --source KIND   session source: auto (default), claude, antigravity, or opencode\n\
+         \x20 --source KIND   session source: auto (default), claude, antigravity, opencode, or codex\n\
          \x20 --file PATH     .jsonl transcript or opencode.db to observe\n\
          \x20 --session ID    session identifier\n\
          \x20 --project DIR   working path of the project (its most recent session)\n\
-         \x20 --root DIR      data directory (default: $HOME/.claude, $HOME/.gemini/antigravity-cli, $HOME/.local/share/opencode); only read\n\
+         \x20 --root DIR      data directory (default: $HOME/.claude, $HOME/.gemini/antigravity-cli, $HOME/.local/share/opencode, $HOME/.codex); only read\n\
          \n\
          Panel & waiting options:\n\
          \x20 --logs                 start with the event log visible (barless log view)\n\
@@ -325,10 +331,10 @@ pub fn help_text() -> String {
          \x20 theme = \"name\"     active theme, defined in [themes.name]\n\
          \x20 [themes.name]      colors: text, background, border, opus, sonnet, haiku, gemini_pro,\n\
          \x20                    gemini_flash, gemini, unknown, running, done, error, arrow, session,\n\
-         \x20                    effort, dim, bar_background, bar_claude, bar_antigravity, bar_opencode, bar_text.\n\
+         \x20                    effort, dim, bar_background, bar_claude, bar_antigravity, bar_opencode, bar_codex, bar_text.\n\
          \x20                    Without a theme, the panel inherits the terminal's colors (the title\n\
          \x20                    bar uses magenta for Claude, blue for Gemini/Antigravity, green for\n\
-         \x20                    OpenCode, and the status bar uses black). For an exact shade, declare it:\n\
+         \x20                    OpenCode, cyan for Codex, and the status bar uses black). For an exact shade, declare it:\n\
          \x20                    bar_background = \"#232330\" (hexadecimal is accepted).\n",
         version = env!("CARGO_PKG_VERSION"),
         min = MIN_FRAME_RATE,
@@ -355,9 +361,12 @@ pub fn install_help_text() -> String {
          \x20           + ~/.gemini/config/plugins/agent-memory/{{plugin.json,hooks.json,rules/AGENTS.md}}\n\
          \x20 opencode  $XDG_CONFIG_HOME/opencode/opencode.json (mcp.agent-memory + permission.agent-memory_*=allow)\n\
          \x20           + AGENTS.md\n\
+         \x20 codex     ~/.codex/config.toml (mcp_servers.agent-memory)\n\
+         \x20           + ~/.codex/hooks.json (passive SessionStart/Stop hooks)\n\
+         \x20           + ~/.codex/AGENTS.md\n\
          \n\
          Options:\n\
-         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode, codex\n\
          \x20                   (repeatable or comma-separated)\n\
          \x20 --vault DIR       bake an explicit `--vault DIR` into the MCP/hook command arguments\n\
          \x20 --bin PATH        explicit path to the `agent-manager` binary (default: current exe)\n\
@@ -383,7 +392,7 @@ pub fn uninstall_help_text() -> String {
          {UNINSTALL_USAGE}\n\
          \n\
          Options:\n\
-         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode, codex\n\
          \x20                   (repeatable or comma-separated)\n\
          \x20 --no-rules        leave managed routing rules untouched\n\
          \x20 --no-permissions  leave MCP tool allowlist entries untouched\n\
@@ -399,7 +408,7 @@ pub fn uninstall_help_text() -> String {
 
 pub fn launch_help_text() -> String {
     format!(
-        "agent-manager launch: open Claude Code, Antigravity CLI (agy), or OpenCode\n\
+        "agent-manager launch: open Claude Code, Antigravity CLI (agy), OpenCode, or Codex CLI\n\
          inside tmux with a compact footer split running agent-manager attached to that session.\n\
          \n\
          {LAUNCH_USAGE}\n\
@@ -408,6 +417,7 @@ pub fn launch_help_text() -> String {
          \x20 claude               Claude Code CLI (`claude`)\n\
          \x20 agy, antigravity     Antigravity CLI (`agy`)\n\
          \x20 opencode             OpenCode CLI (`opencode`)\n\
+         \x20 codex                OpenAI Codex CLI (`codex`)\n\
          \n\
          Launch options (must appear before <agent>; everything after <agent> is forwarded):\n\
          \x20 -H, --height N       fixed footer height in lines (disables dynamic auto-resize)\n\
@@ -459,7 +469,7 @@ pub fn mcp_help_text() -> String {
          \x20 --project DIR        project directory used to resolve project scope (default: cwd)\n\
          \x20 --vault DIR          override the memory vault directory\n\
          \x20 --require-env VAR    expose tools only when environment variable VAR is set and non-empty\n\
-         \x20 --agent NAME         agent label recorded in usage telemetry (claude, agy, opencode, etc.)\n\
+         \x20 --agent NAME         agent label recorded in usage telemetry (claude, agy, opencode, codex, etc.)\n\
          \x20 -h, --help           show this help\n\
          \n\
          Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff.\n\
@@ -551,7 +561,7 @@ pub fn tmux_status_help_text() -> String {
          Options:\n\
          \x20 --pane PANE_ID       tmux pane ID (reads launch binding, memory flag, or pane_current_path)\n\
          \x20 --project DIR        project directory to inspect (defaults to pane path or cwd)\n\
-         \x20 --source KIND        session source: auto (default), claude, antigravity, or opencode\n\
+         \x20 --source KIND        session source: auto (default), claude, antigravity, opencode, or codex\n\
          \x20 --root DIR           override data root directory (read-only)\n\
          \x20 --vault DIR          override memory vault directory (read-only)\n\
          \x20 --color MODE         dot coloring: state (default), model, or none\n\
@@ -964,8 +974,9 @@ fn parse_source_with_usage(text: &str, usage: &str) -> Result<SourceChoice, Stri
         "claude" => Ok(SourceChoice::Claude),
         "antigravity" | "agy" => Ok(SourceChoice::Antigravity),
         "opencode" => Ok(SourceChoice::OpenCode),
+        "codex" => Ok(SourceChoice::Codex),
         _ => Err(format!(
-            "invalid --source: {text} (expected auto, claude, antigravity, or opencode)\n{usage}"
+            "invalid --source: {text} (expected auto, claude, antigravity, opencode, or codex)\n{usage}"
         )),
     }
 }
@@ -1075,7 +1086,7 @@ fn parse_launch(
             agent_name => {
                 agent = Some(LaunchAgent::parse(agent_name).ok_or_else(|| {
                     format!(
-                        "unknown agent: {agent_name} (expected claude, agy, antigravity, or opencode)\n{LAUNCH_USAGE}"
+                        "unknown agent: {agent_name} (expected claude, agy, antigravity, opencode, or codex)\n{LAUNCH_USAGE}"
                     )
                 })?);
                 break;
@@ -1129,7 +1140,7 @@ fn parse_launch(
 
     let Some(agent) = agent else {
         return Err(format!(
-            "missing agent to launch (expected claude, agy, antigravity, or opencode)\n{LAUNCH_USAGE}"
+            "missing agent to launch (expected claude, agy, antigravity, opencode, or codex)\n{LAUNCH_USAGE}"
         ));
     };
 
@@ -1193,7 +1204,7 @@ fn parse_install_agents(raw: &str, usage: &str) -> Result<Vec<InstallAgent>, Str
         }
         let Some(agent) = InstallAgent::parse(trimmed) else {
             return Err(format!(
-                "invalid --agent '{trimmed}': expected all, claude, agy, antigravity, or opencode\n{usage}"
+                "invalid --agent '{trimmed}': expected all, claude, agy, antigravity, opencode, or codex\n{usage}"
             ));
         };
         if !out.contains(&agent) {
@@ -1473,7 +1484,7 @@ fn parse_memory_hook(
                 let raw = value()?;
                 let Some(parsed) = InstallAgent::parse(&raw) else {
                     return Err(format!(
-                        "invalid --agent '{raw}': expected claude, agy, antigravity, or opencode\n{MEMORY_USAGE}"
+                        "invalid --agent '{raw}': expected claude, agy, antigravity, opencode, or codex\n{MEMORY_USAGE}"
                     ));
                 };
                 agent = Some(parsed);
@@ -2245,8 +2256,9 @@ fn parse_source(text: &str) -> Result<SourceChoice, String> {
         "claude" => Ok(SourceChoice::Claude),
         "antigravity" => Ok(SourceChoice::Antigravity),
         "opencode" => Ok(SourceChoice::OpenCode),
+        "codex" => Ok(SourceChoice::Codex),
         other => Err(format!(
-            "invalid source: {other} (expected auto, claude, antigravity, or opencode)\n{USAGE}"
+            "invalid source: {other} (expected auto, claude, antigravity, opencode, or codex)\n{USAGE}"
         )),
     }
 }
@@ -2420,6 +2432,10 @@ mod tests {
             panic!("expected panel");
         };
         assert_eq!(t.source, SourceChoice::OpenCode);
+        let Ok(Command::Panel(t, _)) = parse_args(&["--source", "codex"]) else {
+            panic!("expected panel");
+        };
+        assert_eq!(t.source, SourceChoice::Codex);
         let err = parse_args(&["--source", "other"]).unwrap_err();
         assert!(err.contains("invalid source: other"), "{err}");
     }
@@ -2717,8 +2733,14 @@ mod tests {
         let err = parse_args(&["launch", "--boxes-only"]).unwrap_err();
         assert!(err.contains("missing agent"), "{err}");
 
-        let err = parse_args(&["launch", "codex"]).unwrap_err();
-        assert!(err.contains("unknown agent: codex"), "{err}");
+        let Ok(Command::Launch(o)) = parse_args(&["launch", "codex", "-m", "gpt-6.3-astra"]) else {
+            panic!("expected launch codex");
+        };
+        assert_eq!(o.agent, LaunchAgent::Codex);
+        assert_eq!(o.agent_args, vec!["-m", "gpt-6.3-astra"]);
+
+        let err = parse_args(&["launch", "aider"]).unwrap_err();
+        assert!(err.contains("unknown agent: aider"), "{err}");
 
         let err = parse_args(&["launch", "--bogus", "claude"]).unwrap_err();
         assert!(err.contains("unknown launch option: --bogus"), "{err}");
@@ -3331,6 +3353,13 @@ mod tests {
             parse_args(&["uninstall", "--help"]),
             Ok(Command::UninstallHelp)
         ));
+
+        let Ok(Command::InstallMemory(opts)) =
+            parse_args(&["install", "memory", "--agent", "codex"])
+        else {
+            panic!("expected install memory codex");
+        };
+        assert_eq!(opts.agents, vec![InstallAgent::Codex]);
 
         let Ok(Command::UninstallMemory(opts)) = parse_args(&[
             "uninstall",

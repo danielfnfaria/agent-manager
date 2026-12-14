@@ -6,7 +6,8 @@
 //! agent's user config (via `agent-manager install memory`).
 
 use crate::cli::{DEFAULT_LAUNCH_LOG_LINES, LaunchAgent, LaunchOptions, TmuxPopupOptions};
-use monitor::discovery::snapshot_session_ids;
+use monitor::discovery::snapshot_session_ids_sources;
+use monitor::nodes_codex::default_codex_root;
 use monitor::opencode::default_opencode_root;
 use monitor::tui::config::config_from_environment;
 use monitor::tui::event_loop::is_pid_alive;
@@ -112,6 +113,7 @@ const fn to_install_agent(agent: LaunchAgent) -> memory::InstallAgent {
         LaunchAgent::Claude => memory::InstallAgent::Claude,
         LaunchAgent::Antigravity => memory::InstallAgent::Antigravity,
         LaunchAgent::OpenCode => memory::InstallAgent::OpenCode,
+        LaunchAgent::Codex => memory::InstallAgent::Codex,
     }
 }
 
@@ -186,6 +188,16 @@ pub fn apply_memory_launch_injection(
             extra_agent_env: Vec::new(),
             mode: MemoryInjectionMode::MissingGlobalInstall,
         },
+        LaunchAgent::Codex => {
+            let mut agent_args =
+                memory::build_codex_mcp_config_overrides(monitor_bin, project_dir, vault_dir);
+            agent_args.extend(base_agent_args.iter().cloned());
+            MemoryLaunchInjection {
+                agent_args,
+                extra_agent_env: Vec::new(),
+                mode: MemoryInjectionMode::Ephemeral,
+            }
+        }
     }
 }
 
@@ -587,6 +599,7 @@ where
         LaunchAgent::Claude => plan_claude_correlation(user_args, now_ms, snapshot_ids, uuid_gen),
         LaunchAgent::Antigravity => plan_agy_correlation(user_args, now_ms, snapshot_ids),
         LaunchAgent::OpenCode => plan_opencode_correlation(user_args, now_ms, snapshot_ids),
+        LaunchAgent::Codex => plan_codex_correlation(user_args, now_ms, snapshot_ids),
     }
 }
 
@@ -814,6 +827,110 @@ fn plan_opencode_correlation(
             after_ms: now_ms,
             exclude_sessions: capped_excludes(snapshot_ids),
         }
+    };
+
+    CorrelationPlan {
+        agent_args: user_args.to_vec(),
+        binding,
+    }
+}
+
+fn plan_codex_correlation(
+    user_args: &[String],
+    now_ms: i64,
+    snapshot_ids: &[String],
+) -> CorrelationPlan {
+    // Scan past global Codex flags (`-c`, `-m`, `-p`, `-s`, `-C`, `-a`, `-i`, etc.)
+    // to detect `codex resume ...` or `codex fork ...`.
+    let value_flags = [
+        "-c",
+        "--config",
+        "--enable",
+        "--disable",
+        "--remote",
+        "--remote-auth-token-env",
+        "--env",
+        "-i",
+        "--image",
+        "-m",
+        "--model",
+        "--local-provider",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+        "-C",
+        "--cd",
+        "--add-dir",
+        "-a",
+        "--ask-for-approval",
+    ];
+    let mut subcommand: Option<&str> = None;
+    let mut sub_idx = 0usize;
+    let mut i = 0usize;
+    while i < user_args.len() {
+        let arg = user_args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if value_flags.contains(&arg) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        subcommand = Some(arg);
+        sub_idx = i + 1;
+        break;
+    }
+
+    let binding = match subcommand {
+        Some("resume") => {
+            let mut has_last = false;
+            let mut explicit_id: Option<String> = None;
+            let mut j = sub_idx;
+            while j < user_args.len() {
+                let arg = user_args[j].as_str();
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--last" {
+                    has_last = true;
+                    j += 1;
+                    continue;
+                }
+                if value_flags.contains(&arg) {
+                    j += 2;
+                    continue;
+                }
+                if arg.starts_with('-') {
+                    j += 1;
+                    continue;
+                }
+                if explicit_id.is_none() && is_uuid(arg) {
+                    explicit_id = Some(arg.to_owned());
+                }
+                break;
+            }
+            if let Some(id) = explicit_id {
+                SessionBinding::ExplicitSession(id)
+            } else if has_last {
+                SessionBinding::LatestInProject
+            } else {
+                // Interactive `codex resume` picker: wait for whichever session updates next.
+                SessionBinding::WaitNew {
+                    after_ms: now_ms,
+                    exclude_sessions: Vec::new(),
+                }
+            }
+        }
+        // Fresh `codex` or `codex fork` creates a new rollout file.
+        _ => SessionBinding::WaitNew {
+            after_ms: now_ms,
+            exclude_sessions: capped_excludes(snapshot_ids),
+        },
     };
 
     CorrelationPlan {
@@ -1146,6 +1263,7 @@ const fn agent_badge_bg(agent: LaunchAgent) -> &'static str {
         LaunchAgent::Antigravity => "colour75",
         LaunchAgent::Claude => "colour176",
         LaunchAgent::OpenCode => "colour114",
+        LaunchAgent::Codex => "colour81",
     }
 }
 
@@ -1677,16 +1795,19 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         .unwrap_or(cfg.memory.enabled_by_default || already_installed);
     let vault_dir = opts.vault.clone().or(cfg.memory.vault_dir);
 
+    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
     let claude_root = home.as_ref().map(|h| h.join(".claude"));
     let agy_root = home
         .as_ref()
         .map(|h| h.join(".gemini").join("antigravity-cli"));
     let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
+    let codex_root = default_codex_root(home.as_deref(), codex_home.as_deref());
 
-    let mut snapshot_ids = snapshot_session_ids(
+    let mut snapshot_ids = snapshot_session_ids_sources(
         claude_root.as_deref(),
         agy_root.as_deref(),
         opencode_root.as_deref(),
+        codex_root.as_deref(),
         opts.agent.source_choice(),
         &opts.current_dir,
     );
@@ -4124,6 +4245,7 @@ mod tests {
             LaunchAgent::Claude,
             LaunchAgent::OpenCode,
             LaunchAgent::Antigravity,
+            LaunchAgent::Codex,
         ] {
             let inj = apply_memory_launch_injection(
                 agent,
@@ -4145,6 +4267,7 @@ mod tests {
             LaunchAgent::Claude,
             LaunchAgent::OpenCode,
             LaunchAgent::Antigravity,
+            LaunchAgent::Codex,
         ] {
             let inj = apply_memory_launch_injection(
                 agent,
@@ -4254,6 +4377,105 @@ mod tests {
         assert_eq!(agy_missing.mode, MemoryInjectionMode::MissingGlobalInstall);
         assert_eq!(agy_missing.agent_args, vec!["--model", "gemini"]);
         assert!(agy_missing.extra_agent_env.is_empty());
+
+        // Codex not globally installed -> injects ephemeral `-c mcp_servers.agent-memory.*` overrides.
+        let codex = apply_memory_launch_injection(
+            LaunchAgent::Codex,
+            &["-m".to_owned(), "gpt-6.3-astra".to_owned()],
+            true,
+            false,
+            monitor_bin,
+            project_dir,
+            Some(vault_dir),
+            None,
+        );
+        assert_eq!(codex.mode, MemoryInjectionMode::Ephemeral);
+        assert!(codex.extra_agent_env.is_empty());
+        assert_eq!(codex.agent_args[0], "-c");
+        assert!(codex.agent_args[1].starts_with("mcp_servers.agent-memory.command="));
+        assert_eq!(codex.agent_args[2], "-c");
+        assert!(codex.agent_args[3].starts_with("mcp_servers.agent-memory.args="));
+        assert!(codex.agent_args[3].contains("\"--agent\", \"codex\""));
+        assert_eq!(&codex.agent_args[4..], &["-m", "gpt-6.3-astra"]);
+    }
+
+    #[test]
+    fn codex_correlation_modes_cover_fresh_resume_last_picker_and_fork() {
+        let existing = vec!["old-1".to_owned(), "old-2".to_owned()];
+        let uuid = "01a274d0-215b-7cf2-9953-ab5e51416082".to_owned();
+
+        // Fresh launch -> WaitNew excluding pre-existing sessions.
+        let fresh = plan_correlation(
+            LaunchAgent::Codex,
+            &["-m".to_owned(), "gpt-6.3-astra".to_owned()],
+            5000,
+            &existing,
+            || panic!("no uuid gen for codex"),
+        );
+        assert_eq!(
+            fresh.binding,
+            SessionBinding::WaitNew {
+                after_ms: 5000,
+                exclude_sessions: existing.clone(),
+            }
+        );
+
+        // `codex resume <UUID>` -> ExplicitSession.
+        let resumed = plan_correlation(
+            LaunchAgent::Codex,
+            &["resume".to_owned(), uuid.clone()],
+            5000,
+            &existing,
+            || panic!("no uuid gen for codex"),
+        );
+        assert_eq!(resumed.binding, SessionBinding::ExplicitSession(uuid));
+
+        // `codex -m gpt-6.3-astra resume --last` -> LatestInProject.
+        let last = plan_correlation(
+            LaunchAgent::Codex,
+            &[
+                "-m".to_owned(),
+                "gpt-6.3-astra".to_owned(),
+                "resume".to_owned(),
+                "--last".to_owned(),
+            ],
+            5000,
+            &existing,
+            || panic!("no uuid gen for codex"),
+        );
+        assert_eq!(last.binding, SessionBinding::LatestInProject);
+
+        // Bare `codex resume` picker -> WaitNew without excluding existing sessions.
+        let picker = plan_correlation(
+            LaunchAgent::Codex,
+            &["resume".to_owned()],
+            5000,
+            &existing,
+            || panic!("no uuid gen for codex"),
+        );
+        assert_eq!(
+            picker.binding,
+            SessionBinding::WaitNew {
+                after_ms: 5000,
+                exclude_sessions: Vec::new(),
+            }
+        );
+
+        // `codex fork --last` -> WaitNew excluding existing sessions.
+        let forked = plan_correlation(
+            LaunchAgent::Codex,
+            &["fork".to_owned(), "--last".to_owned()],
+            6000,
+            &existing,
+            || panic!("no uuid gen for codex"),
+        );
+        assert_eq!(
+            forked.binding,
+            SessionBinding::WaitNew {
+                after_ms: 6000,
+                exclude_sessions: existing,
+            }
+        );
     }
 
     #[test]

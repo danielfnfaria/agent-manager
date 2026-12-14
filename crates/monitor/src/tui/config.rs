@@ -163,7 +163,7 @@ const MEMORY_KEYS: [&str; 2] = ["enabled_by_default", "vault_dir"];
 /// Each theme color key, in English, and where it lands in the [`Theme`].
 type Field = fn(&mut Theme) -> &mut Color;
 
-const COLORS: [(&str, Field); 22] = [
+const COLORS: [(&str, Field); 23] = [
     ("text", |t| &mut t.text),
     ("background", |t| &mut t.background),
     ("border", |t| &mut t.border),
@@ -185,6 +185,7 @@ const COLORS: [(&str, Field); 22] = [
     ("bar_claude", |t| &mut t.bar_claude),
     ("bar_antigravity", |t| &mut t.bar_antigravity),
     ("bar_opencode", |t| &mut t.bar_opencode),
+    ("bar_codex", |t| &mut t.bar_codex),
     ("bar_text", |t| &mut t.bar_text),
 ];
 

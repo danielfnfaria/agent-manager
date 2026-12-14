@@ -14,6 +14,7 @@ pub mod http;
 use crate::api::WebContext;
 use crate::http::{HttpResponse, ParseError, read_request, write_response};
 use memory::DEFAULT_ANALYTICS_DAYS;
+use monitor::nodes_codex::default_codex_root;
 use monitor::opencode::default_opencode_root;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
@@ -38,10 +39,11 @@ pub struct WebConfig {
     pub claude_root: Option<PathBuf>,
     pub agy_root: Option<PathBuf>,
     pub opencode_root: Option<PathBuf>,
+    pub codex_root: Option<PathBuf>,
 }
 
 impl WebConfig {
-    /// Populates platform session roots from standard `$HOME` / `$XDG_DATA_HOME` locations.
+    /// Populates platform session roots from standard `$HOME` / `$XDG_DATA_HOME` / `$CODEX_HOME` locations.
     pub fn with_default_platform_roots(
         vault_dir: PathBuf,
         project_dir: PathBuf,
@@ -50,11 +52,13 @@ impl WebConfig {
     ) -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let xdg_data = std::env::var("XDG_DATA_HOME").ok();
+        let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
         let claude_root = home.as_ref().map(|h| h.join(".claude"));
         let agy_root = home
             .as_ref()
             .map(|h| h.join(".gemini").join("antigravity-cli"));
         let opencode_root = default_opencode_root(xdg_data.as_deref(), home.as_deref());
+        let codex_root = default_codex_root(home.as_deref(), codex_home.as_deref());
         Self {
             vault_dir,
             project_dir,
@@ -64,6 +68,7 @@ impl WebConfig {
             claude_root,
             agy_root,
             opencode_root,
+            codex_root,
         }
     }
 }
@@ -112,6 +117,7 @@ fn build_context(cfg: &WebConfig) -> WebContext {
         claude_root: cfg.claude_root.clone(),
         agy_root: cfg.agy_root.clone(),
         opencode_root: cfg.opencode_root.clone(),
+        codex_root: cfg.codex_root.clone(),
     }
 }
 

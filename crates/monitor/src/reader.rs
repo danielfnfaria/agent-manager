@@ -7,6 +7,7 @@
 
 use crate::translation::FormatTranslator;
 use crate::translation::antigravity::AntigravitySignal;
+use crate::translation::codex::CodexSignal;
 use monitor_domain::Event;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -18,8 +19,10 @@ use std::path::{Path, PathBuf};
 pub struct Round {
     /// New events, each delivered exactly once.
     pub events: Vec<Event>,
-    /// Side-channel Antigravity signals (empty for Claude Code transcripts).
+    /// Side-channel Antigravity signals (empty for non-Antigravity transcripts).
     pub signals: Vec<AntigravitySignal>,
+    /// Side-channel Codex signals (empty for non-Codex transcripts).
+    pub codex_signals: Vec<CodexSignal>,
     /// The file shrank or was replaced: the read started over from zero and
     /// `events` is the complete reconstruction. Whoever accumulates state must discard it.
     pub restarted: bool,
@@ -115,15 +118,17 @@ impl IncrementalReader {
 
         let mut events = Vec::new();
         let mut signals = Vec::new();
+        let mut codex_signals = Vec::new();
         let mut start = 0;
         while let Some(pos) = buffer[start..].iter().position(|&b| b == b'\n') {
             let end = start + pos;
             let line = String::from_utf8_lossy(&buffer[start..end]);
             let line = line.trim_end_matches('\r');
             if !line.trim().is_empty() {
-                let (evs, sigs) = self.translator.feed(line);
+                let (evs, sigs, csigs) = self.translator.feed(line);
                 events.extend(evs);
                 signals.extend(sigs);
+                codex_signals.extend(csigs);
             }
             start = end + 1;
         }
@@ -132,6 +137,7 @@ impl IncrementalReader {
         Ok(Round {
             events,
             signals,
+            codex_signals,
             restarted,
             unrecognized: self.translator.unrecognized(),
             malformed: self.translator.malformed(),

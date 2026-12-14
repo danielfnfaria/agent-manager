@@ -425,7 +425,7 @@ pub fn run_hook_session_start(
 /// Formats the agent-specific `SessionStart` stdout JSON envelope.
 pub fn format_session_start_output(agent: InstallAgent, briefing_markdown: &str) -> String {
     let payload = match agent {
-        InstallAgent::Claude => json!({
+        InstallAgent::Claude | InstallAgent::Codex => json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": briefing_markdown
@@ -603,6 +603,101 @@ fn extract_turn_context_from_transcript(path: &Path, project_dir: &Path) -> Extr
                         &mut seen_files,
                         &mut ctx.touched_files,
                     );
+                }
+                // 3. Codex CLI JSONL shape (`event_msg`, `response_item`).
+                "event_msg" => {
+                    if let Some(pl) = v.get("payload").and_then(Value::as_object) {
+                        match pl.get("type").and_then(Value::as_str) {
+                            Some("user_message") => {
+                                if let Some(clean) = pl
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .and_then(clean_snippet_280)
+                                {
+                                    ctx.last_user_prompt = Some(clean);
+                                }
+                            }
+                            Some("task_complete") => {
+                                if let Some(clean) = pl
+                                    .get("last_agent_message")
+                                    .and_then(Value::as_str)
+                                    .and_then(clean_snippet_400)
+                                {
+                                    ctx.last_assistant_summary = Some(clean);
+                                }
+                            }
+                            Some("item_completed") => {
+                                if let Some(item) = pl.get("item").and_then(Value::as_object) {
+                                    let itype = item.get("type").and_then(Value::as_str);
+                                    let text =
+                                        item.get("content").and_then(Value::as_array).map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|c| {
+                                                    c.get("text").and_then(Value::as_str)
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                        });
+                                    if itype == Some("UserMessage") {
+                                        if let Some(clean) =
+                                            text.as_deref().and_then(clean_snippet_280)
+                                        {
+                                            ctx.last_user_prompt = Some(clean);
+                                        }
+                                    } else if itype == Some("AgentMessage") {
+                                        if let Some(clean) =
+                                            text.as_deref().and_then(clean_snippet_400)
+                                        {
+                                            ctx.last_assistant_summary = Some(clean);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "response_item" => {
+                    if let Some(pl) = v.get("payload").and_then(Value::as_object) {
+                        match pl.get("type").and_then(Value::as_str) {
+                            Some("custom_tool_call") => {
+                                if pl.get("name").and_then(Value::as_str) == Some("apply_patch") {
+                                    if let Some(patch) = pl.get("input").and_then(Value::as_str) {
+                                        for patch_line in patch.lines() {
+                                            let t = patch_line.trim();
+                                            if let Some(raw_path) = t
+                                                .strip_prefix("*** Update File: ")
+                                                .or_else(|| t.strip_prefix("*** Add File: "))
+                                                .or_else(|| t.strip_prefix("*** Delete File: "))
+                                            {
+                                                record_touched_file(
+                                                    raw_path,
+                                                    project_dir,
+                                                    &mut seen_files,
+                                                    &mut ctx.touched_files,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Some("function_call") => {
+                                if let Some(name) = pl.get("name").and_then(Value::as_str) {
+                                    if is_edit_tool_name(name) {
+                                        if let Some(args) = pl.get("arguments") {
+                                            extract_path_from_args_value(
+                                                args,
+                                                project_dir,
+                                                &mut seen_files,
+                                                &mut ctx.touched_files,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 _ => {
                     // Generic Antigravity tool step (`edit_file`, `write_file`, etc.).

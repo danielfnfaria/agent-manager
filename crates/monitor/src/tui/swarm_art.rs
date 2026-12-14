@@ -110,6 +110,15 @@ pub const OPENCODE_LEAD_PALETTE: BeePalette = BeePalette {
     stripe: Color::Rgb(0x0D, 0x2B, 0x22),
 };
 
+/// Codex CLI Lead & Hex-Bloom corner badge crisp electric-cyan palette.
+pub const CODEX_LEAD_PALETTE: BeePalette = BeePalette {
+    accent: Color::Rgb(0x22, 0xD3, 0xEE),
+    light: Color::Rgb(0xA5, 0xF3, 0xFC),
+    body: Color::Rgb(0x06, 0xB6, 0xD4),
+    shade: Color::Rgb(0x0E, 0x74, 0x90),
+    stripe: Color::Rgb(0x08, 0x33, 0x44),
+};
+
 /// Warm ivory highlight for the Google chibi creature's two cute horns (`#FFF4D6`).
 pub const HORN_IVORY: Color = Color::Rgb(0xFF, 0xF4, 0xD6);
 
@@ -209,22 +218,25 @@ pub enum MascotKind {
     Bee,
     Octopus,
     Robot,
+    Codex,
 }
 
 /// Platform-specific root icon for sessions that do not activate a full
 /// multi-agent mascot tree (Antigravity/Gemini without swarm workers,
-/// Claude Code solo session, or OpenCode solo session with an empty agent tree).
+/// Claude Code solo session, OpenCode solo session, or Codex CLI solo session).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoloRootIcon {
     Gemini,
     Claude,
     OpenCode,
+    Codex,
 }
 
 /// Shared contract: selects the active mascot tree for `snapshot`:
 /// - Antigravity session with at least one `kind == Some("swarm")` node -> `Bee`
 /// - Claude Code session with at least one agent/subagent in the tree -> `Octopus`
 /// - OpenCode session with at least one subagent in the tree -> `Robot`
+/// - Codex CLI session with at least one subagent in the tree -> `Codex`
 /// - Otherwise `None` (standard single `main session` view).
 pub fn active_mascot(snapshot: &Snapshot) -> Option<MascotKind> {
     match snapshot.session.platform {
@@ -233,6 +245,7 @@ pub fn active_mascot(snapshot: &Snapshot) -> Option<MascotKind> {
         }
         Some(SessionPlatform::ClaudeCode) if !snapshot.tree.is_empty() => Some(MascotKind::Octopus),
         Some(SessionPlatform::OpenCode) if !snapshot.tree.is_empty() => Some(MascotKind::Robot),
+        Some(SessionPlatform::Codex) if !snapshot.tree.is_empty() => Some(MascotKind::Codex),
         _ => None,
     }
 }
@@ -241,6 +254,7 @@ pub fn active_mascot(snapshot: &Snapshot) -> Option<MascotKind> {
 /// - Antigravity without swarm workers -> `Gemini`
 /// - Claude Code with empty tree -> `Claude`
 /// - OpenCode with empty tree -> `OpenCode`
+/// - Codex CLI with empty tree -> `Codex`
 /// - Unknown platform (`None`) -> `None`
 pub fn solo_root_icon(snapshot: &Snapshot) -> Option<SoloRootIcon> {
     if active_mascot(snapshot).is_some() {
@@ -250,6 +264,7 @@ pub fn solo_root_icon(snapshot: &Snapshot) -> Option<SoloRootIcon> {
         Some(SessionPlatform::Antigravity) => Some(SoloRootIcon::Gemini),
         Some(SessionPlatform::ClaudeCode) => Some(SoloRootIcon::Claude),
         Some(SessionPlatform::OpenCode) => Some(SoloRootIcon::OpenCode),
+        Some(SessionPlatform::Codex) => Some(SoloRootIcon::Codex),
         None => None,
     }
 }
@@ -1323,6 +1338,44 @@ pub fn render_opencode_corner_logo(
     render_pixel_grid(grid, OPENCODE_LEAD_PALETTE, false, false)
 }
 
+/// 5x4 half-block grids for the Codex hexagonal knot corner badge.
+const CORNER_CODEX_0: PixelGrid = [
+    [O, B, L, B, O],
+    [B, L, E, B, L],
+    [L, B, E, L, B],
+    [O, D, B, D, O],
+];
+
+const CORNER_CODEX_1: PixelGrid = [
+    [O, L, H, L, O],
+    [L, B, E, L, B],
+    [B, L, E, B, L],
+    [O, B, L, B, O],
+];
+
+const CORNER_CODEX_IDLE: PixelGrid = [
+    [O, D, B, D, O],
+    [D, B, E, D, B],
+    [B, D, E, B, D],
+    [O, S, D, S, O],
+];
+
+/// Renders the 5x2 half-block Codex hexagonal emblem corner logo in
+/// [`CODEX_LEAD_PALETTE`].
+pub fn render_codex_corner_logo(
+    busy: bool,
+    tick: u64,
+) -> [[SpriteGlyph; SPRITE_WIDTH]; SPRITE_HEIGHT] {
+    let grid = if !busy {
+        &CORNER_CODEX_IDLE
+    } else if tick % 2 == 0 {
+        &CORNER_CODEX_0
+    } else {
+        &CORNER_CODEX_1
+    };
+    render_pixel_grid(grid, CODEX_LEAD_PALETTE, false, false)
+}
+
 /// Compact 2-cell Gemini sparkle badge for degraded 3-line cards.
 pub fn render_mini_gemini_logo(busy: bool, tick: u64) -> [SpriteGlyph; MINI_BEE_WIDTH] {
     [
@@ -1445,6 +1498,9 @@ pub enum SpriteVariant {
     MiniRobotWorking1,
     MiniRobotWaiting,
     MiniRobotStopped,
+    CornerCodexWorking0,
+    CornerCodexWorking1,
+    CornerCodexIdle,
 }
 
 impl SpriteVariant {
@@ -1508,6 +1564,9 @@ impl SpriteVariant {
             Self::MiniRobotWorking1 => 54,
             Self::MiniRobotWaiting => 55,
             Self::MiniRobotStopped => 56,
+            Self::CornerCodexWorking0 => 57,
+            Self::CornerCodexWorking1 => 58,
+            Self::CornerCodexIdle => 59,
         }
     }
 
@@ -1543,6 +1602,7 @@ const _: () = assert!(SpriteVariant::CornerClaudeIdle.slot_index() < SPRITE_VARI
 const _: () = assert!(SpriteVariant::CornerGoogleIdle.slot_index() < SPRITE_VARIANT_STRIDE);
 const _: () = assert!(SpriteVariant::MiniMonsterStopped.slot_index() < SPRITE_VARIANT_STRIDE);
 const _: () = assert!(SpriteVariant::MiniRobotStopped.slot_index() < SPRITE_VARIANT_STRIDE);
+const _: () = assert!(SpriteVariant::CornerCodexIdle.slot_index() < SPRITE_VARIANT_STRIDE);
 
 /// Lifecycle brightness/saturation modifier for a worker palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1578,6 +1638,7 @@ pub enum PaletteKey {
     Gemini,
     Google,
     OpenCodeLead,
+    CodexLead,
     Worker { index: u8, tone: PaletteTone },
 }
 
@@ -1589,7 +1650,7 @@ impl PaletteKey {
         }
     }
 
-    /// Stable palette index (`0..=28`) used to derive collision-free Kitty image IDs.
+    /// Stable palette index (`0..=29`) used to derive collision-free Kitty image IDs.
     pub const fn slot_index(self) -> u32 {
         match self {
             Self::Queen => 0,
@@ -1598,6 +1659,7 @@ impl PaletteKey {
             Self::Worker { index, tone } => 3 + (index as u32) * 3 + tone.slot_offset(),
             Self::Google => 27,
             Self::OpenCodeLead => 28,
+            Self::CodexLead => 29,
         }
     }
 
@@ -1609,6 +1671,7 @@ impl PaletteKey {
             Self::Gemini => GEMINI_PALETTE,
             Self::Google => GOOGLE_CREATURE_PALETTE,
             Self::OpenCodeLead => OPENCODE_LEAD_PALETTE,
+            Self::CodexLead => CODEX_LEAD_PALETTE,
             Self::Worker { index, tone } => {
                 let base = WORKER_PALETTES[(index as usize) % WORKER_PALETTES.len()];
                 match tone {
@@ -2496,6 +2559,66 @@ mod hd_grids {
         [O; HD_LOGICAL_WIDTH],
     ];
 
+    /// 20x16 HD Codex hexagonal blossom emblem corner badge (working frame 0).
+    pub(super) const HD_CORNER_CODEX_WORKING_0: HdGrid = [
+        [O; HD_LOGICAL_WIDTH],
+        [O, O, O, O, O, O, S, S, B, B, B, B, S, S, O, O, O, O, O, O],
+        [O, O, O, O, S, S, B, L, L, G, G, L, L, B, S, S, O, O, O, O],
+        [O, O, O, S, B, L, L, B, S, S, S, S, B, L, L, B, S, O, O, O],
+        [O, O, S, B, L, B, S, O, O, S, S, O, O, S, B, L, B, S, O, O],
+        [O, O, S, L, B, S, O, S, B, L, L, B, S, O, S, B, L, S, O, O],
+        [O, S, B, L, S, O, S, B, S, O, O, S, B, S, O, S, L, B, S, O],
+        [O, S, L, B, S, S, B, S, O, O, O, O, S, B, S, S, B, L, S, O],
+        [O, S, L, B, S, S, B, S, O, O, O, O, S, B, S, S, B, L, S, O],
+        [O, S, B, L, S, O, S, B, S, O, O, S, B, S, O, S, L, B, S, O],
+        [O, O, S, L, B, S, O, S, B, L, L, B, S, O, S, B, L, S, O, O],
+        [O, O, S, B, D, B, S, O, O, S, S, O, O, S, B, D, B, S, O, O],
+        [O, O, O, S, D, B, B, D, S, S, S, S, D, B, B, D, S, O, O, O],
+        [O, O, O, O, S, S, D, B, B, L, L, B, B, D, S, S, O, O, O, O],
+        [O, O, O, O, O, O, S, S, D, D, D, D, S, S, O, O, O, O, O, O],
+        [O; HD_LOGICAL_WIDTH],
+    ];
+
+    /// Frame 1: glowing inner ring pulses bright highlight (`G`).
+    pub(super) const HD_CORNER_CODEX_WORKING_1: HdGrid = [
+        [O; HD_LOGICAL_WIDTH],
+        [O, O, O, O, O, O, S, S, L, L, L, L, S, S, O, O, O, O, O, O],
+        [O, O, O, O, S, S, L, B, B, L, L, B, B, L, S, S, O, O, O, O],
+        [O, O, O, S, L, B, B, L, S, S, S, S, L, B, B, L, S, O, O, O],
+        [O, O, S, L, B, L, S, O, O, S, S, O, O, S, L, B, L, S, O, O],
+        [O, O, S, B, L, S, O, S, L, G, G, L, S, O, S, L, B, S, O, O],
+        [O, S, L, B, S, O, S, G, S, O, O, S, G, S, O, S, B, L, S, O],
+        [O, S, B, L, S, S, G, S, O, O, O, O, S, G, S, S, L, B, S, O],
+        [O, S, B, L, S, S, G, S, O, O, O, O, S, G, S, S, L, B, S, O],
+        [O, S, L, B, S, O, S, G, S, O, O, S, G, S, O, S, B, L, S, O],
+        [O, O, S, B, L, S, O, S, L, G, G, L, S, O, S, L, B, S, O, O],
+        [O, O, S, B, L, B, S, O, O, S, S, O, O, S, B, L, B, S, O, O],
+        [O, O, O, S, B, L, L, B, S, S, S, S, B, L, L, B, S, O, O, O],
+        [O, O, O, O, S, S, B, L, L, G, G, L, L, B, S, S, O, O, O, O],
+        [O, O, O, O, O, O, S, S, B, B, B, B, S, S, O, O, O, O, O, O],
+        [O; HD_LOGICAL_WIDTH],
+    ];
+
+    /// Idle Codex hexagonal emblem corner badge (calm dim ring).
+    pub(super) const HD_CORNER_CODEX_IDLE: HdGrid = [
+        [O; HD_LOGICAL_WIDTH],
+        [O, O, O, O, O, O, S, S, D, D, D, D, S, S, O, O, O, O, O, O],
+        [O, O, O, O, S, S, D, B, B, B, B, B, B, D, S, S, O, O, O, O],
+        [O, O, O, S, D, B, B, D, S, S, S, S, D, B, B, D, S, O, O, O],
+        [O, O, S, D, B, D, S, O, O, S, S, O, O, S, D, B, D, S, O, O],
+        [O, O, S, B, D, S, O, S, D, B, B, D, S, O, S, D, B, S, O, O],
+        [O, S, D, B, S, O, S, D, S, O, O, S, D, S, O, S, B, D, S, O],
+        [O, S, B, D, S, S, D, S, O, O, O, O, S, D, S, S, D, B, S, O],
+        [O, S, B, D, S, S, D, S, O, O, O, O, S, D, S, S, D, B, S, O],
+        [O, S, D, B, S, O, S, D, S, O, O, S, D, S, O, S, B, D, S, O],
+        [O, O, S, B, D, S, O, S, D, B, B, D, S, O, S, D, B, S, O, O],
+        [O, O, S, D, D, D, S, O, O, S, S, O, O, S, D, D, D, S, O, O],
+        [O, O, O, S, D, D, D, D, S, S, S, S, D, D, D, D, S, O, O, O],
+        [O, O, O, O, S, S, D, D, B, B, B, B, D, D, S, S, O, O, O, O],
+        [O, O, O, O, O, O, S, S, D, D, D, D, S, S, O, O, O, O, O, O],
+        [O; HD_LOGICAL_WIDTH],
+    ];
+
     /// Compact 20x16 HD cute pixel Robot (`~10x11` body centered, matching Bee/Octopus/Monster scale).
     const fn base_robot_grid(pose1: bool) -> HdGrid {
         if !pose1 {
@@ -2835,6 +2958,15 @@ pub fn rasterize_sprite_rgba(key: SpriteKey) -> RasterizedSprite {
         }
         SpriteVariant::CornerOpenCodeIdle => {
             upscale_nearest(&hd_grids::HD_CORNER_OPENCODE_IDLE, palette, false)
+        }
+        SpriteVariant::CornerCodexWorking0 => {
+            upscale_nearest(&hd_grids::HD_CORNER_CODEX_WORKING_0, palette, false)
+        }
+        SpriteVariant::CornerCodexWorking1 => {
+            upscale_nearest(&hd_grids::HD_CORNER_CODEX_WORKING_1, palette, false)
+        }
+        SpriteVariant::CornerCodexIdle => {
+            upscale_nearest(&hd_grids::HD_CORNER_CODEX_IDLE, palette, false)
         }
         SpriteVariant::RobotLeadWorking0 => {
             upscale_nearest(&hd_grids::HD_ROBOT_LEAD_WORKING_0, palette, false)

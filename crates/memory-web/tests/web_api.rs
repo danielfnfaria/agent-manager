@@ -169,6 +169,7 @@ fn loopback_web_server_serves_dashboard_and_read_only_apis() {
         claude_root: Some(tmp.path().join("no-claude")),
         agy_root: Some(tmp.path().join("no-agy")),
         opencode_root: Some(tmp.path().join("no-opencode")),
+        codex_root: Some(tmp.path().join("no-codex")),
     })
     .expect("start loopback server");
     let port = handle.port();
@@ -387,6 +388,7 @@ fn adoption_endpoint_detects_real_agy_cli_calls_and_maps_agy_bundle_workspace() 
         claude_root: Some(tmp.path().join("no-claude")),
         agy_root: Some(agy_root),
         opencode_root: Some(tmp.path().join("no-opencode")),
+        codex_root: Some(tmp.path().join("no-codex")),
     })
     .expect("start loopback server");
     let port = handle.port();

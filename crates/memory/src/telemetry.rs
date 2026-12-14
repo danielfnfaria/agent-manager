@@ -164,6 +164,9 @@ pub fn normalize_agent_label(raw: Option<&str>) -> String {
     if lower.contains("opencode") {
         return "opencode".to_owned();
     }
+    if lower.contains("codex") {
+        return "codex".to_owned();
+    }
     if lower == "cli" {
         return "cli".to_owned();
     }

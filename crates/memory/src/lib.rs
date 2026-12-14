@@ -28,7 +28,10 @@ pub use brief::{
     BriefStats, Briefing, DEFAULT_BRIEF_MAX_CHARS, MAX_BRIEF_MAX_CHARS, MIN_BRIEF_MAX_CHARS,
     build_brief, build_brief_excluding_session,
 };
-pub use bundle::{MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_opencode_config_json};
+pub use bundle::{
+    MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_codex_mcp_config_overrides,
+    build_opencode_config_json,
+};
 pub use db::{IndexDb, SearchHit, SyncStats};
 pub use hooks::{
     BRIEF_MAX_CHECKPOINTS, MAX_PROJECT_CHECKPOINTS, SessionCheckpoint, format_session_start_output,

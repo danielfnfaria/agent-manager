@@ -108,6 +108,7 @@ pub enum SessionPlatform {
     ClaudeCode,
     Antigravity,
     OpenCode,
+    Codex,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
