@@ -244,134 +244,161 @@ pub fn install_memory(opts: &InstallMemoryOptions) -> Result<Vec<FileChange>, St
     let xdg = opts.xdg_config_home.as_deref();
 
     for &agent in &opts.agents {
-        let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
-        let (container_key, entry) =
-            build_mcp_entry(agent, &opts.bin_path, opts.vault_dir.as_deref());
-        match agent {
-            InstallAgent::OpenCode => {
-                changes.push(apply_opencode_config_upsert(
-                    &mcp_path,
-                    entry,
-                    opts.include_permissions,
-                    opts.dry_run,
-                )?);
-            }
-            InstallAgent::Claude | InstallAgent::Antigravity => {
-                changes.push(apply_json_upsert(
-                    agent,
-                    &mcp_path,
-                    container_key,
-                    MCP_SERVER_KEY,
-                    entry,
-                    opts.dry_run,
-                )?);
-
-                if opts.include_permissions {
-                    let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
-                    let rule = match agent {
-                        InstallAgent::Claude => CLAUDE_ALLOW_RULE,
-                        InstallAgent::Antigravity => AGY_ALLOW_RULE,
-                        InstallAgent::OpenCode => unreachable!(),
-                    };
-                    changes.push(apply_permissions_allow_upsert(
-                        agent,
-                        &perms_path,
-                        rule,
-                        opts.dry_run,
-                    )?);
-                }
-            }
-        }
-
+        install_mcp_and_permissions(agent, opts, xdg, &mut changes)?;
         if opts.include_rules {
-            match agent {
-                InstallAgent::Claude | InstallAgent::OpenCode => {
-                    let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
-                    let change = apply_managed_markdown_upsert(
-                        agent,
-                        &rules_path,
-                        MEMORY_ROUTING_INSTRUCTIONS,
-                        opts.dry_run,
-                    )?;
-                    changes.push(change);
-                }
-                InstallAgent::Antigravity => {
-                    let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
-                    let rules_path = plugin_dir.join("rules").join("AGENTS.md");
-                    changes.push(apply_exact_file_write(
-                        agent,
-                        &rules_path,
-                        MEMORY_ROUTING_INSTRUCTIONS,
-                        "Antigravity global memory routing rules",
-                        opts.dry_run,
-                    )?);
-                }
-            }
+            install_agent_rules(agent, opts, xdg, &mut changes)?;
         }
-
         if opts.include_hooks {
-            match agent {
-                InstallAgent::Claude => {
-                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
-                        changes.push(apply_claude_hooks_upsert(
-                            &hooks_path,
-                            &opts.bin_path,
-                            opts.vault_dir.as_deref(),
-                            opts.dry_run,
-                        )?);
-                    }
-                }
-                InstallAgent::Antigravity => {
-                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
-                        let hooks_json =
-                            build_agy_hooks_json(&opts.bin_path, opts.vault_dir.as_deref());
-                        changes.push(apply_exact_file_write(
-                            agent,
-                            &hooks_path,
-                            &hooks_json,
-                            "Antigravity passive memory lifecycle hooks",
-                            opts.dry_run,
-                        )?);
-                    }
-                }
-                InstallAgent::OpenCode => {}
-            }
+            install_agent_hooks(agent, opts, &mut changes)?;
         }
-
         if agent == InstallAgent::Antigravity && (opts.include_rules || opts.include_hooks) {
-            let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
-            let plugin_json_path = plugin_dir.join("plugin.json");
-            let plugin_json = serde_json::to_string_pretty(&json!({
-                "name": MCP_SERVER_KEY
-            }))
-            .unwrap_or_else(|_| "{\n  \"name\": \"agent-memory\"\n}".to_owned())
-                + "\n";
-            changes.push(apply_exact_file_write(
-                agent,
-                &plugin_json_path,
-                &plugin_json,
-                "Antigravity plugin manifest for memory rules & hooks",
-                opts.dry_run,
-            )?);
-
-            // Clean up any legacy plugin-scoped mcp_config.json so `agy` never
-            // registers a duplicate prefixed `agent-memory_agent-memory` server.
-            let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
-            if legacy_plugin_mcp.exists() {
-                if !opts.dry_run {
-                    remove_if_exists(&legacy_plugin_mcp)?;
-                }
-                changes.push(FileChange {
-                    agent,
-                    path: legacy_plugin_mcp,
-                    kind: FileChangeKind::Removed,
-                    detail: "removed duplicate plugin-scoped mcp_config.json".to_owned(),
-                });
-            }
+            install_agy_plugin_manifest(opts, &mut changes)?;
         }
     }
 
     Ok(changes)
+}
+
+fn install_mcp_and_permissions(
+    agent: InstallAgent,
+    opts: &InstallMemoryOptions,
+    xdg: Option<&Path>,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
+    let (container_key, entry) = build_mcp_entry(agent, &opts.bin_path, opts.vault_dir.as_deref());
+    match agent {
+        InstallAgent::OpenCode => {
+            changes.push(apply_opencode_config_upsert(
+                &mcp_path,
+                entry,
+                opts.include_permissions,
+                opts.dry_run,
+            )?);
+        }
+        InstallAgent::Claude | InstallAgent::Antigravity => {
+            changes.push(apply_json_upsert(
+                agent,
+                &mcp_path,
+                container_key,
+                MCP_SERVER_KEY,
+                entry,
+                opts.dry_run,
+            )?);
+
+            if opts.include_permissions {
+                let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
+                let rule = allow_rule_for_agent(agent);
+                changes.push(apply_permissions_allow_upsert(
+                    agent,
+                    &perms_path,
+                    rule,
+                    opts.dry_run,
+                )?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn install_agent_rules(
+    agent: InstallAgent,
+    opts: &InstallMemoryOptions,
+    xdg: Option<&Path>,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    match agent {
+        InstallAgent::Claude | InstallAgent::OpenCode => {
+            let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
+            changes.push(apply_managed_markdown_upsert(
+                agent,
+                &rules_path,
+                MEMORY_ROUTING_INSTRUCTIONS,
+                opts.dry_run,
+            )?);
+        }
+        InstallAgent::Antigravity => {
+            let rules_path = agy_rules_plugin_dir(&opts.home_dir)
+                .join("rules")
+                .join("AGENTS.md");
+            changes.push(apply_exact_file_write(
+                agent,
+                &rules_path,
+                MEMORY_ROUTING_INSTRUCTIONS,
+                "Antigravity global memory routing rules",
+                opts.dry_run,
+            )?);
+        }
+    }
+    Ok(())
+}
+
+fn install_agent_hooks(
+    agent: InstallAgent,
+    opts: &InstallMemoryOptions,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) else {
+        return Ok(());
+    };
+    match agent {
+        InstallAgent::Claude => {
+            changes.push(apply_claude_hooks_upsert(
+                &hooks_path,
+                &opts.bin_path,
+                opts.vault_dir.as_deref(),
+                opts.dry_run,
+            )?);
+        }
+        InstallAgent::Antigravity => {
+            let hooks_json = build_agy_hooks_json(&opts.bin_path, opts.vault_dir.as_deref());
+            changes.push(apply_exact_file_write(
+                agent,
+                &hooks_path,
+                &hooks_json,
+                "Antigravity passive memory lifecycle hooks",
+                opts.dry_run,
+            )?);
+        }
+        InstallAgent::OpenCode => {}
+    }
+    Ok(())
+}
+
+fn install_agy_plugin_manifest(
+    opts: &InstallMemoryOptions,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
+    let plugin_json_path = plugin_dir.join("plugin.json");
+    let plugin_json = serde_json::to_string_pretty(&json!({
+        "name": MCP_SERVER_KEY
+    }))
+    .unwrap_or_else(|_| "{\n  \"name\": \"agent-memory\"\n}".to_owned())
+        + "\n";
+    changes.push(apply_exact_file_write(
+        InstallAgent::Antigravity,
+        &plugin_json_path,
+        &plugin_json,
+        "Antigravity plugin manifest for memory rules & hooks",
+        opts.dry_run,
+    )?);
+
+    // Clean up any legacy plugin-scoped mcp_config.json so `agy` never
+    // registers a duplicate prefixed `agent-memory_agent-memory` server.
+    let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
+    if legacy_plugin_mcp.exists() {
+        if !opts.dry_run {
+            remove_if_exists(&legacy_plugin_mcp)?;
+        }
+        changes.push(FileChange {
+            agent: InstallAgent::Antigravity,
+            path: legacy_plugin_mcp,
+            kind: FileChangeKind::Removed,
+            detail: "removed duplicate plugin-scoped mcp_config.json".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Removes the `agent-memory` stdio MCP entry (plus optional tool permissions
@@ -381,147 +408,182 @@ pub fn uninstall_memory(opts: &UninstallMemoryOptions) -> Result<Vec<FileChange>
     let xdg = opts.xdg_config_home.as_deref();
 
     for &agent in &opts.agents {
-        let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
-        match agent {
-            InstallAgent::OpenCode => {
-                changes.push(apply_opencode_config_remove(
-                    &mcp_path,
-                    opts.include_permissions,
-                    opts.dry_run,
-                )?);
-            }
-            InstallAgent::Claude | InstallAgent::Antigravity => {
-                changes.push(apply_json_remove(
-                    agent,
-                    &mcp_path,
-                    "mcpServers",
-                    MCP_SERVER_KEY,
-                    opts.dry_run,
-                )?);
-
-                if opts.include_permissions {
-                    let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
-                    let rule = match agent {
-                        InstallAgent::Claude => CLAUDE_ALLOW_RULE,
-                        InstallAgent::Antigravity => AGY_ALLOW_RULE,
-                        InstallAgent::OpenCode => unreachable!(),
-                    };
-                    changes.push(apply_permissions_allow_remove(
-                        agent,
-                        &perms_path,
-                        rule,
-                        opts.dry_run,
-                    )?);
-                }
-            }
-        }
-
+        uninstall_mcp_and_permissions(agent, opts, xdg, &mut changes)?;
         if opts.include_hooks {
-            match agent {
-                InstallAgent::Claude => {
-                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
-                        changes.push(apply_claude_hooks_remove(&hooks_path, opts.dry_run)?);
-                    }
-                }
-                InstallAgent::Antigravity => {
-                    if let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) {
-                        if hooks_path.exists() {
-                            if !opts.dry_run {
-                                remove_if_exists(&hooks_path)?;
-                            }
-                            changes.push(FileChange {
-                                agent,
-                                path: hooks_path,
-                                kind: FileChangeKind::Removed,
-                                detail: "removed Antigravity passive memory lifecycle hooks"
-                                    .to_owned(),
-                            });
-                        } else {
-                            changes.push(FileChange {
-                                agent,
-                                path: hooks_path,
-                                kind: FileChangeKind::Unchanged,
-                                detail: "hooks file not present".to_owned(),
-                            });
-                        }
-                    }
-                }
-                InstallAgent::OpenCode => {}
-            }
+            uninstall_agent_hooks(agent, opts, &mut changes)?;
         }
-
         if opts.include_rules {
-            match agent {
-                InstallAgent::Claude | InstallAgent::OpenCode => {
-                    let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
-                    changes.push(apply_managed_markdown_remove(
-                        agent,
-                        &rules_path,
-                        opts.dry_run,
-                    )?);
-                }
-                InstallAgent::Antigravity => {
-                    let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
-                    let rules_path = plugin_dir.join("rules").join("AGENTS.md");
-                    let legacy_plugin_mcp = plugin_dir.join("mcp_config.json");
-
-                    for (path, detail) in [
-                        (
-                            rules_path,
-                            "removed Antigravity global memory routing rules",
-                        ),
-                        (
-                            legacy_plugin_mcp,
-                            "removed legacy plugin-scoped mcp_config.json",
-                        ),
-                    ] {
-                        if path.exists() {
-                            if !opts.dry_run {
-                                remove_if_exists(&path)?;
-                            }
-                            changes.push(FileChange {
-                                agent,
-                                path,
-                                kind: FileChangeKind::Removed,
-                                detail: detail.to_owned(),
-                            });
-                        } else if path.ends_with("AGENTS.md") {
-                            changes.push(FileChange {
-                                agent,
-                                path,
-                                kind: FileChangeKind::Unchanged,
-                                detail: "rules file not present".to_owned(),
-                            });
-                        }
-                    }
-                }
-            }
+            uninstall_agent_rules(agent, opts, xdg, &mut changes)?;
         }
-
         if agent == InstallAgent::Antigravity && (opts.include_rules || opts.include_hooks) {
-            let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
-            let rules_left = plugin_dir.join("rules").join("AGENTS.md").exists();
-            let hooks_left = plugin_dir.join("hooks.json").exists();
-            let plugin_json_path = plugin_dir.join("plugin.json");
-            if !rules_left && !hooks_left && plugin_json_path.exists() {
-                if !opts.dry_run {
-                    remove_if_exists(&plugin_json_path)?;
-                }
-                changes.push(FileChange {
-                    agent,
-                    path: plugin_json_path,
-                    kind: FileChangeKind::Removed,
-                    detail: "removed Antigravity plugin manifest".to_owned(),
-                });
-            }
-            if !opts.dry_run {
-                let _ = fs::remove_dir(plugin_dir.join("rules"));
-                let _ = fs::remove_dir(&plugin_dir);
-            }
+            cleanup_agy_plugin_manifest(opts, &mut changes)?;
         }
     }
 
     Ok(changes)
+}
+
+fn uninstall_mcp_and_permissions(
+    agent: InstallAgent,
+    opts: &UninstallMemoryOptions,
+    xdg: Option<&Path>,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
+    match agent {
+        InstallAgent::OpenCode => {
+            changes.push(apply_opencode_config_remove(
+                &mcp_path,
+                opts.include_permissions,
+                opts.dry_run,
+            )?);
+        }
+        InstallAgent::Claude | InstallAgent::Antigravity => {
+            changes.push(apply_json_remove(
+                agent,
+                &mcp_path,
+                "mcpServers",
+                MCP_SERVER_KEY,
+                opts.dry_run,
+            )?);
+
+            if opts.include_permissions {
+                let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
+                let rule = allow_rule_for_agent(agent);
+                changes.push(apply_permissions_allow_remove(
+                    agent,
+                    &perms_path,
+                    rule,
+                    opts.dry_run,
+                )?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn uninstall_agent_hooks(
+    agent: InstallAgent,
+    opts: &UninstallMemoryOptions,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) else {
+        return Ok(());
+    };
+    match agent {
+        InstallAgent::Claude => {
+            changes.push(apply_claude_hooks_remove(&hooks_path, opts.dry_run)?);
+        }
+        InstallAgent::Antigravity => {
+            let change = if hooks_path.exists() {
+                if !opts.dry_run {
+                    remove_if_exists(&hooks_path)?;
+                }
+                FileChange {
+                    agent,
+                    path: hooks_path,
+                    kind: FileChangeKind::Removed,
+                    detail: "removed Antigravity passive memory lifecycle hooks".to_owned(),
+                }
+            } else {
+                FileChange {
+                    agent,
+                    path: hooks_path,
+                    kind: FileChangeKind::Unchanged,
+                    detail: "hooks file not present".to_owned(),
+                }
+            };
+            changes.push(change);
+        }
+        InstallAgent::OpenCode => {}
+    }
+    Ok(())
+}
+
+fn uninstall_agent_rules(
+    agent: InstallAgent,
+    opts: &UninstallMemoryOptions,
+    xdg: Option<&Path>,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    match agent {
+        InstallAgent::Claude | InstallAgent::OpenCode => {
+            let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
+            changes.push(apply_managed_markdown_remove(
+                agent,
+                &rules_path,
+                opts.dry_run,
+            )?);
+        }
+        InstallAgent::Antigravity => {
+            let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
+            let files = [
+                (
+                    plugin_dir.join("rules").join("AGENTS.md"),
+                    "removed Antigravity global memory routing rules",
+                ),
+                (
+                    plugin_dir.join("mcp_config.json"),
+                    "removed legacy plugin-scoped mcp_config.json",
+                ),
+            ];
+            for (path, detail) in files {
+                if path.exists() {
+                    if !opts.dry_run {
+                        remove_if_exists(&path)?;
+                    }
+                    changes.push(FileChange {
+                        agent,
+                        path,
+                        kind: FileChangeKind::Removed,
+                        detail: detail.to_owned(),
+                    });
+                } else if path.ends_with("AGENTS.md") {
+                    changes.push(FileChange {
+                        agent,
+                        path,
+                        kind: FileChangeKind::Unchanged,
+                        detail: "rules file not present".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_agy_plugin_manifest(
+    opts: &UninstallMemoryOptions,
+    changes: &mut Vec<FileChange>,
+) -> Result<(), String> {
+    let plugin_dir = agy_rules_plugin_dir(&opts.home_dir);
+    let rules_left = plugin_dir.join("rules").join("AGENTS.md").exists();
+    let hooks_left = plugin_dir.join("hooks.json").exists();
+    let plugin_json_path = plugin_dir.join("plugin.json");
+    if !rules_left && !hooks_left && plugin_json_path.exists() {
+        if !opts.dry_run {
+            remove_if_exists(&plugin_json_path)?;
+        }
+        changes.push(FileChange {
+            agent: InstallAgent::Antigravity,
+            path: plugin_json_path,
+            kind: FileChangeKind::Removed,
+            detail: "removed Antigravity plugin manifest".to_owned(),
+        });
+    }
+    if !opts.dry_run {
+        let _ = fs::remove_dir(plugin_dir.join("rules"));
+        let _ = fs::remove_dir(&plugin_dir);
+    }
+    Ok(())
+}
+
+fn allow_rule_for_agent(agent: InstallAgent) -> &'static str {
+    match agent {
+        InstallAgent::Claude => CLAUDE_ALLOW_RULE,
+        InstallAgent::Antigravity => AGY_ALLOW_RULE,
+        InstallAgent::OpenCode => OPENCODE_PERMISSION_KEY,
+    }
 }
 
 fn build_mcp_entry(
@@ -562,55 +624,66 @@ fn build_mcp_entry(
     }
 }
 
-fn apply_json_upsert(
+enum JsonEditOutcome {
+    Changed(String),
+    Unchanged(String),
+}
+
+enum JsonMissing<'a> {
+    Create,
+    Skip {
+        missing_detail: &'a str,
+        empty_detail: &'a str,
+    },
+}
+
+fn edit_json_file<F>(
     agent: InstallAgent,
     path: &Path,
-    container_key: &str,
-    entry_key: &str,
-    entry_val: Value,
     dry_run: bool,
-) -> Result<FileChange, String> {
+    missing: JsonMissing<'_>,
+    mutate: F,
+) -> Result<FileChange, String>
+where
+    F: FnOnce(&mut Map<String, Value>) -> Result<JsonEditOutcome, String>,
+{
     let existing = read_optional_file(path)?;
-    let mut root: Map<String, Value> = match &existing {
-        None => Map::new(),
-        Some(raw) if raw.trim().is_empty() => Map::new(),
-        Some(raw) => serde_json::from_str::<Value>(raw)
-            .map_err(|e| format!("failed to parse existing JSON '{}': {e}", path.display()))?
-            .as_object()
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "expected top-level JSON object in '{}', refusing to overwrite",
-                    path.display()
-                )
-            })?,
-    };
-
-    let container = root
-        .entry(container_key.to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(servers) = container.as_object_mut() else {
-        return Err(format!(
-            "expected '{container_key}' to be a JSON object in '{}', refusing to overwrite",
-            path.display()
-        ));
-    };
-
-    let already_equal = servers.get(entry_key) == Some(&entry_val);
-    if already_equal {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("{container_key}.{entry_key} already up to date"),
-        });
+    match (&existing, missing) {
+        (None, JsonMissing::Skip { missing_detail, .. }) => {
+            return Ok(FileChange {
+                agent,
+                path: path.to_path_buf(),
+                kind: FileChangeKind::Unchanged,
+                detail: missing_detail.to_owned(),
+            });
+        }
+        (Some(raw), JsonMissing::Skip { empty_detail, .. }) if raw.trim().is_empty() => {
+            return Ok(FileChange {
+                agent,
+                path: path.to_path_buf(),
+                kind: FileChangeKind::Unchanged,
+                detail: empty_detail.to_owned(),
+            });
+        }
+        _ => {}
     }
 
-    servers.insert(entry_key.to_owned(), entry_val);
+    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+    let detail = match mutate(&mut root)? {
+        JsonEditOutcome::Unchanged(detail) => {
+            return Ok(FileChange {
+                agent,
+                path: path.to_path_buf(),
+                kind: FileChangeKind::Unchanged,
+                detail,
+            });
+        }
+        JsonEditOutcome::Changed(detail) => detail,
+    };
+
     let rendered = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
         + "\n";
-
     let kind = if existing.is_some() {
         FileChangeKind::Updated
     } else {
@@ -625,7 +698,39 @@ fn apply_json_upsert(
         agent,
         path: path.to_path_buf(),
         kind,
-        detail: format!("registered stdio MCP server {container_key}.{entry_key}"),
+        detail,
+    })
+}
+
+fn apply_json_upsert(
+    agent: InstallAgent,
+    path: &Path,
+    container_key: &str,
+    entry_key: &str,
+    entry_val: Value,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    edit_json_file(agent, path, dry_run, JsonMissing::Create, |root| {
+        let container = root
+            .entry(container_key.to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(servers) = container.as_object_mut() else {
+            return Err(format!(
+                "expected '{container_key}' to be a JSON object in '{}', refusing to overwrite",
+                path.display()
+            ));
+        };
+
+        if servers.get(entry_key) == Some(&entry_val) {
+            return Ok(JsonEditOutcome::Unchanged(format!(
+                "{container_key}.{entry_key} already up to date"
+            )));
+        }
+
+        servers.insert(entry_key.to_owned(), entry_val);
+        Ok(JsonEditOutcome::Changed(format!(
+            "registered stdio MCP server {container_key}.{entry_key}"
+        )))
     })
 }
 
@@ -636,62 +741,30 @@ fn apply_json_remove(
     entry_key: &str,
     dry_run: bool,
 ) -> Result<FileChange, String> {
-    let Some(raw) = read_optional_file(path)? else {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: "config file not present".to_owned(),
-        });
-    };
-    if raw.trim().is_empty() {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("{container_key}.{entry_key} not present"),
-        });
-    }
-
-    let mut root = serde_json::from_str::<Value>(&raw)
-        .map_err(|e| format!("failed to parse existing JSON '{}': {e}", path.display()))?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "expected top-level JSON object in '{}', refusing to overwrite",
-                path.display()
-            )
-        })?;
-
-    let removed = root
-        .get_mut(container_key)
-        .and_then(Value::as_object_mut)
-        .is_some_and(|servers| servers.remove(entry_key).is_some());
-
-    if !removed {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("{container_key}.{entry_key} not present"),
-        });
-    }
-
-    let rendered = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
-        + "\n";
-    if !dry_run {
-        atomic_write(path, rendered.as_bytes())
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-
-    Ok(FileChange {
+    let not_present = format!("{container_key}.{entry_key} not present");
+    edit_json_file(
         agent,
-        path: path.to_path_buf(),
-        kind: FileChangeKind::Updated,
-        detail: format!("removed {container_key}.{entry_key}"),
-    })
+        path,
+        dry_run,
+        JsonMissing::Skip {
+            missing_detail: "config file not present",
+            empty_detail: &not_present,
+        },
+        |root| {
+            let removed = root
+                .get_mut(container_key)
+                .and_then(Value::as_object_mut)
+                .is_some_and(|servers| servers.remove(entry_key).is_some());
+
+            if !removed {
+                Ok(JsonEditOutcome::Unchanged(not_present.clone()))
+            } else {
+                Ok(JsonEditOutcome::Changed(format!(
+                    "removed {container_key}.{entry_key}"
+                )))
+            }
+        },
+    )
 }
 
 fn apply_permissions_allow_upsert(
@@ -700,58 +773,37 @@ fn apply_permissions_allow_upsert(
     rule: &str,
     dry_run: bool,
 ) -> Result<FileChange, String> {
-    let existing = read_optional_file(path)?;
-    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+    edit_json_file(agent, path, dry_run, JsonMissing::Create, |root| {
+        let perms = root
+            .entry("permissions".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(perms_obj) = perms.as_object_mut() else {
+            return Err(format!(
+                "expected 'permissions' to be a JSON object in '{}', refusing to overwrite",
+                path.display()
+            ));
+        };
 
-    let perms = root
-        .entry("permissions".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(perms_obj) = perms.as_object_mut() else {
-        return Err(format!(
-            "expected 'permissions' to be a JSON object in '{}', refusing to overwrite",
-            path.display()
-        ));
-    };
+        let allow = perms_obj
+            .entry("allow".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Some(allow_arr) = allow.as_array_mut() else {
+            return Err(format!(
+                "expected 'permissions.allow' to be a JSON array in '{}', refusing to overwrite",
+                path.display()
+            ));
+        };
 
-    let allow = perms_obj
-        .entry("allow".to_owned())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(allow_arr) = allow.as_array_mut() else {
-        return Err(format!(
-            "expected 'permissions.allow' to be a JSON array in '{}', refusing to overwrite",
-            path.display()
-        ));
-    };
+        if allow_arr.iter().any(|v| v.as_str() == Some(rule)) {
+            return Ok(JsonEditOutcome::Unchanged(format!(
+                "permissions.allow already includes {rule}"
+            )));
+        }
 
-    if allow_arr.iter().any(|v| v.as_str() == Some(rule)) {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("permissions.allow already includes {rule}"),
-        });
-    }
-
-    allow_arr.push(Value::String(rule.to_owned()));
-    let rendered = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
-        + "\n";
-
-    let kind = if existing.is_some() {
-        FileChangeKind::Updated
-    } else {
-        FileChangeKind::Created
-    };
-    if !dry_run {
-        atomic_write(path, rendered.as_bytes())
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-
-    Ok(FileChange {
-        agent,
-        path: path.to_path_buf(),
-        kind,
-        detail: format!("added permissions.allow rule {rule}"),
+        allow_arr.push(Value::String(rule.to_owned()));
+        Ok(JsonEditOutcome::Changed(format!(
+            "added permissions.allow rule {rule}"
+        )))
     })
 }
 
@@ -761,58 +813,36 @@ fn apply_permissions_allow_remove(
     rule: &str,
     dry_run: bool,
 ) -> Result<FileChange, String> {
-    let Some(raw) = read_optional_file(path)? else {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: "settings file not present".to_owned(),
-        });
-    };
-    if raw.trim().is_empty() {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("permissions.allow rule {rule} not present"),
-        });
-    }
-
-    let mut root = parse_optional_json_object(Some(&raw), path)?;
-    let removed = root
-        .get_mut("permissions")
-        .and_then(Value::as_object_mut)
-        .and_then(|perms| perms.get_mut("allow"))
-        .and_then(Value::as_array_mut)
-        .is_some_and(|allow| {
-            let before = allow.len();
-            allow.retain(|v| v.as_str() != Some(rule));
-            allow.len() < before
-        });
-
-    if !removed {
-        return Ok(FileChange {
-            agent,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("permissions.allow rule {rule} not present"),
-        });
-    }
-
-    let rendered = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
-        + "\n";
-    if !dry_run {
-        atomic_write(path, rendered.as_bytes())
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-
-    Ok(FileChange {
+    let not_present = format!("permissions.allow rule {rule} not present");
+    edit_json_file(
         agent,
-        path: path.to_path_buf(),
-        kind: FileChangeKind::Updated,
-        detail: format!("removed permissions.allow rule {rule}"),
-    })
+        path,
+        dry_run,
+        JsonMissing::Skip {
+            missing_detail: "settings file not present",
+            empty_detail: &not_present,
+        },
+        |root| {
+            let removed = root
+                .get_mut("permissions")
+                .and_then(Value::as_object_mut)
+                .and_then(|perms| perms.get_mut("allow"))
+                .and_then(Value::as_array_mut)
+                .is_some_and(|allow| {
+                    let before = allow.len();
+                    allow.retain(|v| v.as_str() != Some(rule));
+                    allow.len() < before
+                });
+
+            if !removed {
+                Ok(JsonEditOutcome::Unchanged(not_present.clone()))
+            } else {
+                Ok(JsonEditOutcome::Changed(format!(
+                    "removed permissions.allow rule {rule}"
+                )))
+            }
+        },
+    )
 }
 
 fn apply_opencode_config_upsert(
@@ -821,75 +851,56 @@ fn apply_opencode_config_upsert(
     include_permissions: bool,
     dry_run: bool,
 ) -> Result<FileChange, String> {
-    let existing = read_optional_file(path)?;
-    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+    edit_json_file(
+        InstallAgent::OpenCode,
+        path,
+        dry_run,
+        JsonMissing::Create,
+        |root| {
+            let mcp_container = root
+                .entry("mcp".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            let Some(servers) = mcp_container.as_object_mut() else {
+                return Err(format!(
+                    "expected 'mcp' to be a JSON object in '{}', refusing to overwrite",
+                    path.display()
+                ));
+            };
 
-    let mcp_container = root
-        .entry("mcp".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(servers) = mcp_container.as_object_mut() else {
-        return Err(format!(
-            "expected 'mcp' to be a JSON object in '{}', refusing to overwrite",
-            path.display()
-        ));
-    };
+            let mcp_changed = servers.get(MCP_SERVER_KEY) != Some(&mcp_entry);
+            if mcp_changed {
+                servers.insert(MCP_SERVER_KEY.to_owned(), mcp_entry);
+            }
 
-    let mcp_changed = servers.get(MCP_SERVER_KEY) != Some(&mcp_entry);
-    if mcp_changed {
-        servers.insert(MCP_SERVER_KEY.to_owned(), mcp_entry);
-    }
+            let perm_changed = if include_permissions {
+                upsert_opencode_permission(root, path)?
+            } else {
+                false
+            };
 
-    let perm_changed = if include_permissions {
-        upsert_opencode_permission(&mut root, path)?
-    } else {
-        false
-    };
-
-    if !mcp_changed && !perm_changed {
-        let detail = if include_permissions {
-            format!(
-                "mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY} already up to date"
-            )
-        } else {
-            format!("mcp.{MCP_SERVER_KEY} already up to date")
-        };
-        return Ok(FileChange {
-            agent: InstallAgent::OpenCode,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail,
-        });
-    }
-
-    let rendered = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
-        + "\n";
-
-    let kind = if existing.is_some() {
-        FileChangeKind::Updated
-    } else {
-        FileChangeKind::Created
-    };
-    if !dry_run {
-        atomic_write(path, rendered.as_bytes())
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-
-    let detail = match (mcp_changed, perm_changed) {
-        (true, true) => format!(
-            "registered stdio MCP server mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY}=allow"
-        ),
-        (true, false) => format!("registered stdio MCP server mcp.{MCP_SERVER_KEY}"),
-        (false, true) => format!("added permission.{OPENCODE_PERMISSION_KEY}=allow"),
-        (false, false) => unreachable!(),
-    };
-
-    Ok(FileChange {
-        agent: InstallAgent::OpenCode,
-        path: path.to_path_buf(),
-        kind,
-        detail,
-    })
+            match (mcp_changed, perm_changed) {
+                (false, false) => {
+                    let detail = if include_permissions {
+                        format!(
+                            "mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY} already up to date"
+                        )
+                    } else {
+                        format!("mcp.{MCP_SERVER_KEY} already up to date")
+                    };
+                    Ok(JsonEditOutcome::Unchanged(detail))
+                }
+                (true, true) => Ok(JsonEditOutcome::Changed(format!(
+                    "registered stdio MCP server mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY}=allow"
+                ))),
+                (true, false) => Ok(JsonEditOutcome::Changed(format!(
+                    "registered stdio MCP server mcp.{MCP_SERVER_KEY}"
+                ))),
+                (false, true) => Ok(JsonEditOutcome::Changed(format!(
+                    "added permission.{OPENCODE_PERMISSION_KEY}=allow"
+                ))),
+            }
+        },
+    )
 }
 
 fn upsert_opencode_permission(root: &mut Map<String, Value>, path: &Path) -> Result<bool, String> {
@@ -938,75 +949,49 @@ fn apply_opencode_config_remove(
     include_permissions: bool,
     dry_run: bool,
 ) -> Result<FileChange, String> {
-    let Some(raw) = read_optional_file(path)? else {
-        return Ok(FileChange {
-            agent: InstallAgent::OpenCode,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: "config file not present".to_owned(),
-        });
-    };
-    if raw.trim().is_empty() {
-        return Ok(FileChange {
-            agent: InstallAgent::OpenCode,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("mcp.{MCP_SERVER_KEY} not present"),
-        });
-    }
+    let not_present = format!("mcp.{MCP_SERVER_KEY} not present");
+    edit_json_file(
+        InstallAgent::OpenCode,
+        path,
+        dry_run,
+        JsonMissing::Skip {
+            missing_detail: "config file not present",
+            empty_detail: &not_present,
+        },
+        |root| {
+            let mcp_removed = root
+                .get_mut("mcp")
+                .and_then(Value::as_object_mut)
+                .is_some_and(|servers| servers.remove(MCP_SERVER_KEY).is_some());
 
-    let mut root = parse_optional_json_object(Some(&raw), path)?;
-    let mcp_removed = root
-        .get_mut("mcp")
-        .and_then(Value::as_object_mut)
-        .is_some_and(|servers| servers.remove(MCP_SERVER_KEY).is_some());
-
-    let mut perm_removed = false;
-    if include_permissions {
-        let mut remove_empty_perm = false;
-        if let Some(perms) = root.get_mut("permission").and_then(Value::as_object_mut) {
-            if perms.remove(OPENCODE_PERMISSION_KEY).is_some() {
-                perm_removed = true;
-                remove_empty_perm = perms.is_empty();
+            let mut perm_removed = false;
+            if include_permissions {
+                let mut remove_empty_perm = false;
+                if let Some(perms) = root.get_mut("permission").and_then(Value::as_object_mut) {
+                    if perms.remove(OPENCODE_PERMISSION_KEY).is_some() {
+                        perm_removed = true;
+                        remove_empty_perm = perms.is_empty();
+                    }
+                }
+                if remove_empty_perm {
+                    root.remove("permission");
+                }
             }
-        }
-        if remove_empty_perm {
-            root.remove("permission");
-        }
-    }
 
-    if !mcp_removed && !perm_removed {
-        return Ok(FileChange {
-            agent: InstallAgent::OpenCode,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: format!("mcp.{MCP_SERVER_KEY} not present"),
-        });
-    }
-
-    let rendered = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
-        + "\n";
-    if !dry_run {
-        atomic_write(path, rendered.as_bytes())
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-
-    let detail = match (mcp_removed, perm_removed) {
-        (true, true) => {
-            format!("removed mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY}")
-        }
-        (true, false) => format!("removed mcp.{MCP_SERVER_KEY}"),
-        (false, true) => format!("removed permission.{OPENCODE_PERMISSION_KEY}"),
-        (false, false) => unreachable!(),
-    };
-
-    Ok(FileChange {
-        agent: InstallAgent::OpenCode,
-        path: path.to_path_buf(),
-        kind: FileChangeKind::Updated,
-        detail,
-    })
+            match (mcp_removed, perm_removed) {
+                (false, false) => Ok(JsonEditOutcome::Unchanged(not_present.clone())),
+                (true, true) => Ok(JsonEditOutcome::Changed(format!(
+                    "removed mcp.{MCP_SERVER_KEY} and permission.{OPENCODE_PERMISSION_KEY}"
+                ))),
+                (true, false) => Ok(JsonEditOutcome::Changed(format!(
+                    "removed mcp.{MCP_SERVER_KEY}"
+                ))),
+                (false, true) => Ok(JsonEditOutcome::Changed(format!(
+                    "removed permission.{OPENCODE_PERMISSION_KEY}"
+                ))),
+            }
+        },
+    )
 }
 
 fn parse_optional_json_object(
@@ -1453,138 +1438,103 @@ fn apply_claude_hooks_upsert(
     vault_dir: Option<&Path>,
     dry_run: bool,
 ) -> Result<FileChange, String> {
-    let existing = read_optional_file(path)?;
-    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+    edit_json_file(
+        InstallAgent::Claude,
+        path,
+        dry_run,
+        JsonMissing::Create,
+        |root| {
+            let hooks_val = root
+                .entry("hooks".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            let Some(hooks_obj) = hooks_val.as_object_mut() else {
+                return Err(format!(
+                    "expected 'hooks' to be a JSON object in '{}', refusing to overwrite",
+                    path.display()
+                ));
+            };
 
-    let hooks_val = root
-        .entry("hooks".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(hooks_obj) = hooks_val.as_object_mut() else {
-        return Err(format!(
-            "expected 'hooks' to be a JSON object in '{}', refusing to overwrite",
-            path.display()
-        ));
-    };
-
-    let mut changed = false;
-    for (event_name, expected_group) in claude_managed_hook_specs(bin_path, vault_dir) {
-        let entry = hooks_obj
-            .entry(event_name.to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        let Some(arr) = entry.as_array_mut() else {
-            return Err(format!(
-                "expected 'hooks.{event_name}' to be a JSON array in '{}', refusing to overwrite",
-                path.display()
-            ));
-        };
-        if let Some(pos) = arr.iter().position(is_managed_claude_hook_group) {
-            if arr[pos] != expected_group {
-                arr[pos] = expected_group;
-                changed = true;
+            let mut changed = false;
+            for (event_name, expected_group) in claude_managed_hook_specs(bin_path, vault_dir) {
+                let entry = hooks_obj
+                    .entry(event_name.to_owned())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                let Some(arr) = entry.as_array_mut() else {
+                    return Err(format!(
+                        "expected 'hooks.{event_name}' to be a JSON array in '{}', refusing to overwrite",
+                        path.display()
+                    ));
+                };
+                if let Some(pos) = arr.iter().position(is_managed_claude_hook_group) {
+                    if arr[pos] != expected_group {
+                        arr[pos] = expected_group;
+                        changed = true;
+                    }
+                } else {
+                    arr.push(expected_group);
+                    changed = true;
+                }
             }
-        } else {
-            arr.push(expected_group);
-            changed = true;
-        }
-    }
 
-    if !changed {
-        return Ok(FileChange {
-            agent: InstallAgent::Claude,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: "Claude Code passive memory hooks already up to date".to_owned(),
-        });
-    }
-
-    let rendered = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
-        + "\n";
-    let kind = if existing.is_some() {
-        FileChangeKind::Updated
-    } else {
-        FileChangeKind::Created
-    };
-    if !dry_run {
-        atomic_write(path, rendered.as_bytes())
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-
-    Ok(FileChange {
-        agent: InstallAgent::Claude,
-        path: path.to_path_buf(),
-        kind,
-        detail: "registered passive memory hooks (SessionStart, UserPromptSubmit, PostToolUse, Stop, PreCompact, SessionEnd)"
-            .to_owned(),
-    })
+            if !changed {
+                Ok(JsonEditOutcome::Unchanged(
+                    "Claude Code passive memory hooks already up to date".to_owned(),
+                ))
+            } else {
+                Ok(JsonEditOutcome::Changed(
+                    "registered passive memory hooks (SessionStart, UserPromptSubmit, PostToolUse, Stop, PreCompact, SessionEnd)"
+                        .to_owned(),
+                ))
+            }
+        },
+    )
 }
 
 fn apply_claude_hooks_remove(path: &Path, dry_run: bool) -> Result<FileChange, String> {
-    let Some(raw) = read_optional_file(path)? else {
-        return Ok(FileChange {
-            agent: InstallAgent::Claude,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: "settings file not present".to_owned(),
-        });
-    };
-    if raw.trim().is_empty() {
-        return Ok(FileChange {
-            agent: InstallAgent::Claude,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: "passive memory hooks not present".to_owned(),
-        });
-    }
+    edit_json_file(
+        InstallAgent::Claude,
+        path,
+        dry_run,
+        JsonMissing::Skip {
+            missing_detail: "settings file not present",
+            empty_detail: "passive memory hooks not present",
+        },
+        |root| {
+            let mut removed = false;
+            let mut remove_empty_hooks = false;
 
-    let mut root = parse_optional_json_object(Some(&raw), path)?;
-    let mut removed = false;
-    let mut remove_empty_hooks = false;
-
-    if let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) {
-        let mut empty_events = Vec::new();
-        for &event_name in CLAUDE_MANAGED_HOOK_EVENTS {
-            if let Some(arr) = hooks_obj.get_mut(event_name).and_then(Value::as_array_mut) {
-                let before = arr.len();
-                arr.retain(|group| !is_managed_claude_hook_group(group));
-                if arr.len() != before {
-                    removed = true;
+            if let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+                let mut empty_events = Vec::new();
+                for &event_name in CLAUDE_MANAGED_HOOK_EVENTS {
+                    if let Some(arr) = hooks_obj.get_mut(event_name).and_then(Value::as_array_mut) {
+                        let before = arr.len();
+                        arr.retain(|group| !is_managed_claude_hook_group(group));
+                        if arr.len() != before {
+                            removed = true;
+                        }
+                        if arr.is_empty() {
+                            empty_events.push(event_name.to_owned());
+                        }
+                    }
                 }
-                if arr.is_empty() {
-                    empty_events.push(event_name.to_owned());
+                for ev in empty_events {
+                    hooks_obj.remove(&ev);
                 }
+                remove_empty_hooks = hooks_obj.is_empty();
             }
-        }
-        for ev in empty_events {
-            hooks_obj.remove(&ev);
-        }
-        remove_empty_hooks = hooks_obj.is_empty();
-    }
-    if remove_empty_hooks {
-        root.remove("hooks");
-    }
+            if remove_empty_hooks {
+                root.remove("hooks");
+            }
 
-    if !removed {
-        return Ok(FileChange {
-            agent: InstallAgent::Claude,
-            path: path.to_path_buf(),
-            kind: FileChangeKind::Unchanged,
-            detail: "passive memory hooks not present".to_owned(),
-        });
-    }
-
-    let rendered = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
-        + "\n";
-    if !dry_run {
-        atomic_write(path, rendered.as_bytes())
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-
-    Ok(FileChange {
-        agent: InstallAgent::Claude,
-        path: path.to_path_buf(),
-        kind: FileChangeKind::Updated,
-        detail: "removed passive memory hooks".to_owned(),
-    })
+            if !removed {
+                Ok(JsonEditOutcome::Unchanged(
+                    "passive memory hooks not present".to_owned(),
+                ))
+            } else {
+                Ok(JsonEditOutcome::Changed(
+                    "removed passive memory hooks".to_owned(),
+                ))
+            }
+        },
+    )
 }

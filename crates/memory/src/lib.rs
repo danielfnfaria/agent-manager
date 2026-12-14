@@ -14,6 +14,7 @@ pub mod install;
 pub mod mcp;
 pub mod model;
 pub mod project;
+pub(crate) mod sqlite;
 pub mod telemetry;
 pub mod vault;
 
