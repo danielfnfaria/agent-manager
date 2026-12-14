@@ -1,0 +1,815 @@
+use super::env::{
+    AgentEnvSync, ForwardedEnv, build_env_exec_argv, build_env_exec_argv_with_unsets,
+};
+use crate::cli::{LaunchAgent, LaunchOptions};
+use std::path::Path;
+use std::process::Command;
+
+/// Default tmux prefix key bound to toggle the monitor footer (`prefix + a`).
+pub const DEFAULT_TOGGLE_KEY: &str = "a";
+/// Default tmux prefix key bound to open the floating agent-flow popup (`prefix + A`).
+pub const DEFAULT_POPUP_KEY: &str = "A";
+/// Default tmux prefix key bound to toggle the tmux status bar (`prefix + b`).
+pub const DEFAULT_STATUS_KEY: &str = "b";
+/// Default refresh interval (seconds) for the live `tmux-status` widget.
+pub const DEFAULT_STATUS_INTERVAL_SECS: u16 = 2;
+/// Minimum `status-right-length` ensured when wiring the `tmux-status` widget so it isn't truncated.
+const MIN_STATUS_RIGHT_LENGTH: u16 = 160;
+/// `status-left-length` for the dedicated standalone `launch` status bar.
+const DEDICATED_STATUS_LEFT_LENGTH: u16 = 48;
+/// Base dark charcoal bar style for dedicated standalone `launch` sessions.
+pub(super) const DEDICATED_STATUS_STYLE: &str = "bg=colour235,fg=colour252";
+/// Minimal window tab format shown only when a standalone session has >1 window.
+const DEDICATED_WINDOW_STATUS_CURRENT_FORMAT: &str = "#[fg=colour255,bg=colour238,bold]#{?#{>:#{session_windows},1}, #I:#W ,}#[fg=colour252,bg=colour235,nobold]";
+const DEDICATED_WINDOW_STATUS_FORMAT: &str =
+    "#[fg=colour245,bg=colour235]#{?#{>:#{session_windows},1}, #I:#W ,}";
+/// Safe byte budget for caller environment overrides added to a single tmux
+/// `new-session` / `new-window` command, staying well below tmux's `IMSG_MAXSIZE` (16 KiB).
+const MAX_TMUX_CREATE_ENV_BYTES: usize = 10_000;
+
+/// Inputs for [`build_display_popup_args`].
+pub struct DisplayPopupSpec<'a> {
+    pub width: &'a str,
+    pub height: &'a str,
+    pub client: Option<&'a str>,
+    pub cwd: &'a Path,
+    pub borderless: bool,
+    pub env: &'a ForwardedEnv,
+    pub monitor_bin: &'a Path,
+    pub monitor_args: &'a [String],
+}
+
+/// Builds the tmux `display-popup` arguments for `agent-manager tmux-popup`.
+///
+/// When `spec.borderless` is `true`, passes `-B` (tmux 3.3+) so `agent-manager`'s own
+/// rounded outline (`╭─ <session> ─╮`) acts as the single crisp popup border.
+pub fn build_display_popup_args(spec: &DisplayPopupSpec<'_>) -> Vec<String> {
+    let mut args = vec!["display-popup".to_owned(), "-E".to_owned()];
+    if spec.borderless {
+        args.push("-B".to_owned());
+    }
+    if let Some(c) = spec.client.filter(|s| !s.trim().is_empty()) {
+        args.push("-c".to_owned());
+        args.push(c.to_owned());
+    }
+    args.push("-w".to_owned());
+    args.push(spec.width.to_owned());
+    args.push("-h".to_owned());
+    args.push(spec.height.to_owned());
+    args.push("-d".to_owned());
+    args.push(spec.cwd.to_string_lossy().into_owned());
+    spec.env.push_tmux_flags(&mut args);
+    args.push("--".to_owned());
+    args.extend(build_env_exec_argv(spec.monitor_bin, spec.monitor_args));
+    args
+}
+
+/// Inputs for [`build_new_session_args`].
+pub struct NewSessionSpec<'a> {
+    pub session_name: &'a str,
+    pub window_name: &'a str,
+    pub cwd: &'a Path,
+    pub size: (u16, u16),
+    pub env: &'a ForwardedEnv,
+    pub env_sync: &'a AgentEnvSync,
+    pub extra_agent_env: &'a [(String, String)],
+    pub agent_bin: &'a Path,
+    pub agent_args: &'a [String],
+}
+
+/// Inputs for [`build_new_window_args`].
+pub struct NewWindowSpec<'a> {
+    pub window_name: &'a str,
+    pub cwd: &'a Path,
+    pub env: &'a ForwardedEnv,
+    pub env_sync: &'a AgentEnvSync,
+    pub extra_agent_env: &'a [(String, String)],
+    pub agent_bin: &'a Path,
+    pub agent_args: &'a [String],
+}
+
+fn append_agent_env_and_exec(
+    args: &mut Vec<String>,
+    env: &ForwardedEnv,
+    env_sync: &AgentEnvSync,
+    extra_agent_env: &[(String, String)],
+    agent_bin: &Path,
+    agent_args: &[String],
+) {
+    env.push_tmux_flags(args);
+    let (sync_sets, sync_unsets) = env_sync.budgeted_pane_overrides(env, MAX_TMUX_CREATE_ENV_BYTES);
+    for (key, val) in sync_sets {
+        args.push("-e".to_owned());
+        args.push(format!("{key}={val}"));
+    }
+    for (key, val) in extra_agent_env {
+        args.push("-e".to_owned());
+        args.push(format!("{key}={val}"));
+    }
+    args.push("--".to_owned());
+    args.extend(build_env_exec_argv_with_unsets(
+        agent_bin,
+        agent_args,
+        &sync_unsets,
+    ));
+}
+
+/// Builds the tmux `new-session` arguments (for launching outside `$TMUX`).
+pub fn build_new_session_args(spec: &NewSessionSpec<'_>) -> Vec<String> {
+    let (cols, rows) = spec.size;
+    let mut args = vec![
+        "new-session".to_owned(),
+        "-d".to_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        "#{session_id} #{window_id} #{pane_id} #{pane_pid}".to_owned(),
+        "-s".to_owned(),
+        spec.session_name.to_owned(),
+        "-n".to_owned(),
+        spec.window_name.to_owned(),
+        "-c".to_owned(),
+        spec.cwd.to_string_lossy().into_owned(),
+        "-x".to_owned(),
+        cols.to_string(),
+        "-y".to_owned(),
+        rows.to_string(),
+    ];
+    append_agent_env_and_exec(
+        &mut args,
+        spec.env,
+        spec.env_sync,
+        spec.extra_agent_env,
+        spec.agent_bin,
+        spec.agent_args,
+    );
+    args
+}
+
+/// Builds the tmux `new-window` arguments (when `-w` / `--new-window` is passed inside `$TMUX`).
+pub fn build_new_window_args(spec: &NewWindowSpec<'_>) -> Vec<String> {
+    let mut args = vec![
+        "new-window".to_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        "#{window_id} #{pane_id} #{pane_pid}".to_owned(),
+        "-n".to_owned(),
+        spec.window_name.to_owned(),
+        "-c".to_owned(),
+        spec.cwd.to_string_lossy().into_owned(),
+    ];
+    append_agent_env_and_exec(
+        &mut args,
+        spec.env,
+        spec.env_sync,
+        spec.extra_agent_env,
+        spec.agent_bin,
+        spec.agent_args,
+    );
+    args
+}
+
+/// Builds a strictly session-scoped tmux `set-option -t <session_id> <option> <value>` command.
+///
+/// Never passes `-g` or `-s` so global and other-session options remain untouched.
+pub fn build_session_option_args(session_id: &str, option: &str, value: &str) -> Vec<String> {
+    vec![
+        "set-option".to_owned(),
+        "-t".to_owned(),
+        session_id.to_owned(),
+        option.to_owned(),
+        value.to_owned(),
+    ]
+}
+
+/// Builds the tmux `set-option` arguments to show or hide the status bar for a single session.
+///
+/// Uses session-scoped `-t <session_id>` with no `-g` or `-s` flag so global and
+/// server options remain untouched.
+pub fn build_set_status_args(session_id: &str, enabled: bool) -> Vec<String> {
+    build_session_option_args(session_id, "status", if enabled { "on" } else { "off" })
+}
+
+/// Builds the tmux `set-option` arguments to hide the status bar for a single session.
+pub fn build_hide_status_args(session_id: &str) -> Vec<String> {
+    build_set_status_args(session_id, false)
+}
+
+/// Builds the `#(...)` tmux status-right widget fragment invoking `agent-manager tmux-status`.
+pub fn build_status_widget(monitor_bin: &Path) -> String {
+    let bin = sh_double_quote_token(&monitor_bin.to_string_lossy());
+    format!(" #({bin} tmux-status --pane \"#{{pane_id}}\" --project \"#{{pane_current_path}}\") ")
+}
+
+/// Wraps `build_status_widget` in an isolated high-contrast dark pill for embedding into
+/// an existing tmux session's `status-right` (e.g. Dracula / powerline themes).
+pub fn build_embedded_status_widget(monitor_bin: &Path) -> String {
+    let widget = build_status_widget(monitor_bin);
+    format!("#[fg=colour252,bg=colour235]{widget}#[default]")
+}
+
+/// Prepends `widget` to an existing tmux `status-right` value if `tmux-status` is not already present.
+///
+/// Prepending keeps the widget out of trailing powerline pills (such as Dracula's date/clock block)
+/// and returns `None` when `current` already contains `tmux-status` so repeated launches stay idempotent.
+pub fn merge_status_right(current: &str, widget: &str) -> Option<String> {
+    if current.contains("tmux-status") {
+        return None;
+    }
+    if current.trim().is_empty() {
+        return Some(widget.to_owned());
+    }
+    if current.starts_with(' ') || widget.ends_with(' ') {
+        Some(format!("{widget}{current}"))
+    } else {
+        Some(format!("{widget} {current}"))
+    }
+}
+
+/// Formats a tmux `prefix` option value (e.g. `C-b`, `C-a`) into a compact cheat-sheet token (`^b`, `^a`).
+pub fn format_tmux_prefix_hint(prefix: &str) -> String {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return "^b".to_owned();
+    }
+    if let Some(rest) = trimmed.strip_prefix("C-") {
+        if !rest.is_empty() {
+            return format!("^{rest}");
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn escape_tmux_format_text(text: &str) -> String {
+    text.replace('#', "##")
+}
+
+const fn agent_badge_bg(agent: LaunchAgent) -> &'static str {
+    match agent {
+        LaunchAgent::Antigravity => "colour75",
+        LaunchAgent::Claude => "colour176",
+        LaunchAgent::OpenCode => "colour114",
+    }
+}
+
+/// Builds the left project badge for a dedicated standalone `agent-manager launch` status bar.
+///
+/// Highlights in warm yellow while tmux `client_prefix` is active for clear shortcut feedback.
+pub fn build_dedicated_status_left(opts: &LaunchOptions) -> String {
+    let raw_project = opts
+        .current_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agent-manager");
+    let project = escape_tmux_format_text(raw_project);
+    let accent = agent_badge_bg(opts.agent);
+    format!(
+        "#[fg=colour235,bg={accent},bold]#{{?client_prefix,#[bg=colour221],}} ◆ {project} #[fg=colour252,bg=colour235,nobold] "
+    )
+}
+
+/// Builds the subtle right-side shortcut cheat-sheet reflecting only enabled launch keybindings.
+pub fn build_shortcut_hints(opts: &LaunchOptions, prefix_hint: &str) -> String {
+    let prefix = escape_tmux_format_text(prefix_hint);
+    let mut items: Vec<String> = Vec::with_capacity(3);
+    if !opts.no_toggle_key {
+        let key = escape_tmux_format_text(effective_toggle_key(opts));
+        items.push(format!(
+            "#[fg=colour248]{prefix} {key}#[fg=colour244] split"
+        ));
+    }
+    if !opts.no_popup_key {
+        let key = escape_tmux_format_text(effective_popup_key(opts));
+        items.push(format!(
+            "#[fg=colour248]{prefix} {key}#[fg=colour244] popup"
+        ));
+    }
+    if !opts.no_status_key {
+        let key = escape_tmux_format_text(effective_status_key(opts));
+        items.push(format!("#[fg=colour248]{prefix} {key}#[fg=colour244] bar"));
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    format!("#[fg=colour240]│ {} ", items.join("#[fg=colour240] · "))
+}
+
+/// Builds `status-right` for a dedicated standalone `agent-manager launch` session:
+/// the live Fluxo B widget followed by subtle shortcut hints.
+pub fn build_dedicated_status_right(
+    monitor_bin: &Path,
+    opts: &LaunchOptions,
+    prefix_hint: &str,
+) -> String {
+    let widget = build_status_widget(monitor_bin);
+    let hints = build_shortcut_hints(opts, prefix_hint);
+    if hints.is_empty() {
+        widget
+    } else {
+        format!("{widget}{hints}")
+    }
+}
+
+/// Builds the full set of session-scoped `set-option` commands for a dedicated standalone
+/// `agent-manager launch` status bar (overrides global themes like Dracula for this session only).
+pub fn build_dedicated_status_bar_commands(
+    session_id: &str,
+    monitor_bin: &Path,
+    opts: &LaunchOptions,
+    prefix_hint: &str,
+) -> Vec<Vec<String>> {
+    let status_left = build_dedicated_status_left(opts);
+    let status_right = build_dedicated_status_right(monitor_bin, opts, prefix_hint);
+    vec![
+        build_set_status_args(session_id, opts.tmux_status),
+        build_status_interval_args(session_id, DEFAULT_STATUS_INTERVAL_SECS),
+        build_session_option_args(session_id, "status-style", DEDICATED_STATUS_STYLE),
+        build_session_option_args(
+            session_id,
+            "status-left-length",
+            &DEDICATED_STATUS_LEFT_LENGTH.to_string(),
+        ),
+        build_session_option_args(session_id, "status-left", &status_left),
+        build_session_option_args(session_id, "window-status-separator", ""),
+        build_session_option_args(
+            session_id,
+            "window-status-current-format",
+            DEDICATED_WINDOW_STATUS_CURRENT_FORMAT,
+        ),
+        build_session_option_args(
+            session_id,
+            "window-status-format",
+            DEDICATED_WINDOW_STATUS_FORMAT,
+        ),
+        build_status_right_length_args(session_id, MIN_STATUS_RIGHT_LENGTH),
+        build_status_right_args(session_id, &status_right),
+    ]
+}
+
+/// Builds the session-scoped tmux `set-option` arguments for `status-interval`.
+pub fn build_status_interval_args(session_id: &str, seconds: u16) -> Vec<String> {
+    build_session_option_args(session_id, "status-interval", &seconds.to_string())
+}
+
+/// Builds the session-scoped tmux `set-option` arguments for `status-right`.
+pub fn build_status_right_args(session_id: &str, value: &str) -> Vec<String> {
+    build_session_option_args(session_id, "status-right", value)
+}
+
+/// Builds the session-scoped tmux `set-option` arguments for `status-right-length`.
+pub fn build_status_right_length_args(session_id: &str, length: u16) -> Vec<String> {
+    build_session_option_args(session_id, "status-right-length", &length.to_string())
+}
+
+/// Builds the tmux `split-window` arguments for the footer monitor pane.
+pub fn build_split_footer_args(
+    target_pane: &str,
+    height: u16,
+    cwd: &Path,
+    env: &ForwardedEnv,
+    monitor_bin: &Path,
+    monitor_args: &[String],
+) -> Vec<String> {
+    let mut args = vec![
+        "split-window".to_owned(),
+        "-d".to_owned(),
+        "-v".to_owned(),
+        "-l".to_owned(),
+        height.to_string(),
+        "-t".to_owned(),
+        target_pane.to_owned(),
+        "-c".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        "#{pane_id}".to_owned(),
+    ];
+    env.push_tmux_flags(&mut args);
+    args.push("--".to_owned());
+    args.extend(build_env_exec_argv(monitor_bin, monitor_args));
+    args
+}
+
+/// Builds the guarded static `window-resized` hook command used when auto-resize is disabled.
+pub fn fixed_height_resize_hook(footer_pane: &str, height: u16) -> String {
+    format!(
+        "if-shell -F '#{{&&:#{{!=:#{{window_zoomed_flag}},1}},#{{==:#{{window_panes}},2}}}}' 'resize-pane -t {footer_pane} -y {height}'"
+    )
+}
+
+/// Escapes a token for `/bin/sh` using double quotes only when needed so it can
+/// be safely embedded inside a tmux `run-shell -b` command string.
+fn sh_double_quote_token(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':' | b'=' | b'%')
+        })
+    {
+        s.to_owned()
+    } else {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            if matches!(ch, '\\' | '"' | '$' | '`') {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        out
+    }
+}
+
+/// Returns the effective tmux prefix key used to toggle the footer split.
+pub fn effective_toggle_key(opts: &LaunchOptions) -> &str {
+    opts.toggle_key.as_deref().unwrap_or(DEFAULT_TOGGLE_KEY)
+}
+
+/// Builds the tmux `bind-key` arguments to register the runtime footer toggle shortcut.
+pub fn build_toggle_bind_args(key: &str, monitor_bin: &Path) -> Vec<String> {
+    let bin = sh_double_quote_token(&monitor_bin.to_string_lossy());
+    let shell_cmd = format!("{bin} tmux-toggle \"#{{pane_id}}\"");
+    vec![
+        "bind-key".to_owned(),
+        "-T".to_owned(),
+        "prefix".to_owned(),
+        key.to_owned(),
+        "run-shell".to_owned(),
+        "-b".to_owned(),
+        shell_cmd,
+    ]
+}
+
+/// Decides whether the default toggle key may be bound without clobbering a user's binding.
+///
+/// Binds only when `tmux list-keys -T prefix <key>` exited non-zero (unbound) or its output
+/// already points to `tmux-toggle`.
+pub fn should_bind_default_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
+    !list_keys_ok || list_keys_stdout.contains("tmux-toggle")
+}
+
+/// Returns the effective tmux prefix key used to open the floating agent-flow popup.
+pub fn effective_popup_key(opts: &LaunchOptions) -> &str {
+    opts.popup_key.as_deref().unwrap_or(DEFAULT_POPUP_KEY)
+}
+
+/// Builds the tmux `bind-key` arguments to register the floating popup shortcut.
+pub fn build_popup_bind_args(key: &str, monitor_bin: &Path) -> Vec<String> {
+    let bin = sh_double_quote_token(&monitor_bin.to_string_lossy());
+    let shell_cmd = format!("{bin} tmux-popup -c \"#{{client_name}}\" \"#{{pane_id}}\"");
+    vec![
+        "bind-key".to_owned(),
+        "-T".to_owned(),
+        "prefix".to_owned(),
+        key.to_owned(),
+        "run-shell".to_owned(),
+        "-b".to_owned(),
+        shell_cmd,
+    ]
+}
+
+/// Decides whether the default popup key may be bound without clobbering a user's binding.
+///
+/// Binds only when `tmux list-keys -T prefix <key>` exited non-zero (unbound) or its output
+/// already points to `tmux-popup`.
+pub fn should_bind_default_popup_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
+    !list_keys_ok || list_keys_stdout.contains("tmux-popup")
+}
+
+/// Returns the effective tmux prefix key used to toggle the tmux status bar.
+pub fn effective_status_key(opts: &LaunchOptions) -> &str {
+    opts.status_key.as_deref().unwrap_or(DEFAULT_STATUS_KEY)
+}
+
+/// Builds the tmux `bind-key` arguments to toggle the current session's tmux status bar on/off.
+///
+/// Uses session-scoped `set-option status on|off` (no `-g`) via `if-shell -F` so toggling
+/// requires no subprocess and never mutates other tmux sessions.
+pub fn build_status_bind_args(key: &str) -> Vec<String> {
+    vec![
+        "bind-key".to_owned(),
+        "-T".to_owned(),
+        "prefix".to_owned(),
+        key.to_owned(),
+        "if-shell".to_owned(),
+        "-F".to_owned(),
+        "#{==:#{status},off}".to_owned(),
+        "set-option status on".to_owned(),
+        "set-option status off".to_owned(),
+    ]
+}
+
+/// Returns tmux `extended-keys` (`modifyOtherKeys` / `csi-u`) shift key aliases for a single
+/// uppercase ASCII letter (e.g. `"A"` -> `["S-a", "S-A"]`).
+///
+/// When terminals with `extkeys` enabled (such as Ghostty, Kitty, or WezTerm with tmux
+/// `extended-keys on`) send `Shift+a` after the prefix, tmux 3.5 parses `CSI 27;2;65~` as `S-A`
+/// and `CSI 97;2u` as `S-a` instead of plain `A`. Binding these aliases (guarded so existing user
+/// bindings are never clobbered) ensures `prefix + A` works consistently across all terminals.
+pub fn extended_shift_key_aliases(key: &str) -> Vec<String> {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) if ch.is_ascii_uppercase() => {
+            vec![format!("S-{}", ch.to_ascii_lowercase()), format!("S-{ch}")]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Decides whether the default status-bar toggle key may be bound without clobbering a user's binding.
+///
+/// Binds only when `tmux list-keys -T prefix <key>` exited non-zero (unbound) or its output
+/// already points to our status toggle command.
+pub fn should_bind_default_status_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
+    !list_keys_ok || list_keys_stdout.contains("set-option status on")
+}
+
+/// Sanitizes a tmux session or window name component (keeps ASCII alphanumeric, `-`, `_`).
+pub fn sanitize_tmux_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        "session".to_owned()
+    } else {
+        trimmed.chars().take(24).collect()
+    }
+}
+
+pub(super) fn default_session_name(opts: &LaunchOptions, suffix: &str) -> String {
+    if let Some(custom) = &opts.session_name {
+        return custom.clone();
+    }
+    let dir_name = opts
+        .current_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(sanitize_tmux_name)
+        .unwrap_or_else(|| "work".to_owned());
+    format!("am-{}-{dir_name}-{suffix}", opts.agent.display_name())
+}
+
+pub(super) fn default_window_name(opts: &LaunchOptions) -> String {
+    opts.session_name
+        .clone()
+        .unwrap_or_else(|| opts.agent.display_name().to_owned())
+}
+
+pub(super) fn run_tmux_raw_output(tmux_bin: &Path, args: &[String]) -> Result<String, String> {
+    let output = Command::new(tmux_bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run tmux: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        };
+        return Err(format!(
+            "tmux {} failed: {detail}",
+            args.first().map(String::as_str).unwrap_or("")
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
+}
+
+pub(super) fn run_tmux_output(tmux_bin: &Path, args: &[String]) -> Result<String, String> {
+    run_tmux_raw_output(tmux_bin, args).map(|s| s.trim().to_owned())
+}
+
+pub(super) fn run_tmux_quiet(tmux_bin: &Path, args: &[&str]) {
+    let _ = Command::new(tmux_bin).args(args).output();
+}
+
+pub(super) fn run_tmux_vec_quiet(tmux_bin: &Path, args: &[String]) {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_tmux_quiet(tmux_bin, &refs);
+}
+
+pub(super) fn set_pane_option(tmux_bin: &Path, pane_id: &str, option: &str, value: &str) {
+    run_tmux_quiet(
+        tmux_bin,
+        &["set-option", "-p", "-t", pane_id, option, value],
+    );
+}
+
+pub(super) fn unset_pane_option(tmux_bin: &Path, pane_id: &str, option: &str) {
+    run_tmux_quiet(tmux_bin, &["set-option", "-pu", "-t", pane_id, option]);
+}
+
+pub(super) fn set_or_unset_pane_option(
+    tmux_bin: &Path,
+    pane_id: &str,
+    option: &str,
+    value: Option<&str>,
+) {
+    match value {
+        Some(v) => set_pane_option(tmux_bin, pane_id, option, v),
+        None => unset_pane_option(tmux_bin, pane_id, option),
+    }
+}
+
+fn install_guarded_prefix_key<F, G>(
+    tmux_bin: &Path,
+    key: &str,
+    check_guard: bool,
+    guard: &F,
+    build_args: &G,
+) where
+    F: Fn(bool, &str) -> bool,
+    G: Fn(&str) -> Vec<String>,
+{
+    if check_guard {
+        let Ok(output) = Command::new(tmux_bin)
+            .args(["list-keys", "-T", "prefix", key])
+            .output()
+        else {
+            return;
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !guard(output.status.success(), &stdout) {
+            return;
+        }
+    }
+    let bind_args = build_args(key);
+    run_tmux_vec_quiet(tmux_bin, &bind_args);
+}
+
+fn install_prefix_key_with_shift_aliases<F, G>(
+    tmux_bin: &Path,
+    key: &str,
+    is_default: bool,
+    guard: F,
+    build_args: G,
+) where
+    F: Fn(bool, &str) -> bool,
+    G: Fn(&str) -> Vec<String>,
+{
+    install_guarded_prefix_key(tmux_bin, key, is_default, &guard, &build_args);
+    for alias in extended_shift_key_aliases(key) {
+        install_guarded_prefix_key(tmux_bin, &alias, true, &guard, &build_args);
+    }
+}
+
+pub(super) fn install_launch_keybindings(
+    tmux_bin: &Path,
+    monitor_bin: &Path,
+    opts: &LaunchOptions,
+) {
+    if !opts.no_toggle_key {
+        let key = effective_toggle_key(opts);
+        install_prefix_key_with_shift_aliases(
+            tmux_bin,
+            key,
+            opts.toggle_key.is_none(),
+            should_bind_default_key,
+            |k| build_toggle_bind_args(k, monitor_bin),
+        );
+    }
+    if !opts.no_popup_key {
+        let key = effective_popup_key(opts);
+        install_prefix_key_with_shift_aliases(
+            tmux_bin,
+            key,
+            opts.popup_key.is_none(),
+            should_bind_default_popup_key,
+            |k| build_popup_bind_args(k, monitor_bin),
+        );
+    }
+    if !opts.no_status_key {
+        let key = effective_status_key(opts);
+        install_prefix_key_with_shift_aliases(
+            tmux_bin,
+            key,
+            opts.status_key.is_none(),
+            should_bind_default_status_key,
+            build_status_bind_args,
+        );
+    }
+}
+
+pub(super) fn query_session_option(
+    tmux_bin: &Path,
+    session_id: &str,
+    option: &str,
+) -> Option<String> {
+    run_tmux_raw_output(
+        tmux_bin,
+        &[
+            "show-options".to_owned(),
+            "-v".to_owned(),
+            "-t".to_owned(),
+            session_id.to_owned(),
+            option.to_owned(),
+        ],
+    )
+    .ok()
+    .filter(|s| !s.is_empty())
+    .or_else(|| {
+        run_tmux_raw_output(
+            tmux_bin,
+            &[
+                "show-options".to_owned(),
+                "-gv".to_owned(),
+                option.to_owned(),
+            ],
+        )
+        .ok()
+    })
+}
+
+pub(super) fn query_pane_session_id(tmux_bin: &Path, pane_id: &str) -> Option<String> {
+    run_tmux_output(
+        tmux_bin,
+        &[
+            "display-message".to_owned(),
+            "-p".to_owned(),
+            "-t".to_owned(),
+            pane_id.to_owned(),
+            "#{session_id}".to_owned(),
+        ],
+    )
+    .ok()
+    .filter(|s| !s.is_empty())
+}
+
+pub(super) fn query_pane_format(tmux_bin: &Path, pane_id: &str, format: &str) -> Option<String> {
+    run_tmux_raw_output(
+        tmux_bin,
+        &[
+            "display-message".to_owned(),
+            "-p".to_owned(),
+            "-t".to_owned(),
+            pane_id.to_owned(),
+            format.to_owned(),
+        ],
+    )
+    .ok()
+    .filter(|s| !s.is_empty())
+}
+
+/// Configures the tmux status bar on `session_id` (strictly session-scoped, never `-g`).
+///
+/// - **Standalone sessions** (`standalone == true`): applies a dedicated, clean dark status bar
+///   with the project badge on the left, Fluxo B live widget + subtle shortcut hints on the right,
+///   and minimal window tabs (shown only when >1 window exists), overriding global themes such as
+///   Dracula for this session only. When `--no-tmux-status` is passed, sets `status off` while still
+///   applying the dedicated layout so toggling on with `prefix + b` reveals it immediately.
+/// - **Existing tmux sessions** (`standalone == false`): when enabled (default), preserves the
+///   user's existing status bar and prepends the Fluxo B widget inside its own high-contrast dark
+///   segment before `status-right` (idempotently) with `status-right-length >= 160`. When
+///   `--no-tmux-status` is passed, leaves the existing session status bar untouched.
+pub(super) fn configure_session_status_bar(
+    tmux_bin: &Path,
+    session_id: &str,
+    monitor_bin: &Path,
+    opts: &LaunchOptions,
+    standalone: bool,
+) {
+    if standalone {
+        let prefix_raw = query_session_option(tmux_bin, session_id, "prefix").unwrap_or_default();
+        let prefix_hint = format_tmux_prefix_hint(&prefix_raw);
+        for cmd in build_dedicated_status_bar_commands(session_id, monitor_bin, opts, &prefix_hint)
+        {
+            run_tmux_vec_quiet(tmux_bin, &cmd);
+        }
+        return;
+    }
+
+    if !opts.tmux_status {
+        return;
+    }
+    let status_args = build_set_status_args(session_id, true);
+    run_tmux_vec_quiet(tmux_bin, &status_args);
+
+    let interval_args = build_status_interval_args(session_id, DEFAULT_STATUS_INTERVAL_SECS);
+    run_tmux_vec_quiet(tmux_bin, &interval_args);
+
+    let current_right =
+        query_session_option(tmux_bin, session_id, "status-right").unwrap_or_default();
+    let widget = build_embedded_status_widget(monitor_bin);
+    if let Some(merged) = merge_status_right(&current_right, &widget) {
+        let right_args = build_status_right_args(session_id, &merged);
+        run_tmux_vec_quiet(tmux_bin, &right_args);
+    }
+
+    let current_len = query_session_option(tmux_bin, session_id, "status-right-length")
+        .and_then(|s| s.trim().parse::<u16>().ok());
+    if current_len.is_none_or(|n| n < MIN_STATUS_RIGHT_LENGTH) {
+        let len_args = build_status_right_length_args(session_id, MIN_STATUS_RIGHT_LENGTH);
+        run_tmux_vec_quiet(tmux_bin, &len_args);
+    }
+}

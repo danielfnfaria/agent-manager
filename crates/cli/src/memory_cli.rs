@@ -324,6 +324,38 @@ fn resolve_install_bin_path(explicit: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("agent-manager"))
 }
 
+fn open_project_store(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+) -> Result<(MemoryStore, String), String> {
+    let vault = resolve_vault_dir(vault_dir)?;
+    let store = MemoryStore::open(&vault)?;
+    let project_id = resolve_project_id(project_dir);
+    Ok((store, project_id))
+}
+
+fn cli_usage_event(project_id: String, tool: &str, duration_ms: u64) -> UsageEventInput {
+    UsageEventInput {
+        ts: None,
+        source: UsageSource::Cli,
+        agent: "cli".to_owned(),
+        session_key: None,
+        project_id,
+        tool: tool.to_owned(),
+        action: None,
+        scope: None,
+        page_ref: None,
+        query: None,
+        hit_count: None,
+        top_refs: Vec::new(),
+        chars_returned: None,
+        budget_chars: None,
+        truncated: None,
+        duration_ms: Some(duration_ms),
+        ok: true,
+    }
+}
+
 /// Executes an `agent-manager memory <subcommand>` invocation.
 pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
     match cmd {
@@ -332,126 +364,19 @@ pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
             project_dir,
             vault_dir,
             max_chars,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let started = Instant::now();
-            let briefing = store.brief(&project_id, *max_chars)?;
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_brief".to_owned(),
-                action: None,
-                scope: None,
-                page_ref: None,
-                query: None,
-                hit_count: None,
-                top_refs: Vec::new(),
-                chars_returned: Some(briefing.stats.chars),
-                budget_chars: Some(briefing.stats.max_chars),
-                truncated: Some(briefing.stats.chars >= briefing.stats.max_chars.saturating_sub(8)),
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            print!("{}", briefing.rendered);
-            if !briefing.rendered.ends_with('\n') {
-                println!();
-            }
-            Ok(0)
-        }
+        } => run_memory_brief(project_dir, vault_dir.as_deref(), *max_chars),
         MemoryCommand::Search {
             project_dir,
             vault_dir,
             scope,
             limit,
             query,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let started = Instant::now();
-            let hits = store.search(&project_id, query, *scope, *limit)?;
-            let top_refs = hits.iter().take(10).map(|h| h.page_ref.clone()).collect();
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_search".to_owned(),
-                action: None,
-                scope: Some(scope.as_str().to_owned()),
-                page_ref: None,
-                query: Some(query.clone()),
-                hit_count: Some(hits.len()),
-                top_refs,
-                chars_returned: None,
-                budget_chars: None,
-                truncated: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            if hits.is_empty() {
-                println!("No memory matches found.");
-                return Ok(0);
-            }
-            for hit in hits {
-                println!(
-                    "[{}] {}  (score: {:.4})",
-                    hit.scope.as_str(),
-                    hit.page_ref,
-                    hit.score
-                );
-                println!("  Title: {}", hit.title);
-                if !hit.tags.is_empty() {
-                    println!("  Tags: {}", hit.tags.join(", "));
-                }
-                if !hit.snippet.trim().is_empty() {
-                    println!("  Snippet: {}", hit.snippet.trim());
-                }
-            }
-            Ok(0)
-        }
+        } => run_memory_search(project_dir, vault_dir.as_deref(), *scope, *limit, query),
         MemoryCommand::Read {
             project_dir,
             vault_dir,
             page_ref,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let started = Instant::now();
-            let page = store.read_page(&project_id, page_ref)?;
-            let rendered = render_markdown(&page);
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_read".to_owned(),
-                action: None,
-                scope: Some(page.meta.scope.as_str().to_owned()),
-                page_ref: Some(page.meta.page_ref.clone()),
-                query: None,
-                hit_count: None,
-                top_refs: Vec::new(),
-                chars_returned: Some(rendered.chars().count()),
-                budget_chars: None,
-                truncated: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            print!("{rendered}");
-            if !rendered.ends_with('\n') {
-                println!();
-            }
-            Ok(0)
-        }
+        } => run_memory_read(project_dir, vault_dir.as_deref(), page_ref),
         MemoryCommand::Write {
             project_dir,
             vault_dir,
@@ -465,167 +390,292 @@ pub fn run_memory(cmd: &MemoryCommand) -> Result<u8, String> {
             tags,
             links,
             expires_at,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let body_text = if *body_stdin {
-                let mut buf = String::new();
-                io::stdin()
-                    .read_to_string(&mut buf)
-                    .map_err(|e| format!("failed to read body from stdin: {e}"))?;
-                buf
-            } else {
-                body.clone().unwrap_or_default()
-            };
-            let existed = store.vault().page_exists(&project_id, *scope, *kind, slug);
-            let started = Instant::now();
-            let page = store.write_page(
-                &project_id,
-                WritePageInput {
-                    scope: *scope,
-                    kind: *kind,
-                    slug: slug.clone(),
-                    title: title.clone(),
-                    summary: summary.clone(),
-                    body: body_text,
-                    tags: tags.clone(),
-                    links: links.clone(),
-                    expires_at: expires_at.clone(),
-                },
-            )?;
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_write".to_owned(),
-                action: Some(if existed { "update" } else { "create" }.to_owned()),
-                scope: Some(page.meta.scope.as_str().to_owned()),
-                page_ref: Some(page.meta.page_ref.clone()),
-                query: None,
-                hit_count: None,
-                top_refs: Vec::new(),
-                chars_returned: None,
-                budget_chars: None,
-                truncated: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            println!("{}", page.meta.page_ref);
-            Ok(0)
-        }
+        } => run_memory_write(MemoryWriteRequest {
+            project_dir,
+            vault_dir: vault_dir.as_deref(),
+            scope: *scope,
+            kind: *kind,
+            slug,
+            title,
+            summary,
+            body: body.as_deref(),
+            body_stdin: *body_stdin,
+            tags,
+            links,
+            expires_at: expires_at.as_deref(),
+        }),
         MemoryCommand::Delete {
             project_dir,
             vault_dir,
             page_ref,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let started = Instant::now();
-            let deleted = store.delete_page(&project_id, page_ref)?;
-            if !deleted {
-                return Err(format!("memory page not found: {page_ref}"));
-            }
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_delete".to_owned(),
-                action: Some("delete".to_owned()),
-                scope: None,
-                page_ref: Some(page_ref.clone()),
-                query: None,
-                hit_count: None,
-                top_refs: Vec::new(),
-                chars_returned: None,
-                budget_chars: None,
-                truncated: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            println!("deleted {page_ref}");
-            Ok(0)
-        }
+        } => run_memory_delete(project_dir, vault_dir.as_deref(), page_ref),
         MemoryCommand::List {
             project_dir,
             vault_dir,
             scope,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let pages = store.list_pages(&project_id, *scope)?;
-            if pages.is_empty() {
-                println!("No memory pages found.");
-                return Ok(0);
-            }
-            for page in pages {
-                println!(
-                    "{}\t{}\t{}\t{}",
-                    page.meta.page_ref,
-                    page.meta.kind.as_str(),
-                    page.meta.updated_at,
-                    page.meta.title
-                );
-            }
-            Ok(0)
-        }
+        } => run_memory_list(project_dir, vault_dir.as_deref(), *scope),
         MemoryCommand::Reindex {
             project_dir,
             vault_dir,
             all,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let stats = if *all {
-                store.reindex(None)?
-            } else {
-                let project_id = resolve_project_id(project_dir);
-                store.reindex(Some(&project_id))?
-            };
-            println!(
-                "reindexed: indexed={} removed={} unchanged={}",
-                stats.indexed, stats.removed, stats.unchanged
-            );
-            Ok(0)
-        }
+        } => run_memory_reindex(project_dir, vault_dir.as_deref(), *all),
         MemoryCommand::Path {
             project_dir,
             vault_dir,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let project_id = resolve_project_id(project_dir);
-            println!("vault: {}", vault.display());
-            println!("project_id: {project_id}");
-            println!(
-                "project_dir: {}",
-                vault.join("projects").join(&project_id).display()
-            );
-            println!("global_dir: {}", vault.join("_global").display());
-            Ok(0)
-        }
+        } => run_memory_path(project_dir, vault_dir.as_deref()),
         MemoryCommand::Web {
             project_dir,
             vault_dir,
             port,
             open,
             days,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let mut cfg =
-                WebConfig::with_default_platform_roots(vault, project_dir.clone(), *port, *open);
-            cfg.default_days = *days;
-            memory_web::serve(cfg)?;
-            Ok(0)
-        }
+        } => run_memory_web(project_dir, vault_dir.as_deref(), *port, *open, *days),
         MemoryCommand::Handoff(hcmd) => run_handoff(hcmd),
         MemoryCommand::Hook(hook_cmd) => run_hook(hook_cmd),
     }
+}
+
+struct MemoryWriteRequest<'a> {
+    project_dir: &'a Path,
+    vault_dir: Option<&'a Path>,
+    scope: Scope,
+    kind: Kind,
+    slug: &'a str,
+    title: &'a str,
+    summary: &'a str,
+    body: Option<&'a str>,
+    body_stdin: bool,
+    tags: &'a [String],
+    links: &'a [String],
+    expires_at: Option<&'a str>,
+}
+
+fn run_memory_brief(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    max_chars: usize,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let briefing = store.brief(&project_id, max_chars)?;
+    let mut usage = cli_usage_event(
+        project_id,
+        "memory_brief",
+        started.elapsed().as_millis() as u64,
+    );
+    usage.chars_returned = Some(briefing.stats.chars);
+    usage.budget_chars = Some(briefing.stats.max_chars);
+    usage.truncated = Some(briefing.stats.chars >= briefing.stats.max_chars.saturating_sub(8));
+    let _ = store.record_usage(&usage);
+    print!("{}", briefing.rendered);
+    if !briefing.rendered.ends_with('\n') {
+        println!();
+    }
+    Ok(0)
+}
+
+fn run_memory_search(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    scope: SearchScope,
+    limit: usize,
+    query: &str,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let hits = store.search(&project_id, query, scope, limit)?;
+    let top_refs = hits.iter().take(10).map(|h| h.page_ref.clone()).collect();
+    let mut usage = cli_usage_event(
+        project_id,
+        "memory_search",
+        started.elapsed().as_millis() as u64,
+    );
+    usage.scope = Some(scope.as_str().to_owned());
+    usage.query = Some(query.to_owned());
+    usage.hit_count = Some(hits.len());
+    usage.top_refs = top_refs;
+    let _ = store.record_usage(&usage);
+    if hits.is_empty() {
+        println!("No memory matches found.");
+        return Ok(0);
+    }
+    for hit in hits {
+        println!(
+            "[{}] {}  (score: {:.4})",
+            hit.scope.as_str(),
+            hit.page_ref,
+            hit.score
+        );
+        println!("  Title: {}", hit.title);
+        if !hit.tags.is_empty() {
+            println!("  Tags: {}", hit.tags.join(", "));
+        }
+        if !hit.snippet.trim().is_empty() {
+            println!("  Snippet: {}", hit.snippet.trim());
+        }
+    }
+    Ok(0)
+}
+
+fn run_memory_read(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    page_ref: &str,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let page = store.read_page(&project_id, page_ref)?;
+    let rendered = render_markdown(&page);
+    let mut usage = cli_usage_event(
+        project_id,
+        "memory_read",
+        started.elapsed().as_millis() as u64,
+    );
+    usage.scope = Some(page.meta.scope.as_str().to_owned());
+    usage.page_ref = Some(page.meta.page_ref.clone());
+    usage.chars_returned = Some(rendered.chars().count());
+    let _ = store.record_usage(&usage);
+    print!("{rendered}");
+    if !rendered.ends_with('\n') {
+        println!();
+    }
+    Ok(0)
+}
+
+fn run_memory_write(req: MemoryWriteRequest<'_>) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(req.project_dir, req.vault_dir)?;
+    let body_text = if req.body_stdin {
+        let mut buf = String::new();
+        io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("failed to read body from stdin: {e}"))?;
+        buf
+    } else {
+        req.body.unwrap_or_default().to_owned()
+    };
+    let existed = store
+        .vault()
+        .page_exists(&project_id, req.scope, req.kind, req.slug);
+    let started = Instant::now();
+    let page = store.write_page(
+        &project_id,
+        WritePageInput {
+            scope: req.scope,
+            kind: req.kind,
+            slug: req.slug.to_owned(),
+            title: req.title.to_owned(),
+            summary: req.summary.to_owned(),
+            body: body_text,
+            tags: req.tags.to_vec(),
+            links: req.links.to_vec(),
+            expires_at: req.expires_at.map(str::to_owned),
+        },
+    )?;
+    let mut usage = cli_usage_event(
+        project_id,
+        "memory_write",
+        started.elapsed().as_millis() as u64,
+    );
+    usage.action = Some(if existed { "update" } else { "create" }.to_owned());
+    usage.scope = Some(page.meta.scope.as_str().to_owned());
+    usage.page_ref = Some(page.meta.page_ref.clone());
+    let _ = store.record_usage(&usage);
+    println!("{}", page.meta.page_ref);
+    Ok(0)
+}
+
+fn run_memory_delete(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    page_ref: &str,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let deleted = store.delete_page(&project_id, page_ref)?;
+    if !deleted {
+        return Err(format!("memory page not found: {page_ref}"));
+    }
+    let mut usage = cli_usage_event(
+        project_id,
+        "memory_delete",
+        started.elapsed().as_millis() as u64,
+    );
+    usage.action = Some("delete".to_owned());
+    usage.page_ref = Some(page_ref.to_owned());
+    let _ = store.record_usage(&usage);
+    println!("deleted {page_ref}");
+    Ok(0)
+}
+
+fn run_memory_list(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    scope: SearchScope,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let pages = store.list_pages(&project_id, scope)?;
+    if pages.is_empty() {
+        println!("No memory pages found.");
+        return Ok(0);
+    }
+    for page in pages {
+        println!(
+            "{}\t{}\t{}\t{}",
+            page.meta.page_ref,
+            page.meta.kind.as_str(),
+            page.meta.updated_at,
+            page.meta.title
+        );
+    }
+    Ok(0)
+}
+
+fn run_memory_reindex(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    all: bool,
+) -> Result<u8, String> {
+    let vault = resolve_vault_dir(vault_dir)?;
+    let store = MemoryStore::open(&vault)?;
+    let stats = if all {
+        store.reindex(None)?
+    } else {
+        let project_id = resolve_project_id(project_dir);
+        store.reindex(Some(&project_id))?
+    };
+    println!(
+        "reindexed: indexed={} removed={} unchanged={}",
+        stats.indexed, stats.removed, stats.unchanged
+    );
+    Ok(0)
+}
+
+fn run_memory_path(project_dir: &Path, vault_dir: Option<&Path>) -> Result<u8, String> {
+    let vault = resolve_vault_dir(vault_dir)?;
+    let project_id = resolve_project_id(project_dir);
+    println!("vault: {}", vault.display());
+    println!("project_id: {project_id}");
+    println!(
+        "project_dir: {}",
+        vault.join("projects").join(&project_id).display()
+    );
+    println!("global_dir: {}", vault.join("_global").display());
+    Ok(0)
+}
+
+fn run_memory_web(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    port: u16,
+    open: bool,
+    days: usize,
+) -> Result<u8, String> {
+    let vault = resolve_vault_dir(vault_dir)?;
+    let mut cfg =
+        WebConfig::with_default_platform_roots(vault, project_dir.to_path_buf(), port, open);
+    cfg.default_days = days;
+    memory_web::serve(cfg)?;
+    Ok(0)
 }
 
 fn run_hook(cmd: &HookCommand) -> Result<u8, String> {
@@ -674,6 +724,16 @@ fn run_hook(cmd: &HookCommand) -> Result<u8, String> {
     Ok(0)
 }
 
+struct HandoffCreateRequest<'a> {
+    project_dir: &'a Path,
+    vault_dir: Option<&'a Path>,
+    title: &'a str,
+    summary: &'a str,
+    next_steps: &'a [String],
+    files: &'a [String],
+    from_agent: Option<&'a str>,
+}
+
 fn run_handoff(cmd: &HandoffCommand) -> Result<u8, String> {
     match cmd {
         HandoffCommand::Create {
@@ -684,137 +744,116 @@ fn run_handoff(cmd: &HandoffCommand) -> Result<u8, String> {
             next_steps,
             files,
             from_agent,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let started = Instant::now();
-            let handoff = store.create_handoff(
-                &project_id,
-                CreateHandoffInput {
-                    title: title.clone(),
-                    summary: summary.clone(),
-                    next_steps: next_steps.clone(),
-                    files: files.clone(),
-                    from_agent: from_agent.clone(),
-                },
-            )?;
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_handoff".to_owned(),
-                action: Some("create".to_owned()),
-                scope: None,
-                page_ref: Some(handoff.id.clone()),
-                query: None,
-                hit_count: None,
-                top_refs: Vec::new(),
-                chars_returned: None,
-                budget_chars: None,
-                truncated: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            println!(
-                "created handoff {} ({}): {}",
-                handoff.id,
-                handoff.status.as_str(),
-                handoff.title
-            );
-            Ok(0)
-        }
+        } => run_handoff_create(HandoffCreateRequest {
+            project_dir,
+            vault_dir: vault_dir.as_deref(),
+            title,
+            summary,
+            next_steps,
+            files,
+            from_agent: from_agent.as_deref(),
+        }),
         HandoffCommand::Accept {
             project_dir,
             vault_dir,
             id,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let started = Instant::now();
-            let handoff = store.accept_handoff(&project_id, id.as_deref())?;
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_handoff".to_owned(),
-                action: Some("accept".to_owned()),
-                scope: None,
-                page_ref: Some(handoff.id.clone()),
-                query: None,
-                hit_count: None,
-                top_refs: Vec::new(),
-                chars_returned: None,
-                budget_chars: None,
-                truncated: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            println!("accepted handoff {}: {}", handoff.id, handoff.title);
-            Ok(0)
-        }
+        } => run_handoff_accept(project_dir, vault_dir.as_deref(), id.as_deref()),
         HandoffCommand::Cancel {
             project_dir,
             vault_dir,
             id,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let started = Instant::now();
-            let handoff = store.cancel_handoff(&project_id, id.as_deref())?;
-            let _ = store.record_usage(&UsageEventInput {
-                ts: None,
-                source: UsageSource::Cli,
-                agent: "cli".to_owned(),
-                session_key: None,
-                project_id,
-                tool: "memory_handoff".to_owned(),
-                action: Some("cancel".to_owned()),
-                scope: None,
-                page_ref: Some(handoff.id.clone()),
-                query: None,
-                hit_count: None,
-                top_refs: Vec::new(),
-                chars_returned: None,
-                budget_chars: None,
-                truncated: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                ok: true,
-            });
-            println!("cancelled handoff {}: {}", handoff.id, handoff.title);
-            Ok(0)
-        }
+        } => run_handoff_cancel(project_dir, vault_dir.as_deref(), id.as_deref()),
         HandoffCommand::List {
             project_dir,
             vault_dir,
             all,
-        } => {
-            let vault = resolve_vault_dir(vault_dir.as_deref())?;
-            let store = MemoryStore::open(&vault)?;
-            let project_id = resolve_project_id(project_dir);
-            let handoffs = store.list_handoffs(&project_id, *all)?;
-            if handoffs.is_empty() {
-                println!("No handoffs found.");
-                return Ok(0);
-            }
-            for h in handoffs {
-                println!(
-                    "{}\t{}\t{}\t{}",
-                    h.id,
-                    h.status.as_str(),
-                    h.updated_at,
-                    h.title
-                );
-            }
-            Ok(0)
-        }
+        } => run_handoff_list(project_dir, vault_dir.as_deref(), *all),
     }
+}
+
+fn run_handoff_create(req: HandoffCreateRequest<'_>) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(req.project_dir, req.vault_dir)?;
+    let started = Instant::now();
+    let handoff = store.create_handoff(
+        &project_id,
+        CreateHandoffInput {
+            title: req.title.to_owned(),
+            summary: req.summary.to_owned(),
+            next_steps: req.next_steps.to_vec(),
+            files: req.files.to_vec(),
+            from_agent: req.from_agent.map(str::to_owned),
+        },
+    )?;
+    record_handoff_usage(&store, project_id, "create", &handoff.id, started);
+    println!(
+        "created handoff {} ({}): {}",
+        handoff.id,
+        handoff.status.as_str(),
+        handoff.title
+    );
+    Ok(0)
+}
+
+fn run_handoff_accept(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    id: Option<&str>,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let handoff = store.accept_handoff(&project_id, id)?;
+    record_handoff_usage(&store, project_id, "accept", &handoff.id, started);
+    println!("accepted handoff {}: {}", handoff.id, handoff.title);
+    Ok(0)
+}
+
+fn run_handoff_cancel(
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+    id: Option<&str>,
+) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let started = Instant::now();
+    let handoff = store.cancel_handoff(&project_id, id)?;
+    record_handoff_usage(&store, project_id, "cancel", &handoff.id, started);
+    println!("cancelled handoff {}: {}", handoff.id, handoff.title);
+    Ok(0)
+}
+
+fn run_handoff_list(project_dir: &Path, vault_dir: Option<&Path>, all: bool) -> Result<u8, String> {
+    let (store, project_id) = open_project_store(project_dir, vault_dir)?;
+    let handoffs = store.list_handoffs(&project_id, all)?;
+    if handoffs.is_empty() {
+        println!("No handoffs found.");
+        return Ok(0);
+    }
+    for h in handoffs {
+        println!(
+            "{}\t{}\t{}\t{}",
+            h.id,
+            h.status.as_str(),
+            h.updated_at,
+            h.title
+        );
+    }
+    Ok(0)
+}
+
+fn record_handoff_usage(
+    store: &MemoryStore,
+    project_id: String,
+    action: &str,
+    handoff_id: &str,
+    started: Instant,
+) {
+    let mut usage = cli_usage_event(
+        project_id,
+        "memory_handoff",
+        started.elapsed().as_millis() as u64,
+    );
+    usage.action = Some(action.to_owned());
+    usage.page_ref = Some(handoff_id.to_owned());
+    let _ = store.record_usage(&usage);
 }
 
 #[cfg(test)]
