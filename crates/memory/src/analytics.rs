@@ -1099,10 +1099,8 @@ fn compute_usage_metrics(
     } else {
         None
     };
-    if summary.brief_count > 0 {
-        summary.brief_avg_chars = Some(brief_chars_sum / summary.brief_count);
-        summary.brief_avg_budget = Some(brief_budget_sum / summary.brief_count);
-    }
+    summary.brief_avg_chars = brief_chars_sum.checked_div(summary.brief_count);
+    summary.brief_avg_budget = brief_budget_sum.checked_div(summary.brief_count);
     if brief_util_count > 0 {
         summary.brief_avg_utilization_pct = Some(round1(brief_util_sum / brief_util_count as f64));
     }

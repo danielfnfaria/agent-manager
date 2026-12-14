@@ -231,7 +231,7 @@ fn scan_claude_sessions(
         }
     }
 
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     candidates.truncate(cap);
 
     candidates
@@ -355,7 +355,7 @@ fn scan_antigravity_sessions(
         }
     }
 
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     candidates.truncate(cap);
 
     candidates
