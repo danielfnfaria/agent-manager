@@ -588,10 +588,123 @@ struct ResolvedStatusContext {
     vault_dir: Option<PathBuf>,
 }
 
-fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusContext> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+struct StatusResolveEnv<'a> {
+    home: Option<PathBuf>,
+    xdg_data_home: Option<String>,
+    root: Option<&'a Path>,
+    source: SourceChoice,
+    target_dir: &'a Path,
+}
 
+impl StatusResolveEnv<'_> {
+    fn resolve_pinned(&self, session_id: String) -> Option<StatusTarget> {
+        let req = Request {
+            session: Some(session_id),
+            project: Some(self.target_dir.to_path_buf()),
+            current_dir: self.target_dir.to_path_buf(),
+            file: None,
+        };
+        let resolved = if let Some(root) = self.root {
+            resolve_with_root(root, self.source, &req).ok()
+        } else if let Some(ref home_dir) = self.home {
+            let claude_root = home_dir.join(".claude");
+            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
+            let opencode_root =
+                default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
+            resolve_all(
+                Some(&claude_root),
+                Some(&agy_root),
+                opencode_root.as_deref(),
+                self.source,
+                &req,
+            )
+            .ok()
+        } else {
+            None
+        };
+        if let Some(chosen) = resolved {
+            return Some(StatusTarget::Session(chosen));
+        }
+        platform_from_source_choice(self.source).map(StatusTarget::Waiting)
+    }
+
+    fn resolve_waiting(&self, hint: SessionHint) -> Option<StatusTarget> {
+        let req = Request {
+            session: None,
+            project: Some(self.target_dir.to_path_buf()),
+            current_dir: self.target_dir.to_path_buf(),
+            file: None,
+        };
+        let filter = WaitFilter {
+            wait_new: true,
+            after_ms: hint.after_ms,
+            exclude_sessions: hint.exclude_sessions.into_iter().collect(),
+        };
+        let resolved = if let Some(root) = self.root {
+            try_resolve_waiting_with_root(root, self.source, &req, &filter)
+                .ok()
+                .flatten()
+        } else if let Some(ref home_dir) = self.home {
+            let claude_root = home_dir.join(".claude");
+            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
+            let opencode_root =
+                default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
+            try_resolve_waiting_all(
+                Some(&claude_root),
+                Some(&agy_root),
+                opencode_root.as_deref(),
+                self.source,
+                &req,
+                &filter,
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        if let Some(chosen) = resolved {
+            return Some(StatusTarget::Session(chosen));
+        }
+        platform_from_source_choice(self.source).map(StatusTarget::Waiting)
+    }
+
+    fn resolve_auto(&self) -> Option<StatusTarget> {
+        let staleness = STALENESS_INTERVAL
+            .to_std()
+            .unwrap_or(Duration::from_secs(300));
+        let detection = if let Some(root) = self.root {
+            auto_discovery::detect_with_root(
+                root,
+                self.source,
+                self.target_dir,
+                self.home.as_deref(),
+                SystemTime::now(),
+                staleness,
+            )
+            .ok()?
+        } else {
+            let home_dir = self.home.as_deref()?;
+            let claude_root = home_dir.join(".claude");
+            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
+            let opencode_root =
+                default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
+            auto_discovery::detect_all(
+                Some(&claude_root),
+                Some(&agy_root),
+                opencode_root.as_deref(),
+                self.source,
+                self.target_dir,
+                Some(home_dir),
+                SystemTime::now(),
+                staleness,
+            )
+            .ok()?
+        };
+        Some(StatusTarget::Session(detection.chosen))
+    }
+}
+
+fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusContext> {
     let pane_ctx = opts
         .pane_id
         .as_deref()
@@ -618,139 +731,33 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
         .unwrap_or(&opts.current_dir)
         .to_path_buf();
 
+    let env = StatusResolveEnv {
+        home: std::env::var_os("HOME").map(PathBuf::from),
+        xdg_data_home: std::env::var("XDG_DATA_HOME").ok(),
+        root: opts.root.as_deref(),
+        source: effective_source,
+        target_dir: &target_dir,
+    };
+
     // If the pane has an explicit or pinned session binding (`@am_session_id` or
     // `claude --session-id`), resolve that exact session first so sibling sessions
     // in the same repo never collide.
     let pinned_session = pane_ctx
         .as_ref()
         .and_then(|ctx| ctx.session_id.clone())
-        .or(hint.session);
-    if let Some(session_id) = pinned_session {
-        let req = Request {
-            session: Some(session_id.clone()),
-            project: Some(target_dir.clone()),
-            current_dir: target_dir.clone(),
-            file: None,
-        };
-        let resolved = if let Some(root) = &opts.root {
-            resolve_with_root(root, effective_source, &req).ok()
-        } else if let Some(ref home_dir) = home {
-            let claude_root = home_dir.join(".claude");
-            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
-            let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(home_dir));
-            resolve_all(
-                Some(&claude_root),
-                Some(&agy_root),
-                opencode_root.as_deref(),
-                effective_source,
-                &req,
-            )
-            .ok()
-        } else {
-            None
-        };
-        if let Some(chosen) = resolved {
-            return Some(ResolvedStatusContext {
-                target: StatusTarget::Session(chosen),
-                target_dir,
-                memory_enabled,
-                vault_dir: pane_vault_dir,
-            });
-        }
-        let platform = platform_from_source_choice(effective_source)?;
-        return Some(ResolvedStatusContext {
-            target: StatusTarget::Waiting(platform),
-            target_dir,
-            memory_enabled,
-            vault_dir: pane_vault_dir,
-        });
-    }
-
-    // If the launched pane is waiting for a newly created session (`--wait-new`),
-    // filter out pre-launch sessions instead of grabbing an unrelated older session.
-    if hint.wait_new {
-        let req = Request {
-            session: None,
-            project: Some(target_dir.clone()),
-            current_dir: target_dir.clone(),
-            file: None,
-        };
-        let filter = WaitFilter {
-            wait_new: true,
-            after_ms: hint.after_ms,
-            exclude_sessions: hint.exclude_sessions.into_iter().collect(),
-        };
-        let resolved = if let Some(root) = &opts.root {
-            try_resolve_waiting_with_root(root, effective_source, &req, &filter)
-                .ok()
-                .flatten()
-        } else if let Some(ref home_dir) = home {
-            let claude_root = home_dir.join(".claude");
-            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
-            let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(home_dir));
-            try_resolve_waiting_all(
-                Some(&claude_root),
-                Some(&agy_root),
-                opencode_root.as_deref(),
-                effective_source,
-                &req,
-                &filter,
-            )
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
-        if let Some(chosen) = resolved {
-            return Some(ResolvedStatusContext {
-                target: StatusTarget::Session(chosen),
-                target_dir,
-                memory_enabled,
-                vault_dir: pane_vault_dir,
-            });
-        }
-        let platform = platform_from_source_choice(effective_source)?;
-        return Some(ResolvedStatusContext {
-            target: StatusTarget::Waiting(platform),
-            target_dir,
-            memory_enabled,
-            vault_dir: pane_vault_dir,
-        });
-    }
-
-    let staleness = STALENESS_INTERVAL
-        .to_std()
-        .unwrap_or(Duration::from_secs(300));
-    let detection = if let Some(root) = &opts.root {
-        auto_discovery::detect_with_root(
-            root,
-            effective_source,
-            &target_dir,
-            home.as_deref(),
-            SystemTime::now(),
-            staleness,
-        )
-        .ok()?
+        .or_else(|| hint.session.clone());
+    let target = if let Some(session_id) = pinned_session {
+        env.resolve_pinned(session_id)?
+    } else if hint.wait_new {
+        // If the launched pane is waiting for a newly created session (`--wait-new`),
+        // filter out pre-launch sessions instead of grabbing an unrelated older session.
+        env.resolve_waiting(hint)?
     } else {
-        let home_dir = home?;
-        let claude_root = home_dir.join(".claude");
-        let agy_root = home_dir.join(".gemini").join("antigravity-cli");
-        let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home_dir));
-        auto_discovery::detect_all(
-            Some(&claude_root),
-            Some(&agy_root),
-            opencode_root.as_deref(),
-            effective_source,
-            &target_dir,
-            Some(&home_dir),
-            SystemTime::now(),
-            staleness,
-        )
-        .ok()?
+        env.resolve_auto()?
     };
 
     Some(ResolvedStatusContext {
-        target: StatusTarget::Session(detection.chosen),
+        target,
         target_dir,
         memory_enabled,
         vault_dir: pane_vault_dir,

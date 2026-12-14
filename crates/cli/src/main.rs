@@ -25,7 +25,7 @@ use ratatui::backend::CrosstermBackend;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -481,17 +481,29 @@ fn make_follow_probe(
     )
 }
 
-fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
+enum InitialPanelSession {
+    Attached(Box<(Poller, Observer)>),
+    Waiting(WaitFilter),
+}
+
+struct PreparedPanel {
+    project_dir: PathBuf,
+    follow_tracker: Option<Rc<RefCell<FollowTracker>>>,
+    session: InitialPanelSession,
+    parameters: Parameters,
+    runtime_options: RuntimeOptions,
+}
+
+fn resolve_initial_choice(
+    target: &Target,
+    opts: &PanelOptions,
+    project_dir: &Path,
+) -> Result<(Option<ChosenSession>, Option<WaitFilter>), Failure> {
     let waiting_mode = opts.wait || opts.wait_new;
-    let project_dir = target
-        .request
-        .project
-        .clone()
-        .unwrap_or_else(|| target.request.current_dir.clone());
     let mut wait_filter = waiting_mode.then(|| build_wait_filter(opts));
     if let Some(filter) = wait_filter.as_mut().filter(|f| f.wait_new) {
         let claims =
-            launch::query_sibling_pane_claims(opts.tmux_agent_pane.as_deref(), &project_dir);
+            launch::query_sibling_pane_claims(opts.tmux_agent_pane.as_deref(), project_dir);
         filter.exclude_sessions.extend(claims.claimed_sessions);
     }
     let initial_chosen = if let Some(filter) = wait_filter.as_ref() {
@@ -502,6 +514,17 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
     if let (Some(chosen), Some(pane)) = (initial_chosen.as_ref(), opts.tmux_agent_pane.as_deref()) {
         launch::pin_pane_session_id(pane, chosen.session.as_str());
     }
+    Ok((initial_chosen, wait_filter))
+}
+
+fn prepare_panel(target: &Target, opts: &PanelOptions) -> Result<PreparedPanel, Failure> {
+    let project_dir = target
+        .request
+        .project
+        .clone()
+        .unwrap_or_else(|| target.request.current_dir.clone());
+    let (initial_chosen, wait_filter) = resolve_initial_choice(target, opts, &project_dir)?;
+
     // Without an interactive terminal, the escape sequences would end up in a file
     // or pipe: refuses with a readable line.
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
@@ -522,17 +545,20 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
 
     // When a session already exists, load its history before taking over the terminal:
     // an error here comes out on the normal screen, readable.
-    let mut attached = match initial_chosen {
-        Some(chosen) => Some(
-            Observer::start_for_session(
+    let session = match initial_chosen {
+        Some(chosen) => {
+            let pair = Observer::start_for_session(
                 &chosen,
                 POLL_INTERVAL,
                 STALENESS_INTERVAL,
                 DEFAULT_LOG_CAP,
             )
-            .map_err(|e| Failure::Execution(read_error(&chosen, &e)))?,
-        ),
-        None => None,
+            .map_err(|e| Failure::Execution(read_error(&chosen, &e)))?;
+            InitialPanelSession::Attached(Box::new(pair))
+        }
+        None => {
+            InitialPanelSession::Waiting(wait_filter.unwrap_or_else(|| build_wait_filter(opts)))
+        }
     };
 
     let mut parameters = Parameters::from_config(configuracao);
@@ -548,133 +574,152 @@ fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
         target_log_lines: opts.log_lines.unwrap_or(DEFAULT_TARGET_LOG_LINES),
         watch_pid: opts.watch_pid,
     };
-    let terminal_failure = |e: io::Error| Failure::Execution(format!("terminal error: {e}"));
 
-    install_panic_hook();
-    install_signal_handlers();
-    let output = {
-        let mut terminal =
-            Terminal::new(CrosstermBackend::new(io::stdout())).map_err(terminal_failure)?;
-        let _guarda = Guard::enter().map_err(terminal_failure)?;
-        let mut environment = RealEnvironment::new();
-        let mut meter = Meter::of_process();
-        let mut gfx = GfxSession::detect(io::stdout());
-        // The statistics window starts here: the history load and the opening
-        // of the terminal have already passed and do not enter the steady state.
-        reset_slow_path_counter();
-        let cpu_start = process_cpu_time();
-        let start = Instant::now();
-        let loop_result = match attached.as_mut() {
-            Some((poller, observer)) => {
-                let follow_probe = make_follow_probe(
-                    follow_tracker,
-                    opts.tmux_agent_pane.clone(),
-                    project_dir.clone(),
-                );
-                event_loop::run_with_options_and_follow(
-                    &mut terminal,
-                    &mut environment,
-                    poller,
-                    observer,
-                    &mut meter,
-                    &parameters,
-                    &runtime_options,
-                    Some(&mut gfx),
-                    opts.follow,
-                    follow_probe,
-                )
-            }
-            None => {
-                let waiting = build_waiting_info(target, opts);
-                let mut live_filter = wait_filter
-                    .as_ref()
-                    .expect("waiting_mode implies filter")
-                    .clone();
-                let wait_tracker = follow_tracker.clone();
-                let wait_agent_pane = opts.tmux_agent_pane.clone();
-                let wait_project_dir = project_dir.clone();
-                let follow_probe = make_follow_probe(
-                    follow_tracker,
-                    opts.tmux_agent_pane.clone(),
-                    project_dir.clone(),
-                );
-                let probe = move || -> io::Result<Option<(Poller, Observer)>> {
-                    let chosen = match try_choose_waiting(target, &live_filter) {
-                        Ok(Some(chosen)) => chosen,
-                        Ok(None) => return Ok(None),
-                        Err(Failure::Execution(msg) | Failure::Usage(msg)) => {
-                            return Err(io::Error::other(msg));
-                        }
-                    };
-                    if live_filter.wait_new {
-                        let claims = launch::query_sibling_pane_claims(
-                            wait_agent_pane.as_deref(),
-                            &wait_project_dir,
-                        );
-                        if claims.claimed_sessions.contains(chosen.session.as_str()) {
-                            live_filter
-                                .exclude_sessions
-                                .insert(chosen.session.as_str().to_owned());
-                            return Ok(None);
-                        }
-                    }
-                    match Observer::start_for_session(
-                        &chosen,
-                        POLL_INTERVAL,
-                        STALENESS_INTERVAL,
-                        DEFAULT_LOG_CAP,
-                    ) {
-                        Ok(pair) => {
-                            if let Some(pane) = wait_agent_pane.as_deref() {
-                                launch::pin_pane_session_id(pane, chosen.session.as_str());
-                            }
-                            if let Some(tracker) = wait_tracker.as_ref() {
-                                let mut guard = tracker.borrow_mut();
-                                guard.pin_source_from_kind(chosen.source);
-                                guard.record_attached(chosen.session.as_str(), now_epoch_ms());
-                            }
-                            Ok(Some(pair))
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-                        Err(e) => Err(io::Error::new(e.kind(), read_error(&chosen, &e))),
-                    }
-                };
-                event_loop::run_waiting_with_follow(
-                    &mut terminal,
-                    &mut environment,
-                    waiting,
-                    probe,
-                    &mut meter,
-                    &parameters,
-                    &runtime_options,
-                    Some(&mut gfx),
-                    opts.follow,
-                    follow_probe,
-                )
+    Ok(PreparedPanel {
+        project_dir,
+        follow_tracker,
+        session,
+        parameters,
+        runtime_options,
+    })
+}
+
+fn make_wait_probe<'a>(
+    target: &'a Target,
+    mut live_filter: WaitFilter,
+    wait_tracker: Option<Rc<RefCell<FollowTracker>>>,
+    wait_agent_pane: Option<String>,
+    wait_project_dir: PathBuf,
+) -> impl FnMut() -> io::Result<Option<(Poller, Observer)>> + 'a {
+    move || {
+        let chosen = match try_choose_waiting(target, &live_filter) {
+            Ok(Some(chosen)) => chosen,
+            Ok(None) => return Ok(None),
+            Err(Failure::Execution(msg) | Failure::Usage(msg)) => {
+                return Err(io::Error::other(msg));
             }
         };
-        // `Guard` restores the cursor and screen; if `stdout` is already closed
-        // (e.g., terminal hangup), `ratatui::Terminal::drop` would `eprintln!` and
-        // panic when `show_cursor()` fails on a dead PTY.
-        if terminal.show_cursor().is_err() {
-            std::mem::forget(terminal);
+        if live_filter.wait_new {
+            let claims =
+                launch::query_sibling_pane_claims(wait_agent_pane.as_deref(), &wait_project_dir);
+            if claims.claimed_sessions.contains(chosen.session.as_str()) {
+                live_filter
+                    .exclude_sessions
+                    .insert(chosen.session.as_str().to_owned());
+                return Ok(None);
+            }
         }
-        let loop_output = loop_result.map_err(terminal_failure)?;
-        let window = start.elapsed();
-        let expensive_measures = strings_on_slow_path();
-        let cpu_end = process_cpu_time();
-        // `terminal` and the guard go out of scope here: the terminal is restored before any printing.
-        (
-            loop_output,
-            Measure {
-                window,
-                expensive_measures,
-                load: cpu_start,
-                steady_state: cpu_start.zip(cpu_end).map(|(a, b)| b.saturating_sub(a)),
-            },
-        )
+        match Observer::start_for_session(
+            &chosen,
+            POLL_INTERVAL,
+            STALENESS_INTERVAL,
+            DEFAULT_LOG_CAP,
+        ) {
+            Ok(pair) => {
+                if let Some(pane) = wait_agent_pane.as_deref() {
+                    launch::pin_pane_session_id(pane, chosen.session.as_str());
+                }
+                if let Some(tracker) = wait_tracker.as_ref() {
+                    let mut guard = tracker.borrow_mut();
+                    guard.pin_source_from_kind(chosen.source);
+                    guard.record_attached(chosen.session.as_str(), now_epoch_ms());
+                }
+                Ok(Some(pair))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io::Error::new(e.kind(), read_error(&chosen, &e))),
+        }
+    }
+}
+
+fn run_panel_terminal(
+    target: &Target,
+    opts: &PanelOptions,
+    prepared: PreparedPanel,
+) -> Result<(event_loop::Outcome, Measure), Failure> {
+    let terminal_failure = |e: io::Error| Failure::Execution(format!("terminal error: {e}"));
+    let mut terminal =
+        Terminal::new(CrosstermBackend::new(io::stdout())).map_err(terminal_failure)?;
+    let _guarda = Guard::enter().map_err(terminal_failure)?;
+    let mut environment = RealEnvironment::new();
+    let mut meter = Meter::of_process();
+    let mut gfx = GfxSession::detect(io::stdout());
+    // The statistics window starts here: the history load and the opening
+    // of the terminal have already passed and do not enter the steady state.
+    reset_slow_path_counter();
+    let cpu_start = process_cpu_time();
+    let start = Instant::now();
+    let follow_probe = make_follow_probe(
+        prepared.follow_tracker.clone(),
+        opts.tmux_agent_pane.clone(),
+        prepared.project_dir.clone(),
+    );
+    let loop_result = match prepared.session {
+        InitialPanelSession::Attached(mut pair) => {
+            let (poller, observer) = pair.as_mut();
+            event_loop::run_with_options_and_follow(
+                &mut terminal,
+                &mut environment,
+                poller,
+                observer,
+                &mut meter,
+                &prepared.parameters,
+                &prepared.runtime_options,
+                Some(&mut gfx),
+                opts.follow,
+                follow_probe,
+            )
+        }
+        InitialPanelSession::Waiting(live_filter) => {
+            let waiting = build_waiting_info(target, opts);
+            let probe = make_wait_probe(
+                target,
+                live_filter,
+                prepared.follow_tracker,
+                opts.tmux_agent_pane.clone(),
+                prepared.project_dir,
+            );
+            event_loop::run_waiting_with_follow(
+                &mut terminal,
+                &mut environment,
+                waiting,
+                probe,
+                &mut meter,
+                &prepared.parameters,
+                &prepared.runtime_options,
+                Some(&mut gfx),
+                opts.follow,
+                follow_probe,
+            )
+        }
     };
-    let (output, measure) = output;
+    // `Guard` restores the cursor and screen; if `stdout` is already closed
+    // (e.g., terminal hangup), `ratatui::Terminal::drop` would `eprintln!` and
+    // panic when `show_cursor()` fails on a dead PTY.
+    if terminal.show_cursor().is_err() {
+        std::mem::forget(terminal);
+    }
+    let loop_output = loop_result.map_err(terminal_failure)?;
+    let window = start.elapsed();
+    let expensive_measures = strings_on_slow_path();
+    let cpu_end = process_cpu_time();
+    // `terminal` and the guard go out of scope here: the terminal is restored before any printing.
+    Ok((
+        loop_output,
+        Measure {
+            window,
+            expensive_measures,
+            load: cpu_start,
+            steady_state: cpu_start.zip(cpu_end).map(|(a, b)| b.saturating_sub(a)),
+        },
+    ))
+}
+
+fn panel(target: &Target, opts: &PanelOptions) -> Result<u8, Failure> {
+    let prepared = prepare_panel(target, opts)?;
+    install_panic_hook();
+    install_signal_handlers();
+    let (output, measure) = run_panel_terminal(target, opts, prepared)?;
     if opts.stats {
         let _ = writeln!(io::stderr(), "{}", statistics_line(&measure, &output));
     }
