@@ -6,8 +6,8 @@
 
 **A local curated memory engine, tmux orchestrator, and strictly read-only terminal monitor for AI coding agents — Claude Code, Antigravity CLI (`agy`), and OpenCode.**
 
-[![CI](https://github.com/danielfnfaria/agent-monitor_rust/workflows/CI/badge.svg)](https://github.com/danielfnfaria/agent-monitor_rust/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/danielfnfaria/agent-monitor_rust)](https://github.com/danielfnfaria/agent-monitor_rust/releases)
+[![CI](https://github.com/danielfnfaria/agent-manager/workflows/CI/badge.svg)](https://github.com/danielfnfaria/agent-manager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/danielfnfaria/agent-manager)](https://github.com/danielfnfaria/agent-manager/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](Cargo.toml)
 [![Network](https://img.shields.io/badge/outbound%20network-zero-7dd89d.svg)](#architecture--non-negotiable-invariants)
@@ -44,13 +44,13 @@ Working across **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** cr
 **Prebuilt binary (macOS & Linux):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/danielfnfaria/agent-monitor_rust/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/danielfnfaria/agent-manager/main/install.sh | sh
 ```
 
 **Or build from source with Cargo (Rust 1.85+):**
 
 ```sh
-cargo install --git https://github.com/danielfnfaria/agent-monitor_rust --locked
+cargo install --git https://github.com/danielfnfaria/agent-manager --locked
 ```
 
 Then run from any repository:
