@@ -292,6 +292,38 @@ impl SessionState {
             self.turn.apply(event);
         }
         match event {
+            Event::SessionStart { .. }
+            | Event::SessionColor { .. }
+            | Event::SessionTitle { .. } => self.apply_session_metadata(main, event),
+            Event::UserPrompt { .. } | Event::AssistantTurn { .. } | Event::TurnEnd { .. } => {
+                self.apply_turn_event(origin, event);
+            }
+            Event::ToolUseStart { .. } | Event::ToolResult { .. } => {
+                self.apply_tool_event(origin, event);
+            }
+            Event::SubagentStart { .. } | Event::SubagentEnd { .. } => {
+                self.apply_subagent_event(origin, event);
+            }
+        }
+    }
+
+    fn record_model(&mut self, origin: &Origin, model: Option<&str>) {
+        let real_model = model
+            .map(str::trim)
+            .filter(|m| !(m.is_empty() || m.starts_with('<') && m.ends_with('>')));
+        let Some(m) = real_model else {
+            return;
+        };
+        match origin {
+            Origin::Main => self.model = Some(m.to_owned()),
+            Origin::Subagent(id) => {
+                self.agent_models.insert(id.clone(), m.to_owned());
+            }
+        }
+    }
+
+    fn apply_session_metadata(&mut self, main: bool, event: &Event) {
+        match event {
             Event::SessionStart {
                 session,
                 directory,
@@ -308,6 +340,37 @@ impl SessionState {
                     self.platform = *platform;
                 }
             }
+            Event::SessionColor { session, color } => {
+                // LAST-WINS: the last line wins. Claude Code rewrites the
+                // `agent-color` line dozens of times (143 identical ones in one
+                // session) and here the repetition is harmless. Do NOT dedupe or
+                // sum: unlike tokens (repeated `message.id` inflated 2.5x), there
+                // is no count to inflate.
+                // Only the observed session's line counts; with no known session
+                // (still no `SessionStart`) there is no way to check, so ignore.
+                if main && self.session.as_ref() == Some(session) {
+                    self.session_color = Some(color.clone());
+                }
+            }
+            Event::SessionTitle {
+                session,
+                title,
+                explicit,
+            } => {
+                if main && !title.is_empty() && self.session.as_ref() == Some(session) {
+                    if *explicit {
+                        self.custom_title = Some(title.clone());
+                    } else {
+                        self.auto_title = Some(title.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_turn_event(&mut self, origin: &Origin, event: &Event) {
+        match event {
             Event::UserPrompt { timestamp, summary } => {
                 self.log
                     .insert(*timestamp, origin.clone(), LogKind::Prompt, summary);
@@ -320,23 +383,10 @@ impl SessionState {
                 message,
                 tokens,
             } => {
-                let real_model = model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|m| !(m.is_empty() || m.starts_with('<') && m.ends_with('>')));
-                match origin {
-                    Origin::Main => {
-                        if let Some(m) = real_model {
-                            self.model = Some(m.to_owned());
-                        }
-                        self.effort = effort.clone();
-                        self.advisor = advisor.clone();
-                    }
-                    Origin::Subagent(id) => {
-                        if let Some(m) = real_model {
-                            self.agent_models.insert(id.clone(), m.to_owned());
-                        }
-                    }
+                self.record_model(origin, model.as_deref());
+                if *origin == Origin::Main {
+                    self.effort = effort.clone();
+                    self.advisor = advisor.clone();
                 }
                 self.count(origin, message.as_ref(), tokens.as_ref());
                 let text = match model {
@@ -346,6 +396,16 @@ impl SessionState {
                 self.log
                     .insert(*timestamp, origin.clone(), LogKind::Assistant, &text);
             }
+            Event::TurnEnd { timestamp } => {
+                self.log
+                    .insert(*timestamp, origin.clone(), LogKind::TurnEnd, "turn end");
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_tool_event(&mut self, origin: &Origin, event: &Event) {
+        match event {
             Event::ToolUseStart {
                 timestamp,
                 name,
@@ -355,20 +415,7 @@ impl SessionState {
                 tokens,
                 ..
             } => {
-                if let Some(m) = model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|m| !(m.is_empty() || m.starts_with('<') && m.ends_with('>')))
-                {
-                    match origin {
-                        Origin::Main => {
-                            self.model = Some(m.to_owned());
-                        }
-                        Origin::Subagent(id) => {
-                            self.agent_models.insert(id.clone(), m.to_owned());
-                        }
-                    }
-                }
+                self.record_model(origin, model.as_deref());
                 self.count(origin, message.as_ref(), tokens.as_ref());
                 if let Some(canonical) = classify_memory_tool_name(name).or_else(|| {
                     if name.to_ascii_lowercase().contains("mcp") {
@@ -396,6 +443,12 @@ impl SessionState {
                 self.log
                     .insert(*timestamp, origin.clone(), LogKind::Result, summary);
             }
+            _ => {}
+        }
+    }
+
+    fn apply_subagent_event(&mut self, origin: &Origin, event: &Event) {
+        match event {
             Event::SubagentStart {
                 timestamp,
                 tool_use,
@@ -448,35 +501,7 @@ impl SessionState {
                 self.log
                     .insert(*timestamp, origin.clone(), LogKind::AgentEnd, text);
             }
-            Event::TurnEnd { timestamp } => {
-                self.log
-                    .insert(*timestamp, origin.clone(), LogKind::TurnEnd, "turn end");
-            }
-            Event::SessionColor { session, color } => {
-                // LAST-WINS: the last line wins. Claude Code rewrites the
-                // `agent-color` line dozens of times (143 identical ones in one
-                // session) and here the repetition is harmless. Do NOT dedupe or
-                // sum: unlike tokens (repeated `message.id` inflated 2.5x), there
-                // is no count to inflate.
-                // Only the observed session's line counts; with no known session
-                // (still no `SessionStart`) there is no way to check, so ignore.
-                if main && self.session.as_ref() == Some(session) {
-                    self.session_color = Some(color.clone());
-                }
-            }
-            Event::SessionTitle {
-                session,
-                title,
-                explicit,
-            } => {
-                if main && !title.is_empty() && self.session.as_ref() == Some(session) {
-                    if *explicit {
-                        self.custom_title = Some(title.clone());
-                    } else {
-                        self.auto_title = Some(title.clone());
-                    }
-                }
-            }
+            _ => {}
         }
     }
 
@@ -531,7 +556,7 @@ mod tests {
     fn t(s: i64) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0)
             .single()
-            .expect("valid date")
+            .unwrap_or(DateTime::UNIX_EPOCH)
             + TimeDelta::seconds(s)
     }
 

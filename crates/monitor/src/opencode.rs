@@ -645,66 +645,10 @@ impl OpenCodeTracker {
         let parts = query_tree_parts(&db, &self.root_session_id)?;
         self.last_stamp = Some(stamp);
 
-        let mut msgs_by_sess: HashMap<&str, Vec<&MessageRow>> = HashMap::new();
-        for m in &messages {
-            msgs_by_sess.entry(&m.session_id).or_default().push(m);
-        }
-        let mut parts_by_msg: HashMap<&str, Vec<&PartRow>> = HashMap::new();
-        let mut parts_by_sess: HashMap<&str, (usize, i64)> = HashMap::new();
-        for p in &parts {
-            parts_by_msg.entry(&p.message_id).or_default().push(p);
-            let entry = parts_by_sess.entry(&p.session_id).or_insert((0, 0));
-            entry.0 += 1;
-            entry.1 = entry.1.max(p.time_updated);
-        }
-
-        let mut changed = false;
-        let active_ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
-        let vanished: Vec<String> = self
-            .fingerprints
-            .keys()
-            .filter(|id| !active_ids.contains(id.as_str()))
-            .cloned()
-            .collect();
-        for id in vanished {
-            self.fingerprints.remove(&id);
-            if id != self.root_session_id {
-                state.discard_origin(&Origin::Subagent(AgentId::new(id)));
-                changed = true;
-            }
-        }
-
-        // Map child session ID -> parent `task` tool call ID / model if present.
-        let mut task_links: HashMap<String, (ToolUseId, Option<String>)> = HashMap::new();
-        for p in &parts {
-            if let Ok(v) = serde_json::from_str::<Value>(&p.data) {
-                if v.get("type").and_then(Value::as_str) == Some("tool")
-                    && v.get("tool").and_then(Value::as_str) == Some("task")
-                {
-                    let call_id = v
-                        .get("callID")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&p.id)
-                        .to_owned();
-                    let meta = v.get("state").and_then(|s| s.get("metadata"));
-                    if let Some(child_sid) = meta
-                        .and_then(|m| m.get("sessionId"))
-                        .and_then(Value::as_str)
-                    {
-                        let task_model = meta.and_then(|m| m.get("model")).and_then(|m| {
-                            m.as_str()
-                                .map(str::to_owned)
-                                .or_else(|| m.get("id").and_then(Value::as_str).map(str::to_owned))
-                                .or_else(|| {
-                                    m.get("modelID").and_then(Value::as_str).map(str::to_owned)
-                                })
-                        });
-                        task_links
-                            .insert(child_sid.to_owned(), (ToolUseId::new(call_id), task_model));
-                    }
-                }
-            }
-        }
+        let (msgs_by_sess, parts_by_msg, parts_by_sess) =
+            index_messages_and_parts(&messages, &parts);
+        let mut changed = self.prune_vanished_sessions(&sessions, state);
+        let task_links = extract_task_links(&parts);
 
         let mut new_nodes = Vec::new();
         let mut new_main_mtime = self.main_mtime;
@@ -736,66 +680,17 @@ impl OpenCodeTracker {
             if is_root {
                 new_main_mtime = Some(epoch_ms_to_utc(latest_ms));
             }
-
-            if self.fingerprints.get(&s.id) != Some(&fp) {
-                let origin = if is_root {
-                    Origin::Main
-                } else {
-                    Origin::Subagent(AgentId::new(s.id.clone()))
-                };
-                state.discard_origin(&origin);
-                let events = translate_session_events(s, is_root, s_msgs, &parts_by_msg);
-                for ev in &events {
-                    state.apply(&origin, ev);
-                }
-                self.fingerprints.insert(s.id.clone(), fp);
+            if self.apply_if_changed(s, is_root, s_msgs, &parts_by_msg, fp, state) {
                 changed = true;
             }
-
             if !is_root {
-                let (clean_desc, title_agent) = split_subagent_title(&s.title);
-                let kind = s
-                    .agent
-                    .clone()
-                    .or(title_agent)
-                    .or_else(|| Some("subagent".to_owned()));
-                let description = (!clean_desc.is_empty()).then_some(clean_desc);
-                let parent = match s.parent_id.as_deref() {
-                    Some(pid) if pid != self.root_session_id => Some(AgentId::new(pid)),
-                    _ => None,
-                };
-                let (tool_use_id, task_model) = match task_links.get(&s.id) {
-                    Some((tid, tm)) => (Some(tid.clone()), tm.clone()),
-                    None => (None, None),
-                };
-                let model = liveness
-                    .last_model
-                    .or_else(|| s.model.clone())
-                    .or(task_model);
-                let finished = (!liveness.turn_open && liveness.has_terminal_turn).then_some(true);
-                let stopped_by_user = liveness.aborted.then_some(true);
-                let transcript_mtime = Some(epoch_ms_to_utc(latest_ms));
-                let meta_mtime = if s_msgs.is_empty() {
-                    Some(epoch_ms_to_utc(s.time_created))
-                } else {
-                    None
-                };
-
-                new_nodes.push(AgentNode {
-                    id: AgentId::new(s.id.clone()),
-                    meta: Some(AgentMeta {
-                        kind,
-                        description,
-                        tool_use_id,
-                        depth: None,
-                        parent,
-                        model,
-                        finished,
-                        stopped_by_user,
-                    }),
-                    meta_mtime,
-                    transcript_mtime,
-                });
+                new_nodes.push(self.build_subagent_node(
+                    s,
+                    liveness,
+                    latest_ms,
+                    s_msgs.is_empty(),
+                    &task_links,
+                ));
             }
         }
 
@@ -809,6 +704,167 @@ impl OpenCodeTracker {
         }
         Ok(changed)
     }
+
+    fn prune_vanished_sessions(
+        &mut self,
+        sessions: &[SessionRow],
+        state: &mut SessionState,
+    ) -> bool {
+        let active_ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        let vanished: Vec<String> = self
+            .fingerprints
+            .keys()
+            .filter(|id| !active_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        let mut changed = false;
+        for id in vanished {
+            self.fingerprints.remove(&id);
+            if id != self.root_session_id {
+                state.discard_origin(&Origin::Subagent(AgentId::new(id)));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn apply_if_changed(
+        &mut self,
+        session: &SessionRow,
+        is_root: bool,
+        messages: &[&MessageRow],
+        parts_by_msg: &HashMap<&str, Vec<&PartRow>>,
+        fp: SessionFingerprint,
+        state: &mut SessionState,
+    ) -> bool {
+        if self.fingerprints.get(&session.id) == Some(&fp) {
+            return false;
+        }
+        let origin = if is_root {
+            Origin::Main
+        } else {
+            Origin::Subagent(AgentId::new(session.id.clone()))
+        };
+        state.discard_origin(&origin);
+        let events = translate_session_events(session, is_root, messages, parts_by_msg);
+        for ev in &events {
+            state.apply(&origin, ev);
+        }
+        self.fingerprints.insert(session.id.clone(), fp);
+        true
+    }
+
+    fn build_subagent_node(
+        &self,
+        session: &SessionRow,
+        liveness: SessionLiveness,
+        latest_ms: i64,
+        has_no_messages: bool,
+        task_links: &HashMap<String, (ToolUseId, Option<String>)>,
+    ) -> AgentNode {
+        let (clean_desc, title_agent) = split_subagent_title(&session.title);
+        let kind = session
+            .agent
+            .clone()
+            .or(title_agent)
+            .or_else(|| Some("subagent".to_owned()));
+        let description = (!clean_desc.is_empty()).then_some(clean_desc);
+        let parent = match session.parent_id.as_deref() {
+            Some(pid) if pid != self.root_session_id => Some(AgentId::new(pid)),
+            _ => None,
+        };
+        let (tool_use_id, task_model) = match task_links.get(&session.id) {
+            Some((tid, tm)) => (Some(tid.clone()), tm.clone()),
+            None => (None, None),
+        };
+        let model = liveness
+            .last_model
+            .or_else(|| session.model.clone())
+            .or(task_model);
+        let finished = (!liveness.turn_open && liveness.has_terminal_turn).then_some(true);
+        let stopped_by_user = liveness.aborted.then_some(true);
+        let transcript_mtime = Some(epoch_ms_to_utc(latest_ms));
+        let meta_mtime = if has_no_messages {
+            Some(epoch_ms_to_utc(session.time_created))
+        } else {
+            None
+        };
+
+        AgentNode {
+            id: AgentId::new(session.id.clone()),
+            meta: Some(AgentMeta {
+                kind,
+                description,
+                tool_use_id,
+                depth: None,
+                parent,
+                model,
+                finished,
+                stopped_by_user,
+            }),
+            meta_mtime,
+            transcript_mtime,
+        }
+    }
+}
+
+type SessionTreeIndexes<'a> = (
+    HashMap<&'a str, Vec<&'a MessageRow>>,
+    HashMap<&'a str, Vec<&'a PartRow>>,
+    HashMap<&'a str, (usize, i64)>,
+);
+
+fn index_messages_and_parts<'a>(
+    messages: &'a [MessageRow],
+    parts: &'a [PartRow],
+) -> SessionTreeIndexes<'a> {
+    let mut msgs_by_sess: HashMap<&str, Vec<&MessageRow>> = HashMap::new();
+    for m in messages {
+        msgs_by_sess.entry(&m.session_id).or_default().push(m);
+    }
+    let mut parts_by_msg: HashMap<&str, Vec<&PartRow>> = HashMap::new();
+    let mut parts_by_sess: HashMap<&str, (usize, i64)> = HashMap::new();
+    for p in parts {
+        parts_by_msg.entry(&p.message_id).or_default().push(p);
+        let entry = parts_by_sess.entry(&p.session_id).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.max(p.time_updated);
+    }
+    (msgs_by_sess, parts_by_msg, parts_by_sess)
+}
+
+/// Maps child session ID -> parent `task` tool call ID / model if present.
+fn extract_task_links(parts: &[PartRow]) -> HashMap<String, (ToolUseId, Option<String>)> {
+    let mut task_links = HashMap::new();
+    for p in parts {
+        let Ok(v) = serde_json::from_str::<Value>(&p.data) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) != Some("tool")
+            || v.get("tool").and_then(Value::as_str) != Some("task")
+        {
+            continue;
+        }
+        let call_id = v
+            .get("callID")
+            .and_then(Value::as_str)
+            .unwrap_or(&p.id)
+            .to_owned();
+        let meta = v.get("state").and_then(|s| s.get("metadata"));
+        if let Some(child_sid) = meta
+            .and_then(|m| m.get("sessionId"))
+            .and_then(Value::as_str)
+        {
+            let task_model = meta.and_then(|m| m.get("model")).and_then(|m| {
+                m.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .or_else(|| m.get("modelID").and_then(Value::as_str).map(str::to_owned))
+            });
+            task_links.insert(child_sid.to_owned(), (ToolUseId::new(call_id), task_model));
+        }
+    }
+    task_links
 }
 
 #[derive(Debug, Default)]
@@ -920,220 +976,318 @@ fn translate_session_events(
     parts_by_msg: &HashMap<&str, Vec<&PartRow>>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
-    let created = epoch_ms_to_utc(session.time_created);
     if is_root {
-        events.push(Event::SessionStart {
-            timestamp: created,
-            session: SessionId::new(session.id.clone()),
-            directory: (!session.directory.is_empty()).then(|| session.directory.clone()),
-            git_branch: None,
-            version: (!session.version.is_empty()).then(|| session.version.clone()),
-            platform: Some(SessionPlatform::OpenCode),
-        });
-        if !session.title.trim().is_empty() {
-            events.push(Event::SessionTitle {
-                session: SessionId::new(session.id.clone()),
-                title: session.title.trim().to_owned(),
-                explicit: false,
-            });
-        }
-        // Seed session-level model if no assistant message has emitted one yet.
-        if messages.is_empty() {
-            if let Some(model) = &session.model {
-                events.push(Event::AssistantTurn {
-                    timestamp: created,
-                    model: Some(model.clone()),
-                    effort: extract_effort_from_model(model),
-                    advisor: None,
-                    message: None,
-                    tokens: None,
-                });
-                events.push(Event::TurnEnd { timestamp: created });
-            }
-        }
+        emit_root_session_preamble(session, messages.is_empty(), &mut events);
     }
 
     let mut last_user_effort: Option<String> = None;
-
     for msg in messages {
         let Ok(v) = serde_json::from_str::<Value>(&msg.data) else {
             continue;
         };
         let role = v.get("role").and_then(Value::as_str).unwrap_or("");
-        let ts = epoch_ms_to_utc(msg.time_created);
         let msg_parts = parts_by_msg
             .get(msg.id.as_str())
             .map_or(&[][..], Vec::as_slice);
-
-        if role == "user" {
-            if let Some(variant) = v
-                .get("variant")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                last_user_effort = Some(variant.to_owned());
-            }
-            let mut prompt_text = String::new();
-            for p in msg_parts {
-                if let Ok(pv) = serde_json::from_str::<Value>(&p.data) {
-                    if pv.get("type").and_then(Value::as_str) == Some("text") {
-                        if let Some(t) = pv.get("text").and_then(Value::as_str) {
-                            if !prompt_text.is_empty() {
-                                prompt_text.push(' ');
-                            }
-                            prompt_text.push_str(t.trim());
-                        }
-                    }
-                }
-            }
-            events.push(Event::UserPrompt {
-                timestamp: ts,
-                summary: summarize(&prompt_text),
-            });
-            continue;
-        }
-
-        if role != "assistant" {
-            continue;
-        }
-
-        let model = v
-            .get("modelID")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| session.model.clone());
-        let effort = v
-            .get("variant")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| model.as_deref().and_then(extract_effort_from_model))
-            .or_else(|| last_user_effort.clone());
-        let tokens = extract_opencode_tokens(v.get("tokens"));
-        let message_id = Some(MessageId::new(msg.id.clone()));
-
-        events.push(Event::AssistantTurn {
-            timestamp: ts,
-            model: model.clone(),
-            effort,
-            advisor: None,
-            message: message_id.clone(),
-            tokens,
-        });
-
-        let mut any_tool_running = false;
-        for p in msg_parts {
-            let Ok(pv) = serde_json::from_str::<Value>(&p.data) else {
-                continue;
-            };
-            if pv.get("type").and_then(Value::as_str) != Some("tool") {
-                continue;
-            }
-            let tool_name = pv
-                .get("tool")
-                .and_then(Value::as_str)
-                .unwrap_or("tool")
-                .to_owned();
-            let call_id = pv
-                .get("callID")
-                .and_then(Value::as_str)
-                .unwrap_or(&p.id)
-                .to_owned();
-            let tool_use = ToolUseId::new(call_id);
-            let p_ts = epoch_ms_to_utc(p.time_created);
-            let p_upd = epoch_ms_to_utc(p.time_updated);
-            let state_obj = pv.get("state");
-            let status = state_obj
-                .and_then(|s| s.get("status"))
-                .and_then(Value::as_str);
-            let input = state_obj.and_then(|s| s.get("input"));
-            if matches!(status, Some("pending" | "running")) {
-                any_tool_running = true;
-            }
-
-            if tool_name == "task" {
-                let kind = input
-                    .and_then(|i| i.get("subagent_type"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let description = input
-                    .and_then(|i| i.get("description"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                events.push(Event::SubagentStart {
-                    timestamp: p_ts,
-                    tool_use: tool_use.clone(),
-                    kind,
-                    description,
-                    model: model.clone(),
-                    message: message_id.clone(),
-                    tokens: None,
-                });
-                if matches!(status, Some("completed" | "error")) {
-                    let child_agent = state_obj
-                        .and_then(|s| s.get("metadata"))
-                        .and_then(|m| m.get("sessionId"))
-                        .and_then(Value::as_str)
-                        .map(AgentId::new);
-                    events.push(Event::SubagentEnd {
-                        timestamp: p_upd,
-                        tool_use: Some(tool_use),
-                        agent: child_agent,
-                        interrupted: status == Some("error"),
-                    });
-                }
-            } else {
-                let argument = input.and_then(extract_tool_argument);
-                events.push(Event::ToolUseStart {
-                    timestamp: p_ts,
-                    tool_use: tool_use.clone(),
-                    name: tool_name,
-                    argument,
-                    model: model.clone(),
-                    message: message_id.clone(),
-                    tokens: None,
-                });
-                if matches!(status, Some("completed" | "error")) {
-                    let summary_raw = state_obj
-                        .and_then(|s| {
-                            s.get("error")
-                                .and_then(Value::as_str)
-                                .or_else(|| s.get("title").and_then(Value::as_str))
-                                .or_else(|| s.get("output").and_then(Value::as_str))
-                        })
-                        .unwrap_or(if status == Some("error") {
-                            "error"
-                        } else {
-                            "ok"
-                        });
-                    events.push(Event::ToolResult {
-                        timestamp: p_upd,
-                        tool_use,
-                        summary: summarize(summary_raw),
-                    });
-                }
-            }
-        }
-
-        let has_error = v.get("error").is_some_and(|e| !e.is_null());
-        let completed_ms = v
-            .get("time")
-            .and_then(|t| t.get("completed"))
-            .and_then(Value::as_i64);
-        let finish = v.get("finish").and_then(Value::as_str);
-        if !any_tool_running
-            && (has_error || (completed_ms.is_some() && finish != Some("tool-calls")))
-        {
-            let end_ts = epoch_ms_to_utc(completed_ms.unwrap_or(msg.time_updated));
-            events.push(Event::TurnEnd { timestamp: end_ts });
+        match role {
+            "user" => translate_user_message(
+                &v,
+                epoch_ms_to_utc(msg.time_created),
+                msg_parts,
+                &mut last_user_effort,
+                &mut events,
+            ),
+            "assistant" => translate_assistant_message(
+                session,
+                msg,
+                &v,
+                msg_parts,
+                last_user_effort.as_deref(),
+                &mut events,
+            ),
+            _ => {}
         }
     }
 
     events
+}
+
+fn emit_root_session_preamble(session: &SessionRow, no_messages: bool, events: &mut Vec<Event>) {
+    let created = epoch_ms_to_utc(session.time_created);
+    events.push(Event::SessionStart {
+        timestamp: created,
+        session: SessionId::new(session.id.clone()),
+        directory: (!session.directory.is_empty()).then(|| session.directory.clone()),
+        git_branch: None,
+        version: (!session.version.is_empty()).then(|| session.version.clone()),
+        platform: Some(SessionPlatform::OpenCode),
+    });
+    if !session.title.trim().is_empty() {
+        events.push(Event::SessionTitle {
+            session: SessionId::new(session.id.clone()),
+            title: session.title.trim().to_owned(),
+            explicit: false,
+        });
+    }
+    // Seed session-level model if no assistant message has emitted one yet.
+    if no_messages {
+        if let Some(model) = &session.model {
+            events.push(Event::AssistantTurn {
+                timestamp: created,
+                model: Some(model.clone()),
+                effort: extract_effort_from_model(model),
+                advisor: None,
+                message: None,
+                tokens: None,
+            });
+            events.push(Event::TurnEnd { timestamp: created });
+        }
+    }
+}
+
+fn translate_user_message(
+    v: &Value,
+    ts: DateTime<Utc>,
+    msg_parts: &[&PartRow],
+    last_user_effort: &mut Option<String>,
+    events: &mut Vec<Event>,
+) {
+    if let Some(variant) = v
+        .get("variant")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        *last_user_effort = Some(variant.to_owned());
+    }
+    let mut prompt_text = String::new();
+    for p in msg_parts {
+        if let Ok(pv) = serde_json::from_str::<Value>(&p.data) {
+            if pv.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(t) = pv.get("text").and_then(Value::as_str) {
+                    if !prompt_text.is_empty() {
+                        prompt_text.push(' ');
+                    }
+                    prompt_text.push_str(t.trim());
+                }
+            }
+        }
+    }
+    events.push(Event::UserPrompt {
+        timestamp: ts,
+        summary: summarize(&prompt_text),
+    });
+}
+
+fn translate_assistant_message(
+    session: &SessionRow,
+    msg: &MessageRow,
+    v: &Value,
+    msg_parts: &[&PartRow],
+    last_user_effort: Option<&str>,
+    events: &mut Vec<Event>,
+) {
+    let ts = epoch_ms_to_utc(msg.time_created);
+    let model = v
+        .get("modelID")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| session.model.clone());
+    let effort = v
+        .get("variant")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| model.as_deref().and_then(extract_effort_from_model))
+        .or_else(|| last_user_effort.map(str::to_owned));
+    let tokens = extract_opencode_tokens(v.get("tokens"));
+    let message_id = Some(MessageId::new(msg.id.clone()));
+
+    events.push(Event::AssistantTurn {
+        timestamp: ts,
+        model: model.clone(),
+        effort,
+        advisor: None,
+        message: message_id.clone(),
+        tokens,
+    });
+
+    let mut any_tool_running = false;
+    for p in msg_parts {
+        if translate_tool_part(p, model.as_ref(), message_id.as_ref(), events) {
+            any_tool_running = true;
+        }
+    }
+
+    let has_error = v.get("error").is_some_and(|e| !e.is_null());
+    let completed_ms = v
+        .get("time")
+        .and_then(|t| t.get("completed"))
+        .and_then(Value::as_i64);
+    let finish = v.get("finish").and_then(Value::as_str);
+    if !any_tool_running && (has_error || (completed_ms.is_some() && finish != Some("tool-calls")))
+    {
+        let end_ts = epoch_ms_to_utc(completed_ms.unwrap_or(msg.time_updated));
+        events.push(Event::TurnEnd { timestamp: end_ts });
+    }
+}
+
+/// Translates a single tool `PartRow` into domain events; returns `true` if pending/running.
+fn translate_tool_part(
+    p: &PartRow,
+    model: Option<&String>,
+    message_id: Option<&MessageId>,
+    events: &mut Vec<Event>,
+) -> bool {
+    let Ok(pv) = serde_json::from_str::<Value>(&p.data) else {
+        return false;
+    };
+    if pv.get("type").and_then(Value::as_str) != Some("tool") {
+        return false;
+    }
+    let tool_name = pv
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("tool")
+        .to_owned();
+    let call_id = pv
+        .get("callID")
+        .and_then(Value::as_str)
+        .unwrap_or(&p.id)
+        .to_owned();
+    let tool_use = ToolUseId::new(call_id);
+    let p_ts = epoch_ms_to_utc(p.time_created);
+    let p_upd = epoch_ms_to_utc(p.time_updated);
+    let state_obj = pv.get("state");
+    let status = state_obj
+        .and_then(|s| s.get("status"))
+        .and_then(Value::as_str);
+    let input = state_obj.and_then(|s| s.get("input"));
+
+    if tool_name == "task" {
+        emit_task_tool_part(
+            ToolPartContext {
+                tool_use,
+                created: p_ts,
+                updated: p_upd,
+                state_obj,
+                status,
+                input,
+            },
+            model,
+            message_id,
+            events,
+        );
+    } else {
+        emit_regular_tool_part(
+            tool_name,
+            ToolPartContext {
+                tool_use,
+                created: p_ts,
+                updated: p_upd,
+                state_obj,
+                status,
+                input,
+            },
+            model,
+            message_id,
+            events,
+        );
+    }
+
+    matches!(status, Some("pending" | "running"))
+}
+
+struct ToolPartContext<'a> {
+    tool_use: ToolUseId,
+    created: DateTime<Utc>,
+    updated: DateTime<Utc>,
+    state_obj: Option<&'a Value>,
+    status: Option<&'a str>,
+    input: Option<&'a Value>,
+}
+
+fn emit_task_tool_part(
+    ctx: ToolPartContext<'_>,
+    model: Option<&String>,
+    message_id: Option<&MessageId>,
+    events: &mut Vec<Event>,
+) {
+    let kind = ctx
+        .input
+        .and_then(|i| i.get("subagent_type"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let description = ctx
+        .input
+        .and_then(|i| i.get("description"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    events.push(Event::SubagentStart {
+        timestamp: ctx.created,
+        tool_use: ctx.tool_use.clone(),
+        kind,
+        description,
+        model: model.cloned(),
+        message: message_id.cloned(),
+        tokens: None,
+    });
+    if matches!(ctx.status, Some("completed" | "error")) {
+        let child_agent = ctx
+            .state_obj
+            .and_then(|s| s.get("metadata"))
+            .and_then(|m| m.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(AgentId::new);
+        events.push(Event::SubagentEnd {
+            timestamp: ctx.updated,
+            tool_use: Some(ctx.tool_use),
+            agent: child_agent,
+            interrupted: ctx.status == Some("error"),
+        });
+    }
+}
+
+fn emit_regular_tool_part(
+    tool_name: String,
+    ctx: ToolPartContext<'_>,
+    model: Option<&String>,
+    message_id: Option<&MessageId>,
+    events: &mut Vec<Event>,
+) {
+    let argument = ctx.input.and_then(extract_tool_argument);
+    events.push(Event::ToolUseStart {
+        timestamp: ctx.created,
+        tool_use: ctx.tool_use.clone(),
+        name: tool_name,
+        argument,
+        model: model.cloned(),
+        message: message_id.cloned(),
+        tokens: None,
+    });
+    if matches!(ctx.status, Some("completed" | "error")) {
+        let summary_raw = ctx
+            .state_obj
+            .and_then(|s| {
+                s.get("error")
+                    .and_then(Value::as_str)
+                    .or_else(|| s.get("title").and_then(Value::as_str))
+                    .or_else(|| s.get("output").and_then(Value::as_str))
+            })
+            .unwrap_or(if ctx.status == Some("error") {
+                "error"
+            } else {
+                "ok"
+            });
+        events.push(Event::ToolResult {
+            timestamp: ctx.updated,
+            tool_use: ctx.tool_use,
+            summary: summarize(summary_raw),
+        });
+    }
 }
 
 fn extract_opencode_tokens(val: Option<&Value>) -> Option<Tokens> {

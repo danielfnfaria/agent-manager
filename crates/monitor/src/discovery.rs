@@ -252,8 +252,8 @@ pub fn resolve_with_root(
         SourceChoice::Antigravity => resolve_antigravity(root, request),
         SourceChoice::OpenCode => resolve_opencode(root, request),
         SourceChoice::Auto => {
-            if request.file.is_some() {
-                return resolve_explicit_file(request, SourceChoice::Auto, Some(root));
+            if let Some(file) = request.file.as_deref() {
+                return resolve_explicit_file(file, request, SourceChoice::Auto, Some(root));
             }
             let has_claude = root.join("projects").is_dir();
             let has_agy = root.join("brain").is_dir() || root.join("history.jsonl").is_file();
@@ -293,8 +293,8 @@ pub fn resolve_all(
     choice: SourceChoice,
     request: &Request,
 ) -> Result<ChosenSession, DiscoveryError> {
-    if request.file.is_some() {
-        return resolve_explicit_file(request, choice, antigravity_root);
+    if let Some(file) = request.file.as_deref() {
+        return resolve_explicit_file(file, request, choice, antigravity_root);
     }
     match choice {
         SourceChoice::Claude => match claude_root {
@@ -393,28 +393,25 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
 }
 
 fn resolve_explicit_file(
+    file: &Path,
     request: &Request,
     choice: SourceChoice,
     antigravity_root: Option<&Path>,
 ) -> Result<ChosenSession, DiscoveryError> {
-    let file = request
-        .file
-        .as_ref()
-        .expect("resolve_explicit_file called with request.file == Some");
     match fs::metadata(file) {
         Ok(m) if m.is_file() => {}
         Ok(_) => {
             return Err(DiscoveryError::TargetNotFound {
                 kind: "file",
                 target: file.display().to_string(),
-                searched: file.clone(),
+                searched: file.to_path_buf(),
             });
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(DiscoveryError::TargetNotFound {
                 kind: "file",
                 target: file.display().to_string(),
-                searched: file.clone(),
+                searched: file.to_path_buf(),
             });
         }
         Err(e) => return Err(io_error(file, e)),
@@ -445,7 +442,7 @@ fn resolve_explicit_file(
         (session_of_file(file), None)
     };
     Ok(ChosenSession {
-        path: file.clone(),
+        path: file.to_path_buf(),
         session,
         precedence: Precedence::ExplicitFile,
         source,
@@ -454,8 +451,8 @@ fn resolve_explicit_file(
 }
 
 fn resolve_claude(root: &Path, request: &Request) -> Result<ChosenSession, DiscoveryError> {
-    if request.file.is_some() {
-        return resolve_explicit_file(request, SourceChoice::Claude, None);
+    if let Some(file) = request.file.as_deref() {
+        return resolve_explicit_file(file, request, SourceChoice::Claude, None);
     }
     let projects = root.join("projects");
     if let Some(id) = &request.session {
@@ -500,35 +497,12 @@ pub fn resolve_antigravity(
     root: &Path,
     request: &Request,
 ) -> Result<ChosenSession, DiscoveryError> {
-    if request.file.is_some() {
-        return resolve_explicit_file(request, SourceChoice::Antigravity, Some(root));
+    if let Some(file) = request.file.as_deref() {
+        return resolve_explicit_file(file, request, SourceChoice::Antigravity, Some(root));
     }
     let brain = root.join("brain");
     if let Some(id) = &request.session {
-        if is_valid_id(id) {
-            let candidate = antigravity_transcript_path(root, id);
-            match fs::metadata(&candidate) {
-                Ok(m) if m.is_file() => {
-                    let directory = lookup_workspace_for_session(root, id);
-                    return Ok(ChosenSession {
-                        path: candidate,
-                        session: SessionId::new(id.clone()),
-                        precedence: Precedence::SessionIdentifier,
-                        source: SourceKind::Antigravity,
-                        directory,
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    return Err(io_error(&candidate, e));
-                }
-                _ => {}
-            }
-        }
-        return Err(DiscoveryError::TargetNotFound {
-            kind: "session",
-            target: id.clone(),
-            searched: brain,
-        });
+        return resolve_antigravity_by_session(root, &brain, id);
     }
 
     let (target_dir, precedence, is_explicit_project) = match &request.project {
@@ -540,8 +514,66 @@ pub fn resolve_antigravity(
         ),
     };
     let target_norm = normalize_workspace(&target_dir.to_string_lossy());
-    let history = read_antigravity_history(root)?;
+    let matched_ids = collect_antigravity_workspace_ids(root, &brain, &target_norm)?;
 
+    let Some((path, id)) = newest_antigravity_transcript(root, matched_ids) else {
+        return Err(if is_explicit_project {
+            DiscoveryError::TargetNotFound {
+                kind: "project directory",
+                target: target_dir.display().to_string(),
+                searched: brain,
+            }
+        } else {
+            DiscoveryError::NoSession { searched: brain }
+        });
+    };
+
+    Ok(ChosenSession {
+        path,
+        session: SessionId::new(id),
+        precedence,
+        source: SourceKind::Antigravity,
+        directory: Some(target_norm),
+    })
+}
+
+fn resolve_antigravity_by_session(
+    root: &Path,
+    brain: &Path,
+    id: &str,
+) -> Result<ChosenSession, DiscoveryError> {
+    if is_valid_id(id) {
+        let candidate = antigravity_transcript_path(root, id);
+        match fs::metadata(&candidate) {
+            Ok(m) if m.is_file() => {
+                let directory = lookup_workspace_for_session(root, id);
+                return Ok(ChosenSession {
+                    path: candidate,
+                    session: SessionId::new(id.to_owned()),
+                    precedence: Precedence::SessionIdentifier,
+                    source: SourceKind::Antigravity,
+                    directory,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(io_error(&candidate, e));
+            }
+            _ => {}
+        }
+    }
+    Err(DiscoveryError::TargetNotFound {
+        kind: "session",
+        target: id.to_owned(),
+        searched: brain.to_path_buf(),
+    })
+}
+
+fn collect_antigravity_workspace_ids(
+    root: &Path,
+    brain: &Path,
+    target_norm: &str,
+) -> Result<HashSet<String>, DiscoveryError> {
+    let history = read_antigravity_history(root)?;
     let mut matched_ids: HashSet<String> = HashSet::new();
     let mut pending_first_turns: Vec<(i64, String)> = Vec::new();
     for entry in &history {
@@ -564,7 +596,7 @@ pub fn resolve_antigravity(
     // Correlate brand-new 1-turn conversations whose first history.jsonl line
     // omitted `conversationId` (pitfall 2 in PLATAFORMA_ANTIGRAVITY.md).
     if !pending_first_turns.is_empty() {
-        for dir in list_directories(&brain)? {
+        for dir in list_directories(brain)? {
             let Some(id) = dir.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
@@ -577,7 +609,13 @@ pub fn resolve_antigravity(
             }
         }
     }
+    Ok(matched_ids)
+}
 
+fn newest_antigravity_transcript(
+    root: &Path,
+    matched_ids: HashSet<String>,
+) -> Option<(PathBuf, String)> {
     let mut best: Option<(SystemTime, PathBuf, String)> = None;
     for id in matched_ids {
         let path = antigravity_transcript_path(root, &id);
@@ -597,26 +635,7 @@ pub fn resolve_antigravity(
             best = Some((mtime, path, id));
         }
     }
-
-    let Some((_, path, id)) = best else {
-        return Err(if is_explicit_project {
-            DiscoveryError::TargetNotFound {
-                kind: "project directory",
-                target: target_dir.display().to_string(),
-                searched: brain,
-            }
-        } else {
-            DiscoveryError::NoSession { searched: brain }
-        });
-    };
-
-    Ok(ChosenSession {
-        path,
-        session: SessionId::new(id),
-        precedence,
-        source: SourceKind::Antigravity,
-        directory: Some(target_norm),
-    })
+    best.map(|(_, path, id)| (path, id))
 }
 
 pub fn antigravity_transcript_path(root: &Path, id: &str) -> PathBuf {
@@ -1288,7 +1307,54 @@ pub struct FollowTracker {
     after_ms: u64,
 }
 
+/// Configuration for constructing a [`FollowTracker`].
+#[derive(Debug, Clone)]
+pub struct FollowTrackerConfig {
+    pub claude_root: Option<PathBuf>,
+    pub antigravity_root: Option<PathBuf>,
+    pub opencode_root: Option<PathBuf>,
+    pub source: SourceChoice,
+    pub project_dir: PathBuf,
+    pub initial_excludes: Vec<String>,
+    pub initial_session_id: Option<String>,
+    pub now_ms: u64,
+}
+
 impl FollowTracker {
+    /// Creates a new read-only tracker from `config`, snapshotting all pre-existing
+    /// session IDs for `(source, project_dir)` alongside `initial_excludes` and
+    /// `initial_session_id`.
+    pub fn from_config(config: FollowTrackerConfig) -> Self {
+        let mut seen_sessions: HashSet<String> = snapshot_session_ids(
+            config.claude_root.as_deref(),
+            config.antigravity_root.as_deref(),
+            config.opencode_root.as_deref(),
+            config.source,
+            &config.project_dir,
+        )
+        .into_iter()
+        .collect();
+        for id in config.initial_excludes {
+            if !id.is_empty() {
+                seen_sessions.insert(id);
+            }
+        }
+        if let Some(id) = config.initial_session_id {
+            if !id.is_empty() {
+                seen_sessions.insert(id);
+            }
+        }
+        Self {
+            claude_root: config.claude_root,
+            antigravity_root: config.antigravity_root,
+            opencode_root: config.opencode_root,
+            source: config.source,
+            project_dir: config.project_dir,
+            seen_sessions,
+            after_ms: config.now_ms.saturating_sub(FOLLOW_TOLERANCE_MS),
+        }
+    }
+
     /// Creates a new read-only tracker, snapshotting all pre-existing session IDs
     /// for `(source, project_dir)` alongside `initial_excludes` and `initial_session_id`.
     #[allow(clippy::too_many_arguments)]
@@ -1302,34 +1368,16 @@ impl FollowTracker {
         initial_session_id: Option<&str>,
         now_ms: u64,
     ) -> Self {
-        let mut seen_sessions: HashSet<String> = snapshot_session_ids(
-            claude_root.as_deref(),
-            antigravity_root.as_deref(),
-            opencode_root.as_deref(),
-            source,
-            &project_dir,
-        )
-        .into_iter()
-        .collect();
-        for id in initial_excludes {
-            if !id.is_empty() {
-                seen_sessions.insert(id.clone());
-            }
-        }
-        if let Some(id) = initial_session_id {
-            if !id.is_empty() {
-                seen_sessions.insert(id.to_owned());
-            }
-        }
-        Self {
+        Self::from_config(FollowTrackerConfig {
             claude_root,
             antigravity_root,
             opencode_root,
             source,
             project_dir,
-            seen_sessions,
-            after_ms: now_ms.saturating_sub(FOLLOW_TOLERANCE_MS),
-        }
+            initial_excludes: initial_excludes.to_vec(),
+            initial_session_id: initial_session_id.map(str::to_owned),
+            now_ms,
+        })
     }
 
     /// Records a newly attached session ID and advances `after_ms` with tolerance,
