@@ -1,37 +1,160 @@
-//! Terminal inline graphics engine (Kitty Graphics Protocol & iTerm2 OSC 1337)
-//! with pure-Rust base64/PNG encoding, env detection, and per-frame diffing.
+//! Terminal inline graphics engine (Kitty Graphics Protocol, Kitty-over-tmux
+//! Unicode placeholders `U=1`, and iTerm2 OSC 1337) with pure-Rust base64/PNG
+//! encoding, env detection, and per-frame diffing.
 //!
 //! Zero external crate dependencies. Emits nothing when disabled, piped, inside
-//! `tmux`/`screen`, or on `TERM=dumb`, allowing seamless fallback to Unicode
-//! half-block pixel sprites.
+//! `screen` or `tmux` without passthrough, or on `TERM=dumb`, allowing seamless
+//! fallback to Unicode half-block pixel sprites.
 
 use super::swarm_art::{SPRITE_VARIANT_STRIDE, SpriteKey, SpritePlacement, rasterize_sprite_rgba};
 use super::terminal::mark_kitty_gfx_active;
 use ratatui::style::Color;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal, Write};
+use std::process::Command;
 use std::sync::Arc;
 
 /// Kitty Graphics Protocol base image ID offset (`100_000 + ...`).
 const KITTY_IMAGE_ID_BASE: u32 = 100_000;
+/// Maximum 24-bit image ID encodable as an RGB foreground color for `U=1` placeholders.
+const KITTY_TMUX_MAX_IMAGE_ID: u32 = 0x00FF_FFFF;
 /// Maximum payload bytes per Kitty graphics escape chunk.
 const KITTY_CHUNK_BYTES: usize = 4096;
+/// Kitty Graphics Protocol Unicode placeholder character (`U+10EEEE`).
+const KITTY_PLACEHOLDER_CHAR: char = '\u{10EEEE}';
+/// Kitty Unicode placeholder combining diacritics encoding 0-based row/column indices (`0..8`).
+const KITTY_DIACRITICS: [char; 8] = [
+    '\u{0305}', '\u{030D}', '\u{030E}', '\u{0310}', '\u{0312}', '\u{033D}', '\u{033E}', '\u{033F}',
+];
 
 /// Supported inline terminal graphics protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphicsProtocol {
     Kitty,
+    /// Kitty Graphics Protocol transmitted through `tmux` DCS passthrough (`allow-passthrough`)
+    /// and placed in the pane grid via `U=1` Unicode placeholders (`U+10EEEE`).
+    KittyTmux,
     ITerm2,
 }
 
 /// Detects the active terminal graphics protocol from environment variables and
 /// whether `stdout` is an interactive TTY.
 pub fn detect_protocol() -> Option<GraphicsProtocol> {
-    detect_protocol_with(io::stdout().is_terminal(), |k| std::env::var(k).ok())
+    let is_tty = io::stdout().is_terminal();
+    let env_fn = |k: &str| std::env::var(k).ok();
+    if let Some(direct) = detect_protocol_with_tmux(is_tty, false, env_fn) {
+        return Some(direct);
+    }
+    if !is_tty || !has_non_empty_env("TMUX") || has_non_empty_env("STY") {
+        return None;
+    }
+    if !is_kitty_outer_terminal(env_fn) && !tmux_client_supports_kitty() {
+        return None;
+    }
+    let passthrough = ensure_tmux_passthrough_enabled();
+    if !passthrough {
+        return None;
+    }
+    detect_protocol_with_tmux(is_tty, true, env_fn).or(Some(GraphicsProtocol::KittyTmux))
+}
+
+fn has_non_empty_env(key: &str) -> bool {
+    std::env::var(key)
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn is_kitty_outer_terminal<F>(mut env: F) -> bool
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let non_empty = |v: Option<String>| v.is_some_and(|s| !s.trim().is_empty());
+    let term = env("TERM").unwrap_or_default().trim().to_ascii_lowercase();
+    let term_program = env("TERM_PROGRAM")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    non_empty(env("KITTY_WINDOW_ID"))
+        || non_empty(env("GHOSTTY_RESOURCES_DIR"))
+        || non_empty(env("WEZTERM_EXECUTABLE"))
+        || non_empty(env("WEZTERM_PANE"))
+        || non_empty(env("KONSOLE_VERSION"))
+        || term.contains("kitty")
+        || term.contains("ghostty")
+        || matches!(term_program.as_str(), "ghostty" | "wezterm" | "kitty")
+}
+
+fn tmux_client_supports_kitty() -> bool {
+    let Ok(out) = Command::new("tmux")
+        .args([
+            "display-message",
+            "-p",
+            "#{client_termname} #{client_termtype}",
+        ])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    text.contains("ghostty") || text.contains("kitty") || text.contains("wezterm")
+}
+
+fn tmux_option_is_passthrough_on(args: &[&str]) -> bool {
+    let Ok(out) = Command::new("tmux").args(args).output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let val = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .to_ascii_lowercase();
+    matches!(val.as_str(), "on" | "all")
+}
+
+/// Enables pane-scoped `allow-passthrough on` for the current `$TMUX_PANE` (never mutating
+/// global tmux settings) and verifies that passthrough is active for this pane.
+fn ensure_tmux_passthrough_enabled() -> bool {
+    let pane = std::env::var("TMUX_PANE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(ref pane_id) = pane {
+        let _ = Command::new("tmux")
+            .args(["set-option", "-p", "-t", pane_id, "allow-passthrough", "on"])
+            .output();
+        if tmux_option_is_passthrough_on(&[
+            "show-option",
+            "-pv",
+            "-t",
+            pane_id,
+            "allow-passthrough",
+        ]) {
+            return true;
+        }
+    }
+    tmux_option_is_passthrough_on(&["show-option", "-wv", "allow-passthrough"])
+        || tmux_option_is_passthrough_on(&["show-option", "-gv", "allow-passthrough"])
 }
 
 /// Pure environment-based protocol detector (testable without mutating process env).
-pub fn detect_protocol_with<F>(is_tty: bool, mut env: F) -> Option<GraphicsProtocol>
+/// Assumes `tmux` passthrough is disabled unless checked via [`detect_protocol_with_tmux`].
+pub fn detect_protocol_with<F>(is_tty: bool, env: F) -> Option<GraphicsProtocol>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    detect_protocol_with_tmux(is_tty, false, env)
+}
+
+/// Pure environment-based protocol detector with explicit `tmux_passthrough` availability.
+pub fn detect_protocol_with_tmux<F>(
+    is_tty: bool,
+    tmux_passthrough: bool,
+    mut env: F,
+) -> Option<GraphicsProtocol>
 where
     F: FnMut(&str) -> Option<String>,
 {
@@ -51,9 +174,20 @@ where
         return None;
     }
 
+    let non_empty = |v: Option<String>| v.is_some_and(|s| !s.trim().is_empty());
+    let in_tmux = non_empty(env("TMUX"));
+    let in_screen = non_empty(env("STY"));
+
     if let Some(override_proto) = env("AGENT_MONITOR_GRAPHICS") {
         match override_proto.trim().to_ascii_lowercase().as_str() {
-            "kitty" => return Some(GraphicsProtocol::Kitty),
+            "kitty" => {
+                return Some(if in_tmux && tmux_passthrough {
+                    GraphicsProtocol::KittyTmux
+                } else {
+                    GraphicsProtocol::Kitty
+                });
+            }
+            "kitty-tmux" => return Some(GraphicsProtocol::KittyTmux),
             "iterm2" | "iterm" => return Some(GraphicsProtocol::ITerm2),
             "" => {}
             // Explicit disable ("none", "halfblock", "off", "0", "false") or unknown value.
@@ -61,9 +195,7 @@ where
         }
     }
 
-    // Multiplexers swallow graphics escapes unless explicitly configured.
-    let non_empty = |v: Option<String>| v.is_some_and(|s| !s.trim().is_empty());
-    if non_empty(env("TMUX")) || non_empty(env("STY")) {
+    if in_screen {
         return None;
     }
 
@@ -72,15 +204,20 @@ where
         .trim()
         .to_ascii_lowercase();
 
-    if non_empty(env("KITTY_WINDOW_ID"))
+    let kitty_capable = non_empty(env("KITTY_WINDOW_ID"))
         || non_empty(env("GHOSTTY_RESOURCES_DIR"))
         || non_empty(env("WEZTERM_EXECUTABLE"))
         || non_empty(env("WEZTERM_PANE"))
         || non_empty(env("KONSOLE_VERSION"))
         || term.contains("kitty")
         || term.contains("ghostty")
-        || matches!(term_program.as_str(), "ghostty" | "wezterm" | "kitty")
-    {
+        || matches!(term_program.as_str(), "ghostty" | "wezterm" | "kitty");
+
+    if in_tmux {
+        return (tmux_passthrough && kitty_capable).then_some(GraphicsProtocol::KittyTmux);
+    }
+
+    if kitty_capable {
         return Some(GraphicsProtocol::Kitty);
     }
 
@@ -274,15 +411,29 @@ pub struct GfxSession<W: Write> {
     kitty_b64_cache: HashMap<SpriteKey, Arc<CachedKitty>>,
     active_kitty: Vec<ActiveKitty>,
     next_image_id: u32,
+    tmux_uploaded: HashMap<(SpriteKey, u16, u16), u32>,
+    active_tmux: Vec<SpritePlacement>,
     png_cache: HashMap<SpriteKey, CachedPng>,
     active_iterm: Vec<SpritePlacement>,
     kitty_emitted: bool,
 }
 
+/// Derives a collision-resistant 24-bit base image ID block for a process PID
+/// (`0x001000..=0xFFE000`, 4096 distinct IDs per PID) so simultaneous `agent-manager`
+/// tmux panes inside the same outer Ghostty/Kitty window never overwrite each other's images.
+const fn tmux_pid_image_id_base(pid: u32) -> u32 {
+    ((pid % 4094) + 1) << 12
+}
+
 impl<W: Write> GfxSession<W> {
     /// Detects the active graphics protocol from the environment for `writer`.
     pub fn detect(writer: W) -> Self {
-        Self::with_protocol(writer, detect_protocol())
+        let protocol = detect_protocol();
+        let mut session = Self::with_protocol(writer, protocol);
+        if protocol == Some(GraphicsProtocol::KittyTmux) {
+            session.next_image_id = tmux_pid_image_id_base(std::process::id());
+        }
+        session
     }
 
     /// Creates a graphics session pinned to a specific protocol (useful in tests).
@@ -295,6 +446,8 @@ impl<W: Write> GfxSession<W> {
             kitty_b64_cache: HashMap::new(),
             active_kitty: Vec::new(),
             next_image_id: KITTY_IMAGE_ID_BASE,
+            tmux_uploaded: HashMap::new(),
+            active_tmux: Vec::new(),
             png_cache: HashMap::new(),
             active_iterm: Vec::new(),
             kitty_emitted: false,
@@ -326,6 +479,16 @@ impl<W: Write> GfxSession<W> {
         id
     }
 
+    fn alloc_tmux_image_id(&mut self) -> u32 {
+        let id = self.next_image_id.clamp(1, KITTY_TMUX_MAX_IMAGE_ID);
+        self.next_image_id = if id >= KITTY_TMUX_MAX_IMAGE_ID {
+            1
+        } else {
+            id + 1
+        };
+        id
+    }
+
     /// Synchronizes displayed sprites with `placements` for `viewport`.
     ///
     /// Emits zero bytes when `viewport` and `placements` are unchanged.
@@ -347,6 +510,9 @@ impl<W: Write> GfxSession<W> {
         match self.protocol {
             None => Ok(()),
             Some(GraphicsProtocol::Kitty) => self.sync_kitty(viewport, style_key, placements),
+            Some(GraphicsProtocol::KittyTmux) => {
+                self.sync_kitty_tmux(viewport, style_key, placements)
+            }
             Some(GraphicsProtocol::ITerm2) => self.sync_iterm(viewport, style_key, placements),
         }
     }
@@ -371,6 +537,7 @@ impl<W: Write> GfxSession<W> {
                 super::terminal::clear_kitty_gfx_active();
                 Ok(())
             }
+            Some(GraphicsProtocol::KittyTmux) => self.clear_kitty_tmux(),
             Some(GraphicsProtocol::ITerm2) => {
                 if !self.active_iterm.is_empty() {
                     let mut buf = Vec::with_capacity(128);
@@ -388,6 +555,97 @@ impl<W: Write> GfxSession<W> {
                 Ok(())
             }
         }
+    }
+
+    fn clear_kitty_tmux(&mut self) -> io::Result<()> {
+        if !self.active_tmux.is_empty() || !self.tmux_uploaded.is_empty() {
+            let mut buf = Vec::with_capacity(256);
+            begin_sync_frame(&mut buf);
+            for old in &self.active_tmux {
+                clear_cells_with_spaces(&mut buf, old.col, old.row, old.cols, old.rows);
+            }
+            let mut ids: Vec<u32> = self.tmux_uploaded.values().copied().collect();
+            ids.sort_unstable();
+            for id in ids {
+                write!(
+                    buf,
+                    "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i={id},q=2\x1b\x1b\\\x1b\\"
+                )?;
+            }
+            end_sync_frame(&mut buf);
+            self.writer.write_all(&buf)?;
+            self.writer.flush()?;
+        }
+        self.active_tmux.clear();
+        self.tmux_uploaded.clear();
+        self.last_viewport = None;
+        self.last_style = None;
+        Ok(())
+    }
+
+    fn sync_kitty_tmux(
+        &mut self,
+        viewport: (u16, u16),
+        style_key: Option<(Color, Color)>,
+        placements: &[SpritePlacement],
+    ) -> io::Result<()> {
+        let full_redraw = self.last_viewport != Some(viewport) || self.last_style != style_key;
+        if !full_redraw && self.active_tmux == placements {
+            return Ok(());
+        }
+
+        let mut buf = Vec::with_capacity(1024);
+        begin_sync_frame(&mut buf);
+
+        clear_vacated_cells(&mut buf, &self.active_tmux, placements, full_redraw)?;
+
+        let to_draw: Vec<SpritePlacement> = if full_redraw {
+            placements.to_vec()
+        } else {
+            placements
+                .iter()
+                .copied()
+                .filter(|p| !self.active_tmux.contains(p))
+                .collect()
+        };
+
+        for p in to_draw {
+            let id = self.ensure_tmux_sprite_uploaded(&mut buf, p)?;
+            write_kitty_unicode_placeholder(&mut buf, id, p)?;
+        }
+
+        end_sync_frame(&mut buf);
+        self.writer.write_all(&buf)?;
+        self.writer.flush()?;
+
+        self.last_viewport = Some(viewport);
+        self.last_style = style_key;
+        self.active_tmux = placements.to_vec();
+        Ok(())
+    }
+
+    fn ensure_tmux_sprite_uploaded(
+        &mut self,
+        buf: &mut Vec<u8>,
+        p: SpritePlacement,
+    ) -> io::Result<u32> {
+        let cache_key = (p.sprite, p.cols, p.rows);
+        if let Some(&existing_id) = self.tmux_uploaded.get(&cache_key) {
+            return Ok(existing_id);
+        }
+        let id = self.alloc_tmux_image_id();
+        let cached = Arc::clone(self.kitty_b64_cache.entry(p.sprite).or_insert_with(|| {
+            let sprite = rasterize_sprite_rgba(p.sprite);
+            let b64 = encode_base64(&sprite.rgba);
+            Arc::new(CachedKitty {
+                width: sprite.width,
+                height: sprite.height,
+                b64,
+            })
+        }));
+        write_kitty_tmux_virtual_transmit(buf, id, p, cached.width, cached.height, &cached.b64)?;
+        self.tmux_uploaded.insert(cache_key, id);
+        Ok(id)
     }
 
     fn sync_kitty(
@@ -587,6 +845,97 @@ fn clear_cells_with_spaces(buf: &mut Vec<u8>, col: u16, row: u16, cols: u16, row
     for r in 0..rows {
         let _ = write!(buf, "\x1b[{};{}H{}", row + 1 + r, col + 1, spaces);
     }
+}
+
+fn clear_vacated_cells(
+    buf: &mut Vec<u8>,
+    active: &[SpritePlacement],
+    next: &[SpritePlacement],
+    full_redraw: bool,
+) -> io::Result<()> {
+    let mut occupied_cells: HashSet<(u16, u16)> = HashSet::new();
+    for p in next {
+        for r in 0..p.rows {
+            for c in 0..p.cols {
+                occupied_cells.insert((p.col + c, p.row + r));
+            }
+        }
+    }
+    for old in active {
+        for r in 0..old.rows {
+            for c in 0..old.cols {
+                let cell = (old.col + c, old.row + r);
+                if full_redraw || !occupied_cells.contains(&cell) {
+                    write!(buf, "\x1b[{};{}H ", cell.1 + 1, cell.0 + 1)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_kitty_tmux_virtual_transmit(
+    buf: &mut Vec<u8>,
+    image_id: u32,
+    p: SpritePlacement,
+    width: u32,
+    height: u32,
+    b64: &str,
+) -> io::Result<()> {
+    let bytes = b64.as_bytes();
+    let total_chunks = bytes.len().max(1).div_ceil(KITTY_CHUNK_BYTES);
+    for (idx, chunk) in bytes.chunks(KITTY_CHUNK_BYTES).enumerate() {
+        let is_first = idx == 0;
+        let is_last = idx + 1 == total_chunks;
+        let more = u8::from(!is_last);
+        if is_first && is_last {
+            write!(
+                buf,
+                "\x1bPtmux;\x1b\x1b_Ga=T,U=1,f=32,s={width},v={height},i={image_id},c={},r={},q=2;",
+                p.cols, p.rows
+            )?;
+        } else if is_first {
+            write!(
+                buf,
+                "\x1bPtmux;\x1b\x1b_Ga=T,U=1,f=32,s={width},v={height},i={image_id},c={},r={},q=2,m={more};",
+                p.cols, p.rows
+            )?;
+        } else {
+            write!(buf, "\x1bPtmux;\x1b\x1b_Gm={more};")?;
+        }
+        buf.extend_from_slice(chunk);
+        buf.extend_from_slice(b"\x1b\x1b\\\x1b\\");
+    }
+    Ok(())
+}
+
+fn write_kitty_unicode_placeholder(
+    buf: &mut Vec<u8>,
+    image_id: u32,
+    p: SpritePlacement,
+) -> io::Result<()> {
+    let r = (image_id >> 16) & 0xFF;
+    let g = (image_id >> 8) & 0xFF;
+    let b = image_id & 0xFF;
+    for row_idx in 0..p.rows {
+        let Some(&row_diac) = KITTY_DIACRITICS.get(row_idx as usize) else {
+            break;
+        };
+        write!(
+            buf,
+            "\x1b[{};{}H\x1b[38;2;{r};{g};{b}m",
+            p.row + 1 + row_idx,
+            p.col + 1
+        )?;
+        for col_idx in 0..p.cols {
+            let Some(&col_diac) = KITTY_DIACRITICS.get(col_idx as usize) else {
+                break;
+            };
+            write!(buf, "{KITTY_PLACEHOLDER_CHAR}{row_diac}{col_diac}")?;
+        }
+        buf.extend_from_slice(b"\x1b[39m");
+    }
+    Ok(())
 }
 
 fn write_kitty_transmit_and_place(
@@ -952,5 +1301,95 @@ mod tests {
         gfx.sync((100, 30), &[p0]).unwrap();
         gfx.clear_all().unwrap();
         assert!(gfx.writer().is_empty());
+    }
+
+    #[test]
+    fn kitty_tmux_detects_passthrough_uploads_once_and_renders_unicode_placeholders() {
+        // Without passthrough, tmux stays disabled; with passthrough + Ghostty/Kitty, activates KittyTmux.
+        assert_eq!(
+            detect_protocol_with_tmux(
+                true,
+                false,
+                env_from(&[
+                    ("GHOSTTY_RESOURCES_DIR", "/ghostty"),
+                    ("TMUX", "/tmp/tmux-501/default"),
+                ]),
+            ),
+            None
+        );
+        assert_eq!(
+            detect_protocol_with_tmux(
+                true,
+                true,
+                env_from(&[
+                    ("GHOSTTY_RESOURCES_DIR", "/ghostty"),
+                    ("TMUX", "/tmp/tmux-501/default"),
+                ]),
+            ),
+            Some(GraphicsProtocol::KittyTmux)
+        );
+        // GNU Screen stays disabled even when tmux_passthrough is true.
+        assert_eq!(
+            detect_protocol_with_tmux(
+                true,
+                true,
+                env_from(&[("GHOSTTY_RESOURCES_DIR", "/ghostty"), ("STY", "1234.pts-0")]),
+            ),
+            None
+        );
+
+        // PID base stays strictly within 24-bit non-zero RGB range.
+        for pid in [0, 1, 42, 4094, 4095, 99_999] {
+            let base = tmux_pid_image_id_base(pid);
+            assert!(
+                (0x001000..=0xFFE000).contains(&base),
+                "pid={pid} base={base:#x}"
+            );
+        }
+
+        let mut gfx =
+            GfxSession::with_protocol(Vec::<u8>::new(), Some(GraphicsProtocol::KittyTmux));
+        let p_wait = sample_placement(4, 5, SpriteVariant::QueenWaiting);
+        let p_work = sample_placement(4, 5, SpriteVariant::QueenWorking0);
+
+        // Frame 1: transmits virtual image (U=1) inside tmux DCS passthrough and places U+10EEEE cells.
+        gfx.sync((100, 30), &[p_wait]).unwrap();
+        let out1 = String::from_utf8(gfx.writer().clone()).unwrap();
+        assert!(out1.contains("\x1bPtmux;\x1b\x1b_Ga=T,U=1,f=32,s=80,v=64,i=100000,c=5,r=2,q=2"));
+        assert!(out1.contains("\x1b\x1b\\\x1b\\"));
+        // 100000 = 0x0186A0 -> R=1, G=134, B=160
+        assert!(out1.contains("\x1b[6;5H\x1b[38;2;1;134;160m\u{10EEEE}\u{0305}\u{0305}"));
+        assert!(out1.contains("\x1b[7;5H\x1b[38;2;1;134;160m\u{10EEEE}\u{030D}\u{0305}"));
+
+        // Frame 2: identical -> 0 bytes.
+        let len_f1 = gfx.writer().len();
+        gfx.sync((100, 30), &[p_wait]).unwrap();
+        assert_eq!(gfx.writer().len(), len_f1);
+
+        // Frame 3: switch to QueenWorking0 -> uploads new ID 100001 once.
+        gfx.sync((100, 30), &[p_work]).unwrap();
+        let out3 = String::from_utf8(gfx.writer()[len_f1..].to_vec()).unwrap();
+        assert!(out3.contains("a=T,U=1,f=32,s=80,v=64,i=100001"));
+
+        // Frame 4: switch back to QueenWaiting -> cached, ZERO upload bytes, only placeholder cells!
+        let len_f3 = gfx.writer().len();
+        gfx.sync((100, 30), &[p_wait]).unwrap();
+        let out4 = String::from_utf8(gfx.writer()[len_f3..].to_vec()).unwrap();
+        assert!(
+            !out4.contains("a=T,U=1"),
+            "cached sprite must not re-upload"
+        );
+        assert!(out4.contains("\x1b[38;2;1;134;160m\u{10EEEE}"));
+
+        // clear_all deletes only our own IDs with d=I (never d=A) and clears cells.
+        let len_f4 = gfx.writer().len();
+        gfx.clear_all().unwrap();
+        let out_clear = String::from_utf8(gfx.writer()[len_f4..].to_vec()).unwrap();
+        assert!(out_clear.contains("\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=100000,q=2\x1b\x1b\\\x1b\\"));
+        assert!(out_clear.contains("\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=100001,q=2\x1b\x1b\\\x1b\\"));
+        assert!(
+            !out_clear.contains("d=A"),
+            "must never wipe sibling tmux panes"
+        );
     }
 }

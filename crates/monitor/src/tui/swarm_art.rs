@@ -1272,31 +1272,31 @@ pub fn render_claude_corner_logo(
     render_pixel_grid(grid, CLAUDE_LEAD_PALETTE, false, false)
 }
 
-/// 5x4 half-block grids for the compact Google/Antigravity Chibi blue horned creature corner logo.
+/// 5x4 half-block grids for the Google/Antigravity Pixel Rocket (#06) logo.
 const CHIBI_GOOGLE_0: PixelGrid = [
-    [H, L, L, B, H],
-    [S, E, B, E, S],
-    [S, B, B, B, S],
-    [O, D, O, D, O],
+    [O, O, B, O, O],
+    [O, W, L, W, O],
+    [B, W, W, W, B],
+    [O, O, C, O, O],
 ];
 
 const CHIBI_GOOGLE_1: PixelGrid = [
-    [H, L, L, B, H],
-    [S, E, L, E, S],
-    [S, B, B, B, S],
-    [D, O, O, O, D],
+    [O, O, B, O, O],
+    [O, W, L, W, O],
+    [B, W, W, W, B],
+    [O, K, C, K, O],
 ];
 
-/// Sleeping Google chibi blue horned creature (closed serene eyes, resting paws, no baked-in `z`).
+/// Idle Google/Antigravity Pixel Rocket (calm landed stance, engines off, no baked-in `z`).
 const CHIBI_GOOGLE_IDLE: PixelGrid = [
-    [H, L, L, B, H],
-    [S, S, B, S, S],
-    [S, B, B, B, S],
-    [O, D, O, D, O],
+    [O, O, B, O, O],
+    [O, W, L, W, O],
+    [B, W, W, W, B],
+    [D, O, S, O, D],
 ];
 
-/// Renders the 5x2 half-block Google/Antigravity chibi blue horned creature corner logo
-/// in [`GOOGLE_CREATURE_PALETTE`] with ivory horns ([`HORN_IVORY`]).
+/// Renders the 5x2 half-block Google/Antigravity Pixel Rocket corner logo
+/// in [`GOOGLE_CREATURE_PALETTE`] (without a baked-in `z` when idle).
 pub fn render_google_corner_logo(
     busy: bool,
     tick: u64,
@@ -1309,6 +1309,59 @@ pub fn render_google_corner_logo(
         &CHIBI_GOOGLE_1
     };
     render_pixel_grid(grid, GOOGLE_CREATURE_PALETTE, false, false)
+}
+
+/// Renders the 5x2 half-block Google/Antigravity Pixel Rocket root mascot
+/// (with a floating `z` mark at `(0, 0)` when idle).
+pub fn render_google_rocket_root(
+    busy: bool,
+    tick: u64,
+) -> [[SpriteGlyph; SPRITE_WIDTH]; SPRITE_HEIGHT] {
+    let grid = if !busy {
+        &CHIBI_GOOGLE_IDLE
+    } else if tick % 2 == 0 {
+        &CHIBI_GOOGLE_0
+    } else {
+        &CHIBI_GOOGLE_1
+    };
+    render_pixel_grid(grid, GOOGLE_CREATURE_PALETTE, false, !busy)
+}
+
+/// Compact 2-cell half-block micro-rocket for degraded 3-line Antigravity solo root cards.
+pub fn render_mini_google_rocket(busy: bool, tick: u64) -> [SpriteGlyph; MINI_BEE_WIDTH] {
+    let p = GOOGLE_CREATURE_PALETTE;
+    if busy {
+        let flame = if tick % 2 == 0 {
+            CROWN_BRIGHT
+        } else {
+            CROWN_DARK
+        };
+        [
+            SpriteGlyph {
+                ch: '▀',
+                fg: Some(p.body),
+                bg: Some(WING_LIGHT),
+            },
+            SpriteGlyph {
+                ch: '▄',
+                fg: Some(flame),
+                bg: Some(p.light),
+            },
+        ]
+    } else {
+        [
+            SpriteGlyph {
+                ch: 'z',
+                fg: Some(SLEEP_MUTED),
+                bg: None,
+            },
+            SpriteGlyph {
+                ch: '▀',
+                fg: Some(p.body),
+                bg: Some(WING_LIGHT),
+            },
+        ]
+    }
 }
 
 /// 5x4 half-block grids for the OpenCode retro terminal (`>_`) corner badge
@@ -1513,6 +1566,9 @@ pub enum SpriteVariant {
     CornerCodexWorking0,
     CornerCodexWorking1,
     CornerCodexIdle,
+    MiniRocketWorking0,
+    MiniRocketWorking1,
+    MiniRocketIdle,
 }
 
 impl SpriteVariant {
@@ -1579,6 +1635,9 @@ impl SpriteVariant {
             Self::CornerCodexWorking0 => 57,
             Self::CornerCodexWorking1 => 58,
             Self::CornerCodexIdle => 59,
+            Self::MiniRocketWorking0 => 60,
+            Self::MiniRocketWorking1 => 61,
+            Self::MiniRocketIdle => 62,
         }
     }
 
@@ -1605,6 +1664,9 @@ impl SpriteVariant {
                 | Self::MiniRobotWorking1
                 | Self::MiniRobotWaiting
                 | Self::MiniRobotStopped
+                | Self::MiniRocketWorking0
+                | Self::MiniRocketWorking1
+                | Self::MiniRocketIdle
         )
     }
 }
@@ -1615,6 +1677,7 @@ const _: () = assert!(SpriteVariant::CornerGoogleIdle.slot_index() < SPRITE_VARI
 const _: () = assert!(SpriteVariant::MiniMonsterStopped.slot_index() < SPRITE_VARIANT_STRIDE);
 const _: () = assert!(SpriteVariant::MiniRobotStopped.slot_index() < SPRITE_VARIANT_STRIDE);
 const _: () = assert!(SpriteVariant::CornerCodexIdle.slot_index() < SPRITE_VARIANT_STRIDE);
+const _: () = assert!(SpriteVariant::MiniRocketIdle.slot_index() < SPRITE_VARIANT_STRIDE);
 
 /// Lifecycle brightness/saturation modifier for a worker palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1886,6 +1949,9 @@ const fn hd_grid_for_variant(variant: SpriteVariant) -> HdGridRef {
         V::CornerCodexWorking0 => Full(&sprites::HD_CORNER_CODEX_WORKING_0),
         V::CornerCodexWorking1 => Full(&sprites::HD_CORNER_CODEX_WORKING_1),
         V::CornerCodexIdle => Full(&sprites::HD_CORNER_CODEX_IDLE),
+        V::MiniRocketWorking0 => Mini(&sprites::HD_MINI_ROCKET_WORKING_0),
+        V::MiniRocketWorking1 => Mini(&sprites::HD_MINI_ROCKET_WORKING_1),
+        V::MiniRocketIdle => Mini(&sprites::HD_MINI_ROCKET_IDLE),
         V::RobotLeadWorking0 => Full(&sprites::HD_ROBOT_LEAD_WORKING_0),
         V::RobotLeadWorking1 => Full(&sprites::HD_ROBOT_LEAD_WORKING_1),
         V::RobotLeadWaiting => Full(&sprites::HD_ROBOT_LEAD_WAITING),
@@ -2241,28 +2307,31 @@ mod tests {
 
     #[test]
     fn corner_chibi_claude_octopus_and_google_horned_creature_render_half_block_and_hd() {
-        // 1) Google blue horned chibi creature (active 0/1 + idle, half-block + 80x64 HD RGBA).
+        // 1) Google/Antigravity Pixel Rocket (#06) (active 0/1 + idle, half-block + 80x64 HD RGBA).
         let g0 = render_google_corner_logo(true, 0);
         let g1 = render_google_corner_logo(true, 1);
         let g_idle = render_google_corner_logo(false, 0);
-        assert_ne!(g0, g1, "active Google chibi creature animates");
-        assert_ne!(g0, g_idle, "idle Google chibi creature uses sleeping pose");
+        assert_ne!(g0, g1, "active Google Pixel Rocket animates thruster flame");
+        assert_ne!(g0, g_idle, "idle Google Pixel Rocket cuts thruster flame");
         let g_colors: Vec<Color> = g0
             .iter()
             .flat_map(|row| row.iter())
             .flat_map(|g| [g.fg, g.bg].into_iter().flatten())
             .collect();
-        assert!(g_colors.contains(&HORN_IVORY), "horns in HORN_IVORY");
+        assert!(
+            g_colors.contains(&CROWN_BRIGHT),
+            "rocket flame in bright gold"
+        );
         assert!(
             g_colors.contains(&GOOGLE_CREATURE_PALETTE.body),
-            "body in Google blue"
+            "rocket nose & fins in Google blue"
         );
         assert!(
             g_idle
                 .iter()
                 .flat_map(|r| r.iter())
                 .all(|g| g.ch != 'z' && g.ch != 'Z'),
-            "idle Google chibi must not bake a duplicate static z"
+            "idle Google rocket corner badge must not bake a duplicate static z"
         );
 
         let gh0 = rasterize_sprite_rgba(SpriteKey {
@@ -2281,12 +2350,26 @@ mod tests {
         assert_ne!(gh0.rgba, gh1.rgba);
         assert_ne!(gh0.rgba, ghi.rgba);
         assert_eq!(hd_pixel_at(&gh0, 0, 0), [0, 0, 0, 0]);
-        assert_eq!(hd_pixel_at(&gh0, 4, 0), color_to_rgba(HORN_IVORY, 0xFF));
-        assert_eq!(hd_pixel_at(&gh0, 14, 0), color_to_rgba(HORN_IVORY, 0xFF));
-        assert_eq!(hd_pixel_at(&gh0, 5, 7), EYE_GLINT_RGBA);
-        assert_eq!(hd_pixel_at(&gh0, 4, 9), BLUSH_RGBA);
-        assert_eq!(hd_pixel_at(&ghi, 5, 8), color_to_rgba(EYE_DARK, 0xFF));
-        assert_ne!(hd_pixel_at(&ghi, 5, 7), EYE_GLINT_RGBA);
+        assert_eq!(
+            hd_pixel_at(&gh0, 9, 1),
+            color_to_rgba(GOOGLE_CREATURE_PALETTE.body, 0xFF)
+        );
+        assert_eq!(hd_pixel_at(&gh0, 9, 6), EYE_GLINT_RGBA);
+        assert_eq!(hd_pixel_at(&gh0, 9, 15), color_to_rgba(CROWN_BRIGHT, 0xFF));
+        assert_eq!(hd_pixel_at(&ghi, 9, 15), [0, 0, 0, 0]);
+
+        for variant in [
+            SpriteVariant::MiniRocketWorking0,
+            SpriteVariant::MiniRocketWorking1,
+            SpriteVariant::MiniRocketIdle,
+        ] {
+            let mini = rasterize_sprite_rgba(SpriteKey {
+                variant,
+                palette: PaletteKey::Google,
+            });
+            assert_eq!((mini.width, mini.height), (32, 32));
+            assert!(mini.rgba.iter().any(|&b| b != 0));
+        }
 
         // 2) Claude Chibi Octopus C-B (active 0/1 + idle, half-block + 80x64 HD RGBA).
         let c0 = render_claude_corner_logo(true, 0);

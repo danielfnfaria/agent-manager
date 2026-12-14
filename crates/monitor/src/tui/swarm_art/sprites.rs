@@ -534,65 +534,149 @@ pub(super) const HD_CORNER_CLAUDE_IDLE: HdGrid = [
     [O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O],
 ];
 
-/// 20x16 HD Google/Antigravity Chibi blue horned creature corner logo:
-/// two ivory horns (`H`) on top, glossy blue chibi dome, rosy cheeks, stubby paws.
+/// 20x16 HD Google/Antigravity Pixel Rocket (#06): white/ice-blue hull, Google-blue nose & fins,
+/// glowing sky-blue porthole with glint, and animated amber/gold thruster flame.
 pub(super) const HD_CORNER_GOOGLE_WORKING_0: HdGrid = [
-    [O, O, O, O, H, H, O, O, O, O, O, O, O, O, H, H, O, O, O, O],
-    [O, O, O, H, H, H, S, O, O, O, O, O, O, S, H, H, H, O, O, O],
-    [O, O, O, O, H, H, S, S, S, S, S, S, S, S, H, H, O, O, O, O],
-    [O, O, O, O, S, S, L, L, L, L, B, B, B, B, S, S, O, O, O, O],
-    [O, O, O, S, L, L, G, G, L, L, L, B, B, B, B, B, S, O, O, O],
-    [O, O, S, L, L, G, L, L, L, B, B, B, B, B, B, D, D, S, O, O],
-    [O, O, S, L, L, B, B, B, B, B, B, B, B, B, B, B, D, S, O, O],
-    [O, S, L, B, B, G, E, B, B, B, B, B, B, G, E, B, B, D, S, O],
-    [O, S, L, B, B, E, E, B, B, B, B, B, B, E, E, B, B, D, S, O],
-    [O, S, B, B, R, R, B, B, B, B, B, B, B, B, R, R, B, D, S, O],
-    [O, S, B, B, B, B, B, B, B, B, B, B, B, B, B, B, D, D, S, O],
-    [O, O, S, B, B, B, B, B, B, B, B, B, B, B, B, B, D, S, O, O],
-    [O, O, O, S, D, B, B, B, B, B, B, B, B, B, D, D, S, O, O, O],
-    [O, O, O, O, S, S, D, D, S, S, S, S, D, D, S, S, O, O, O, O],
-    [O, O, O, O, S, B, D, S, O, O, O, O, S, D, B, S, O, O, O, O],
-    [O, O, O, O, O, S, S, O, O, O, O, O, O, S, S, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, O, S, S, O, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, S, B, B, S, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, S, B, B, B, D, S, O, O, O, O, O, O, O],
+    [
+        O, O, O, O, O, O, S, W0, W0, W0, W0, W0, W2, S, O, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, O, S, W0, W0, W0, W0, W0, W2, S, O, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, W0, S, S, S, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, S, L, G, L, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, S, L, L, L, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, W0, S, S, S, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, S, B, W0, W0, W0, W0, W0, W0, W2, D, B, S, O, O, O, O,
+    ],
+    [
+        O, O, O, S, B, B, W0, W0, W0, W0, W0, W0, W2, D, D, B, S, O, O, O,
+    ],
+    [O, O, S, B, B, B, D, D, D, D, D, D, D, D, D, B, B, S, O, O],
+    [O, O, S, B, S, O, S, S, S, S, S, S, S, S, O, S, B, S, O, O],
+    [O, O, O, O, O, O, S, O, J, K, K, J, O, S, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, K, C, C, K, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, O, C, C, O, O, O, O, O, O, O, O, O],
 ];
 
-/// Subtle 1px bounce / paw-lift active frame 1 for the Google chibi horned creature.
+/// Frame 1: Pixel Rocket lifts 1px with a wider pulsing thruster flare.
 pub(super) const HD_CORNER_GOOGLE_WORKING_1: HdGrid = [
-    [O, O, O, H, H, O, O, O, O, O, O, O, O, O, O, H, H, O, O, O],
-    [O, O, O, H, H, H, S, S, S, S, S, S, S, S, H, H, H, O, O, O],
-    [O, O, O, O, S, S, L, L, L, L, B, B, B, B, S, S, O, O, O, O],
-    [O, O, O, S, L, L, G, G, L, L, L, B, B, B, B, B, S, O, O, O],
-    [O, O, S, L, L, G, L, L, L, B, B, B, B, B, B, D, D, S, O, O],
-    [O, O, S, L, L, B, B, B, B, B, B, B, B, B, B, B, D, S, O, O],
-    [O, S, L, B, B, G, E, B, B, B, B, B, B, G, E, B, B, D, S, O],
-    [O, S, L, B, B, E, E, B, B, B, B, B, B, E, E, B, B, D, S, O],
-    [O, S, B, B, R, R, B, B, B, B, B, B, B, B, R, R, B, D, S, O],
-    [O, S, B, B, B, B, B, B, B, B, B, B, B, B, B, B, D, D, S, O],
-    [O, O, S, B, B, B, B, B, B, B, B, B, B, B, B, B, D, S, O, O],
-    [O, O, O, S, D, B, B, B, B, B, B, B, B, B, D, D, S, O, O, O],
-    [O, O, O, S, B, D, S, S, S, S, S, S, S, S, D, B, S, O, O, O],
-    [O, O, O, O, S, S, O, O, O, O, O, O, O, O, S, S, O, O, O, O],
-    [O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O],
-    [O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, S, B, B, S, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, S, B, B, B, D, S, O, O, O, O, O, O, O],
+    [
+        O, O, O, O, O, O, S, W0, W0, W0, W0, W0, W2, S, O, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, O, S, W0, W0, W0, W0, W0, W2, S, O, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, W0, S, S, S, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, S, L, G, L, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, S, L, L, L, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, W0, S, S, S, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, S, B, W0, W0, W0, W0, W0, W0, W2, D, B, S, O, O, O, O,
+    ],
+    [
+        O, O, O, S, B, B, W0, W0, W0, W0, W0, W0, W2, D, D, B, S, O, O, O,
+    ],
+    [O, O, S, B, B, B, D, D, D, D, D, D, D, D, D, B, B, S, O, O],
+    [O, O, S, B, S, O, S, S, S, S, S, S, S, S, O, S, B, S, O, O],
+    [O, O, O, O, O, O, O, J, K, C, C, K, J, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, J, C, C, J, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, O, K, K, O, O, O, O, O, O, O, O, O],
+    [O; HD_LOGICAL_WIDTH],
 ];
 
-/// Sleeping Google chibi blue horned creature (closed serene eyes, resting paws, NO baked-in `z`).
+/// Idle Pixel Rocket (calm landed stance, engines off, NO baked-in `z`).
 pub(super) const HD_CORNER_GOOGLE_IDLE: HdGrid = [
-    [O, O, O, O, H, H, O, O, O, O, O, O, O, O, H, H, O, O, O, O],
-    [O, O, O, H, H, H, S, O, O, O, O, O, O, S, H, H, H, O, O, O],
-    [O, O, O, O, H, H, S, S, S, S, S, S, S, S, H, H, O, O, O, O],
-    [O, O, O, O, S, S, L, L, L, L, B, B, B, B, S, S, O, O, O, O],
-    [O, O, O, S, L, L, G, G, L, L, L, B, B, B, B, B, S, O, O, O],
-    [O, O, S, L, L, G, L, L, L, B, B, B, B, B, B, D, D, S, O, O],
-    [O, O, S, L, L, B, B, B, B, B, B, B, B, B, B, B, D, S, O, O],
-    [O, S, L, B, B, B, B, B, B, B, B, B, B, B, B, B, B, D, S, O],
-    [O, S, L, B, B, E, E, B, B, B, B, B, B, E, E, B, B, D, S, O],
-    [O, S, B, B, R, R, B, B, B, B, B, B, B, B, R, R, B, D, S, O],
-    [O, S, B, B, B, B, B, B, B, B, B, B, B, B, B, B, D, D, S, O],
-    [O, O, S, B, B, B, B, B, B, B, B, B, B, B, B, B, D, S, O, O],
-    [O, O, O, S, D, B, B, B, B, B, B, B, B, B, D, D, S, O, O, O],
-    [O, O, O, O, S, S, D, D, S, S, S, S, D, D, S, S, O, O, O, O],
-    [O, O, O, O, S, B, D, S, O, O, O, O, S, D, B, S, O, O, O, O],
-    [O, O, O, O, O, S, S, O, O, O, O, O, O, S, S, O, O, O, O, O],
+    [O; HD_LOGICAL_WIDTH],
+    [O, O, O, O, O, O, O, O, O, S, S, O, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, O, S, B, B, S, O, O, O, O, O, O, O, O],
+    [O, O, O, O, O, O, O, S, B, B, B, D, S, O, O, O, O, O, O, O],
+    [
+        O, O, O, O, O, O, S, W0, W0, W0, W0, W0, W2, S, O, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, O, S, W0, W0, W0, W0, W0, W2, S, O, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, W0, S, S, S, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, S, L, G, L, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, S, L, L, L, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, O, S, W0, W0, S, S, S, S, W2, W2, S, O, O, O, O, O,
+    ],
+    [
+        O, O, O, O, S, B, W0, W0, W0, W0, W0, W0, W2, D, B, S, O, O, O, O,
+    ],
+    [
+        O, O, O, S, B, B, W0, W0, W0, W0, W0, W0, W2, D, D, B, S, O, O, O,
+    ],
+    [O, O, S, B, B, B, D, D, D, D, D, D, D, D, D, B, B, S, O, O],
+    [O, O, S, B, S, O, S, S, S, S, S, S, S, S, O, S, B, S, O, O],
+    [O, O, O, S, O, O, O, S, D, D, D, D, S, O, O, O, S, O, O, O],
+    [O; HD_LOGICAL_WIDTH],
+];
+
+/// Compact 8x8 HD Mini Pixel Rocket (working frame 0).
+pub(super) const HD_MINI_ROCKET_WORKING_0: MiniHdGrid = [
+    [O, O, O, B, B, O, O, O],
+    [O, O, S, W0, W2, S, O, O],
+    [O, O, S, L, G, S, O, O],
+    [O, B, S, W0, W2, S, B, O],
+    [B, B, D, D, D, D, B, B],
+    [O, S, O, J, J, O, S, O],
+    [O, O, O, C, C, O, O, O],
+    [O, O, O, O, O, O, O, O],
+];
+
+/// Compact 8x8 HD Mini Pixel Rocket (working frame 1, pulsing flame).
+pub(super) const HD_MINI_ROCKET_WORKING_1: MiniHdGrid = [
+    [O, O, O, B, B, O, O, O],
+    [O, O, S, W0, W2, S, O, O],
+    [O, O, S, L, G, S, O, O],
+    [O, B, S, W0, W2, S, B, O],
+    [B, B, D, D, D, D, B, B],
+    [O, O, J, C, C, J, O, O],
+    [O, O, O, K, K, O, O, O],
+    [O, O, O, O, O, O, O, O],
+];
+
+/// Compact 8x8 HD Mini Pixel Rocket (idle, engines off).
+pub(super) const HD_MINI_ROCKET_IDLE: MiniHdGrid = [
+    [O, O, O, O, O, O, O, O],
+    [O, O, O, B, B, O, O, O],
+    [O, O, S, W0, W2, S, O, O],
+    [O, O, S, L, G, S, O, O],
+    [O, B, S, W0, W2, S, B, O],
+    [B, B, D, D, D, D, B, B],
+    [O, S, O, S, S, O, S, O],
+    [O, O, O, O, O, O, O, O],
 ];
 
 /// 20x16 HD compact cute spiky-eared fanged pixel Monster (centered ~10x11 body

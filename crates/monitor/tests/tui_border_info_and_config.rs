@@ -19,8 +19,8 @@ use monitor::tui::frame::{Frame, width_by_grapheme};
 use monitor::tui::keys::{Input as Touch, Key};
 use monitor::tui::layout::{HorizontalAlign, MainSession, Snapshot, layout};
 use monitor::tui::swarm_art::{
-    CLAUDE_LEAD_PALETTE, GOOGLE_CREATURE_PALETTE, HD_PIXEL_HEIGHT, HD_PIXEL_WIDTH, HORN_IVORY,
-    PaletteKey, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, SpriteVariant, rasterize_sprite_rgba,
+    CLAUDE_LEAD_PALETTE, GOOGLE_CREATURE_PALETTE, HD_PIXEL_HEIGHT, HD_PIXEL_WIDTH, PaletteKey,
+    SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, SpriteVariant, rasterize_sprite_rgba,
 };
 use monitor::tui::theme::{self, Theme};
 use monitor_domain::{
@@ -708,7 +708,7 @@ fn clean_top_left_session_border_and_corner_logos_with_idle_z_and_anti_collision
     assert_eq!((gem_logo.x, gem_logo.y), (2, 1), "sits right below ╭");
     assert_eq!(gem_logo.lines.len(), SPRITE_HEIGHT);
     assert!(gem_logo.idle_z.is_none(), "no idle z while session active");
-    // Chibi blue horned creature colors (Google blue body + ivory horns) appear in half-block!
+    // Pixel Rocket colors (Google blue nose/fins + sky-blue porthole) appear in half-block!
     let gem_colors: Vec<_> = gem_logo
         .pixel_cells
         .iter()
@@ -716,11 +716,11 @@ fn clean_top_left_session_border_and_corner_logos_with_idle_z_and_anti_collision
         .collect();
     assert!(
         gem_colors.contains(&GOOGLE_CREATURE_PALETTE.body),
-        "Google chibi creature missing body blue"
+        "Google Pixel Rocket missing body blue"
     );
     assert!(
-        gem_colors.contains(&HORN_IVORY),
-        "Google chibi creature missing ivory horns"
+        gem_colors.contains(&GOOGLE_CREATURE_PALETTE.light),
+        "Google Pixel Rocket missing sky-blue porthole"
     );
     assert_eq!(gem_logo.sprite_placement.sprite.palette, PaletteKey::Google);
     assert!(matches!(

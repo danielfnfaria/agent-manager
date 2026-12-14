@@ -4,10 +4,10 @@ use super::super::frame::{LineBuilder, fixed_width};
 use super::super::layout::indicator;
 use super::super::swarm_art::{
     BeeKind, BeePalette, CLAUDE_LEAD_PALETTE, CODEX_LEAD_PALETTE, CROWN_BRIGHT,
-    GOOGLE_CREATURE_PALETTE, MINI_BEE_WIDTH, MascotKind, MonsterKind, OPENCODE_LEAD_PALETTE,
-    OctopusKind, PaletteKey, QUEEN_PALETTE, RobotKind, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH,
-    SoloRootIcon, SpriteGlyph, SpriteKey, SpriteVariant, WORKING_GREEN, render_bee,
-    render_mini_bee, render_mini_monster, render_mini_octopus, render_mini_robot, render_monster,
+    GOOGLE_CREATURE_PALETTE, MINI_BEE_WIDTH, MascotKind, OPENCODE_LEAD_PALETTE, OctopusKind,
+    PaletteKey, QUEEN_PALETTE, RobotKind, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, SoloRootIcon,
+    SpriteGlyph, SpriteKey, SpriteVariant, WORKING_GREEN, render_bee, render_google_rocket_root,
+    render_mini_bee, render_mini_google_rocket, render_mini_octopus, render_mini_robot,
     render_octopus, render_robot,
 };
 use super::super::theme::Role;
@@ -582,9 +582,7 @@ fn render_root_full_sprite(
         RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex) => {
             render_robot(RobotKind::Lead { busy, tick }, palette)
         }
-        RootStyle::Solo(SoloRootIcon::Gemini) => {
-            render_monster(MonsterKind::Agent { state, tick }, palette)
-        }
+        RootStyle::Solo(SoloRootIcon::Gemini) => render_google_rocket_root(busy, tick),
         RootStyle::Solo(SoloRootIcon::Claude) => {
             render_octopus(OctopusKind::Agent { state, tick }, palette)
         }
@@ -615,9 +613,7 @@ fn render_root_mini_sprite(
         RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex) => {
             render_mini_robot(RobotKind::Lead { busy, tick }, palette)
         }
-        RootStyle::Solo(SoloRootIcon::Gemini) => {
-            render_mini_monster(MonsterKind::Agent { state, tick }, palette)
-        }
+        RootStyle::Solo(SoloRootIcon::Gemini) => render_mini_google_rocket(busy, tick),
         RootStyle::Solo(SoloRootIcon::Claude) => {
             render_mini_octopus(OctopusKind::Agent { state, tick }, palette)
         }
@@ -648,10 +644,10 @@ fn root_full_variant(style: RootStyle, busy: bool, tick: u64) -> SpriteVariant {
             SpriteVariant::RobotLeadWaiting
         }
         (RootStyle::Solo(SoloRootIcon::Gemini), true) if even => {
-            SpriteVariant::MonsterAgentWorking0
+            SpriteVariant::CornerGoogleWorking0
         }
-        (RootStyle::Solo(SoloRootIcon::Gemini), true) => SpriteVariant::MonsterAgentWorking1,
-        (RootStyle::Solo(SoloRootIcon::Gemini), false) => SpriteVariant::MonsterAgentWaiting,
+        (RootStyle::Solo(SoloRootIcon::Gemini), true) => SpriteVariant::CornerGoogleWorking1,
+        (RootStyle::Solo(SoloRootIcon::Gemini), false) => SpriteVariant::CornerGoogleIdle,
         (RootStyle::Solo(SoloRootIcon::Claude), true) if even => {
             SpriteVariant::OctopusAgentWorking0
         }
@@ -677,9 +673,9 @@ fn root_mini_variant(style: RootStyle, busy: bool, tick: u64) -> SpriteVariant {
         (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), _) => {
             SpriteVariant::MiniRobotLead
         }
-        (RootStyle::Solo(SoloRootIcon::Gemini), true) if even => SpriteVariant::MiniMonsterWorking0,
-        (RootStyle::Solo(SoloRootIcon::Gemini), true) => SpriteVariant::MiniMonsterWorking1,
-        (RootStyle::Solo(SoloRootIcon::Gemini), false) => SpriteVariant::MiniMonsterWaiting,
+        (RootStyle::Solo(SoloRootIcon::Gemini), true) if even => SpriteVariant::MiniRocketWorking0,
+        (RootStyle::Solo(SoloRootIcon::Gemini), true) => SpriteVariant::MiniRocketWorking1,
+        (RootStyle::Solo(SoloRootIcon::Gemini), false) => SpriteVariant::MiniRocketIdle,
         (RootStyle::Solo(SoloRootIcon::Claude), true) if even => SpriteVariant::MiniOctopusWorking0,
         (RootStyle::Solo(SoloRootIcon::Claude), true) => SpriteVariant::MiniOctopusWorking1,
         (RootStyle::Solo(SoloRootIcon::Claude), false) => SpriteVariant::MiniOctopusWaiting,

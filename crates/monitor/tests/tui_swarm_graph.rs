@@ -358,7 +358,7 @@ fn swarm_visuals_activate_only_for_antigravity_with_swarm_kind() {
     );
     assert_eq!(
         ag_frame.graph.sprite_placements[0].sprite.variant,
-        SpriteVariant::MonsterAgentWorking0
+        SpriteVariant::CornerGoogleWorking0
     );
     assert_eq!(
         ag_frame.graph.sprite_placements[1].sprite.palette,
@@ -1511,7 +1511,7 @@ fn sprite_placements_track_variants_dual_pane_offsets_stages_and_gfx_suppression
     assert_eq!(ag_solo_placements[0].sprite.palette, PaletteKey::Google);
     assert_eq!(
         ag_solo_placements[0].sprite.variant,
-        SpriteVariant::MonsterAgentWorking0
+        SpriteVariant::CornerGoogleWorking0
     );
     assert_eq!(
         ag_solo_placements[1].sprite.palette,
@@ -2708,9 +2708,9 @@ fn solo_antigravity_session_renders_gemini_sparkle_without_crown_and_keeps_regul
     let p1 = &f1.graph.sprite_placements[0];
     let pi = &fi.graph.sprite_placements[0];
     assert_eq!(p0.sprite.palette, PaletteKey::Google);
-    assert_eq!(p0.sprite.variant, SpriteVariant::MonsterAgentWorking0);
-    assert_eq!(p1.sprite.variant, SpriteVariant::MonsterAgentWorking1);
-    assert_eq!(pi.sprite.variant, SpriteVariant::MonsterAgentWaiting);
+    assert_eq!(p0.sprite.variant, SpriteVariant::CornerGoogleWorking0);
+    assert_eq!(p1.sprite.variant, SpriteVariant::CornerGoogleWorking1);
+    assert_eq!(pi.sprite.variant, SpriteVariant::CornerGoogleIdle);
     assert!(root_text(&fi)[1].contains('z'));
 
     // Non-swarm Antigravity session with a regular subagent keeps `main session` + blue chibi Monster
@@ -2741,15 +2741,15 @@ fn solo_antigravity_session_renders_gemini_sparkle_without_crown_and_keeps_regul
     assert!(fr.graph.nodes[0].area.x > fr.graph.root.unwrap().x + fr.graph.root.unwrap().width);
     assert_eq!(
         fr.graph.sprite_placements[0].sprite.variant,
-        SpriteVariant::MonsterAgentWorking0
+        SpriteVariant::CornerGoogleWorking0
     );
 
-    // Narrow degradation: mini Monster badge on 16-col width and plain text on < MIN_ROOT_BOX_WIDTH.
+    // Narrow degradation: mini Rocket badge on 16-col width and plain text on < MIN_ROOT_BOX_WIDTH.
     let narrow = layout(&busy0, 18, 12);
     assert_frame_geometry(&narrow);
     assert_eq!(
         narrow.graph.sprite_placements[0].sprite.variant,
-        SpriteVariant::MiniMonsterWorking0
+        SpriteVariant::MiniRocketWorking0
     );
     let tiny = layout(&busy0, 5, 12);
     assert_frame_geometry(&tiny);
