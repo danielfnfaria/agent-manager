@@ -30,6 +30,23 @@ pub fn draw_into_buffer_with_gfx(
     if let Some(m) = q.outline {
         draw_outline(buf, area, m, &q.outline_text, base);
     }
+    draw_blocks(buf, area, q, base);
+    draw_highlights(buf, area, q);
+    if let Some(logo) = &q.corner_logo {
+        draw_corner_logo_text(buf, area, logo, base);
+    }
+    if suppress_pixel_sprites {
+        clear_sprite_placements(buf, area, q, base);
+    } else {
+        draw_pixel_cells(buf, area, q);
+    }
+    if let Some(logo) = &q.corner_logo {
+        draw_corner_logo_idle_z(buf, area, logo, q.background);
+    }
+    draw_bands(buf, area, q);
+}
+
+fn draw_blocks(buf: &mut Buffer, area: Rect, q: &Frame, base: Style) {
     for block in &q.blocks {
         for (k, line) in block.lines.iter().enumerate() {
             let y = area.y.saturating_add(block.area.y).saturating_add(k as u16);
@@ -43,6 +60,9 @@ pub fn draw_into_buffer_with_gfx(
             buf.set_stringn(x, y, cut, usable as usize, base);
         }
     }
+}
+
+fn draw_highlights(buf: &mut Buffer, area: Rect, q: &Frame) {
     for d in q.all_highlights() {
         let rectangle = Rect::new(
             area.x.saturating_add(d.x),
@@ -57,74 +77,93 @@ pub fn draw_into_buffer_with_gfx(
         }
         buf.set_style(rectangle, style);
     }
-    if let Some(logo) = &q.corner_logo {
-        for (k, line) in logo.lines.iter().enumerate() {
-            let y = area.y.saturating_add(logo.y).saturating_add(k as u16);
+}
+
+fn draw_corner_logo_text(
+    buf: &mut Buffer,
+    area: Rect,
+    logo: &super::frame::CornerLogo,
+    base: Style,
+) {
+    for (k, line) in logo.lines.iter().enumerate() {
+        let y = area.y.saturating_add(logo.y).saturating_add(k as u16);
+        if y >= area.bottom() {
+            break;
+        }
+        let x = area.x.saturating_add(logo.x);
+        let usable = area.right().saturating_sub(x) as usize;
+        let cut = cut_to_cells(line, usable);
+        buf.set_stringn(x, y, cut, usable, base);
+    }
+}
+
+fn clear_sprite_placements(buf: &mut Buffer, area: Rect, q: &Frame, base: Style) {
+    let extra = q.corner_logo.as_ref().map(|l| &l.sprite_placement);
+    for sp in q.graph.sprite_placements.iter().chain(extra) {
+        for r in 0..sp.rows {
+            let y = area.y.saturating_add(sp.row).saturating_add(r);
             if y >= area.bottom() {
                 break;
             }
-            let x = area.x.saturating_add(logo.x);
-            let usable = area.right().saturating_sub(x) as usize;
-            let cut = cut_to_cells(line, usable);
-            buf.set_stringn(x, y, cut, usable, base);
-        }
-    }
-    if suppress_pixel_sprites {
-        let extra = q.corner_logo.as_ref().map(|l| &l.sprite_placement);
-        for sp in q.graph.sprite_placements.iter().chain(extra) {
-            for r in 0..sp.rows {
-                let y = area.y.saturating_add(sp.row).saturating_add(r);
-                if y >= area.bottom() {
+            for c in 0..sp.cols {
+                let x = area.x.saturating_add(sp.col).saturating_add(c);
+                if x >= area.right() {
                     break;
                 }
-                for c in 0..sp.cols {
-                    let x = area.x.saturating_add(sp.col).saturating_add(c);
-                    if x >= area.right() {
-                        break;
-                    }
-                    let cell = &mut buf[(x, y)];
-                    cell.set_char(' ');
-                    cell.set_style(base);
-                }
-            }
-        }
-    } else {
-        // Half-block pixel-art cells (Antigravity Swarm bee sprites & corner provider logo):
-        // explicit fg and optional bg.
-        let extra = q
-            .corner_logo
-            .as_ref()
-            .into_iter()
-            .flat_map(|l| l.pixel_cells.iter());
-        for p in q.graph.pixel_cells.iter().chain(extra) {
-            let x = area.x.saturating_add(p.x);
-            let y = area.y.saturating_add(p.y);
-            if x < area.right() && y < area.bottom() {
-                let c = &mut buf[(x, y)];
-                c.set_fg(p.fg);
-                if let Some(bg) = p.bg {
-                    c.set_bg(bg);
-                }
+                let cell = &mut buf[(x, y)];
+                cell.set_char(' ');
+                cell.set_style(base);
             }
         }
     }
-    if let Some(logo) = &q.corner_logo {
-        if let Some(z) = logo.idle_z {
-            let zx = area
-                .x
-                .saturating_add(logo.x)
-                .saturating_add(super::swarm_art::SPRITE_WIDTH as u16)
-                .saturating_add(1);
-            let zy = area.y.saturating_add(logo.y);
-            if zx < area.right() && zy < area.bottom() {
-                let usable = area.right().saturating_sub(zx) as usize;
-                let z_style = Style::default()
-                    .fg(super::swarm_art::SLEEP_MUTED)
-                    .bg(q.background);
-                buf.set_stringn(zx, zy, cut_to_cells(z, usable), usable, z_style);
+}
+
+fn draw_pixel_cells(buf: &mut Buffer, area: Rect, q: &Frame) {
+    // Half-block pixel-art cells (Antigravity Swarm bee sprites & corner provider logo):
+    // explicit fg and optional bg.
+    let extra = q
+        .corner_logo
+        .as_ref()
+        .into_iter()
+        .flat_map(|l| l.pixel_cells.iter());
+    for p in q.graph.pixel_cells.iter().chain(extra) {
+        let x = area.x.saturating_add(p.x);
+        let y = area.y.saturating_add(p.y);
+        if x < area.right() && y < area.bottom() {
+            let c = &mut buf[(x, y)];
+            c.set_fg(p.fg);
+            if let Some(bg) = p.bg {
+                c.set_bg(bg);
             }
         }
     }
+}
+
+fn draw_corner_logo_idle_z(
+    buf: &mut Buffer,
+    area: Rect,
+    logo: &super::frame::CornerLogo,
+    background: ratatui::style::Color,
+) {
+    let Some(z) = logo.idle_z else {
+        return;
+    };
+    let zx = area
+        .x
+        .saturating_add(logo.x)
+        .saturating_add(super::swarm_art::SPRITE_WIDTH as u16)
+        .saturating_add(1);
+    let zy = area.y.saturating_add(logo.y);
+    if zx < area.right() && zy < area.bottom() {
+        let usable = area.right().saturating_sub(zx) as usize;
+        let z_style = Style::default()
+            .fg(super::swarm_art::SLEEP_MUTED)
+            .bg(background);
+        buf.set_stringn(zx, zy, cut_to_cells(z, usable), usable, z_style);
+    }
+}
+
+fn draw_bands(buf: &mut Buffer, area: Rect, q: &Frame) {
     // Bars: band background and, over it, a light foreground in place of `Reset` (or
     // of a color equal to the background), otherwise the text vanishes on a light theme.
     for f in &q.bands {

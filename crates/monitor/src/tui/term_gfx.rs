@@ -167,11 +167,12 @@ pub fn adler32(data: &[u8]) -> u32 {
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
-    let len = u32::try_from(data.len()).expect("PNG chunk fits in u32");
+    let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+    let payload = &data[..len as usize];
     out.extend_from_slice(&len.to_be_bytes());
     let crc_start = out.len();
     out.extend_from_slice(tag);
-    out.extend_from_slice(data);
+    out.extend_from_slice(payload);
     let checksum = crc32(&out[crc_start..]);
     out.extend_from_slice(&checksum.to_be_bytes());
 }
