@@ -50,7 +50,8 @@ pub use toggle::{
 use crate::cli::LaunchOptions;
 use correlation::to_install_agent;
 use env::{apply_session_env_sync, format_shell_preview, query_effective_tmux_env};
-use monitor::discovery::snapshot_session_ids;
+use monitor::discovery::snapshot_session_ids_sources;
+use monitor::nodes_codex::default_codex_root;
 use monitor::opencode::default_opencode_root;
 use monitor::tui::config::config_from_environment;
 use std::collections::BTreeMap;
@@ -118,14 +119,17 @@ fn collect_excluded_snapshot_ids(
     home: Option<&Path>,
     xdg_data_home: Option<&str>,
 ) -> Vec<String> {
+    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
     let claude_root = home.map(|h| h.join(".claude"));
     let agy_root = home.map(|h| h.join(".gemini").join("antigravity-cli"));
     let opencode_root = default_opencode_root(xdg_data_home, home);
+    let codex_root = default_codex_root(home, codex_home.as_deref());
 
-    let snapshot_ids = snapshot_session_ids(
+    let snapshot_ids = snapshot_session_ids_sources(
         claude_root.as_deref(),
         agy_root.as_deref(),
         opencode_root.as_deref(),
+        codex_root.as_deref(),
         opts.agent.source_choice(),
         &opts.current_dir,
     );

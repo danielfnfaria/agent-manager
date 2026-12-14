@@ -12,10 +12,12 @@
 use crate::discovery::{ChosenSession, antigravity_parts_from_transcript};
 use crate::nodes::{Discoverer, session_dir};
 use crate::nodes_antigravity::AntigravityTracker;
+use crate::nodes_codex::{CodexTitleWatcher, CodexTracker, codex_root_from_transcript};
 use crate::opencode::OpenCodeTracker;
 use crate::polling::Poller;
 use crate::reader::{IncrementalReader, Round};
 use crate::translation::antigravity::AntigravityContext;
+use crate::translation::codex::CodexContext;
 use crate::translation::{FormatTranslator, SourceKind};
 use chrono::{DateTime, TimeDelta, Utc};
 use monitor_domain::{AgentId, AgentNode, Counts, Origin, SessionId, SessionState, Tree};
@@ -234,6 +236,10 @@ enum NodeSource {
         annotation: Option<AnnotationWatcher>,
     },
     OpenCode(OpenCodeTracker),
+    Codex {
+        tracker: CodexTracker,
+        title_watcher: Option<CodexTitleWatcher>,
+    },
 }
 
 #[derive(Debug)]
@@ -314,6 +320,25 @@ impl Observer {
                 revision: 0,
                 malformed: BTreeMap::new(),
             },
+            SourceKind::Codex => {
+                let title_watcher = codex_root_from_transcript(&chosen.path)
+                    .map(|root| CodexTitleWatcher::new(&root, chosen.session.as_str()));
+                Self {
+                    transcript: chosen.path.clone(),
+                    node_source: NodeSource::Codex {
+                        tracker: CodexTracker::new(chosen.path.clone(), chosen.session.clone()),
+                        title_watcher,
+                    },
+                    staleness,
+                    state: SessionState::new(log_cap),
+                    readers: BTreeMap::new(),
+                    nodes: Vec::new(),
+                    main_mtime: None,
+                    failures: Vec::new(),
+                    revision: 0,
+                    malformed: BTreeMap::new(),
+                }
+            }
         }
     }
 
@@ -360,6 +385,11 @@ impl Observer {
                 directory: chosen.directory.clone(),
                 is_subagent: false,
             }),
+            SourceKind::Codex => FormatTranslator::codex(CodexContext {
+                session: Some(chosen.session.clone()),
+                directory: chosen.directory.clone(),
+                is_subagent: false,
+            }),
             SourceKind::OpenCode => unreachable!(),
         };
         let (poller, history) = Poller::start_with_translator(&chosen.path, polling, translator)?;
@@ -378,14 +408,24 @@ impl Observer {
     /// [`SessionState::session_title`] where explicit `/rename` (`custom-title` /
     /// `agent-name`) always takes precedence over automatic `ai-title`.
     pub fn session_title(&self) -> Option<&str> {
-        if let NodeSource::Antigravity {
-            annotation: Some(watcher),
-            ..
-        } = &self.node_source
-        {
-            if let Some(title) = watcher.title.as_deref() {
-                return Some(title);
+        match &self.node_source {
+            NodeSource::Antigravity {
+                annotation: Some(watcher),
+                ..
+            } => {
+                if let Some(title) = watcher.title.as_deref() {
+                    return Some(title);
+                }
             }
+            NodeSource::Codex {
+                title_watcher: Some(watcher),
+                ..
+            } => {
+                if let Some(title) = watcher.title() {
+                    return Some(title);
+                }
+            }
+            _ => {}
         }
         self.state.session_title()
     }
@@ -556,7 +596,72 @@ impl Observer {
                 }
                 changed |= self.poll_antigravity_subagents();
             }
+            NodeSource::Codex { title_watcher, .. } => {
+                if let Some(watcher) = title_watcher {
+                    changed |= watcher.poll();
+                }
+                changed |= self.poll_codex_subagents();
+            }
         }
+        changed
+    }
+
+    fn poll_codex_subagents(&mut self) -> bool {
+        let mut changed = false;
+        let discovered = match &mut self.node_source {
+            NodeSource::Codex { tracker, .. } => match tracker.discover() {
+                Ok(d) => d,
+                Err(e) => {
+                    self.failures.push(format!("codex subagents: {e}"));
+                    return changed;
+                }
+            },
+            _ => return changed,
+        };
+        let vanished: Vec<AgentId> = self
+            .readers
+            .keys()
+            .filter(|id| !discovered.iter().any(|d| &d.node.id == *id))
+            .cloned()
+            .collect();
+        for id in vanished {
+            self.readers.remove(&id);
+            self.malformed.remove(&Some(id.clone()));
+            self.state.discard_origin(&Origin::Subagent(id.clone()));
+            if let NodeSource::Codex { tracker, .. } = &mut self.node_source {
+                tracker.discard_origin(&Origin::Subagent(id));
+            }
+            changed = true;
+        }
+        for found in &discovered {
+            let id = &found.node.id;
+            let reader = self.readers.entry(id.clone()).or_insert_with(|| {
+                IncrementalReader::with_translator(
+                    &found.transcript,
+                    FormatTranslator::codex(CodexContext {
+                        session: Some(SessionId::new(id.as_str())),
+                        directory: None,
+                        is_subagent: true,
+                    }),
+                )
+            });
+            match reader.read_new() {
+                Ok(round) => changed |= self.apply(&Origin::Subagent(id.clone()), round),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => self
+                    .failures
+                    .push(format!("{}: {e}", found.transcript.display())),
+            }
+        }
+        // Re-discover after applying subagent rounds so newly observed model/turn
+        // signals populate `AgentNode.meta` within the same round.
+        let final_discovered = match &mut self.node_source {
+            NodeSource::Codex { tracker, .. } => tracker.discover().unwrap_or(discovered),
+            _ => discovered,
+        };
+        let nodes: Vec<AgentNode> = final_discovered.into_iter().map(|d| d.node).collect();
+        changed |= nodes != self.nodes;
+        self.nodes = nodes;
         changed
     }
 
@@ -571,7 +676,9 @@ impl Observer {
         for _ in 0..32 {
             let discovered = match &self.node_source {
                 NodeSource::Antigravity { tracker, .. } => tracker.discovered(),
-                NodeSource::Claude { .. } | NodeSource::OpenCode(_) => return changed,
+                NodeSource::Claude { .. } | NodeSource::OpenCode(_) | NodeSource::Codex { .. } => {
+                    return changed;
+                }
             };
             let to_read: Vec<_> = discovered
                 .into_iter()
@@ -604,7 +711,9 @@ impl Observer {
         }
         let discovered = match &self.node_source {
             NodeSource::Antigravity { tracker, .. } => tracker.discovered(),
-            NodeSource::Claude { .. } | NodeSource::OpenCode(_) => Vec::new(),
+            NodeSource::Claude { .. } | NodeSource::OpenCode(_) | NodeSource::Codex { .. } => {
+                Vec::new()
+            }
         };
         let vanished: Vec<AgentId> = self
             .readers
@@ -626,20 +735,29 @@ impl Observer {
 
     /// Applies the round; returns whether it brought events or restarted the read.
     fn apply(&mut self, origin: &Origin, round: Round) -> bool {
-        let brought = round.restarted || !round.events.is_empty() || !round.signals.is_empty();
+        let brought = round.restarted
+            || !round.events.is_empty()
+            || !round.signals.is_empty()
+            || !round.codex_signals.is_empty();
         if round.restarted {
             self.state.discard_origin(origin);
-            if let NodeSource::Antigravity { tracker, .. } = &mut self.node_source {
-                tracker.discard_origin(origin);
+            match &mut self.node_source {
+                NodeSource::Antigravity { tracker, .. } => tracker.discard_origin(origin),
+                NodeSource::Codex { tracker, .. } => tracker.discard_origin(origin),
+                _ => {}
             }
         }
         for event in &round.events {
             self.state.apply(origin, event);
         }
-        if let NodeSource::Antigravity { tracker, .. } = &mut self.node_source {
-            if !round.signals.is_empty() {
+        match &mut self.node_source {
+            NodeSource::Antigravity { tracker, .. } if !round.signals.is_empty() => {
                 tracker.apply_signals(origin, &round.signals);
             }
+            NodeSource::Codex { tracker, .. } if !round.codex_signals.is_empty() => {
+                tracker.apply_signals(origin, &round.codex_signals);
+            }
+            _ => {}
         }
         self.state.set_unrecognized(origin, round.unrecognized);
         let key = match origin {

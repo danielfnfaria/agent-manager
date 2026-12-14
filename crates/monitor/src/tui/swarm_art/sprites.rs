@@ -939,3 +939,63 @@ pub(super) const HD_MINI_ROBOT_STOPPED: MiniHdGrid = [
     [O, O, O, O, O, O, O, O],
     [O, O, O, O, O, O, O, O],
 ];
+
+/// Working Codex hexagonal blossom corner badge (frame 0).
+pub(super) const HD_CORNER_CODEX_WORKING_0: HdGrid = [
+    [O; HD_LOGICAL_WIDTH],
+    [O, O, O, O, O, O, S, S, B, B, B, B, S, S, O, O, O, O, O, O],
+    [O, O, O, O, S, S, B, L, L, G, G, L, L, B, S, S, O, O, O, O],
+    [O, O, O, S, B, L, L, B, S, S, S, S, B, L, L, B, S, O, O, O],
+    [O, O, S, B, L, B, S, O, O, S, S, O, O, S, B, L, B, S, O, O],
+    [O, O, S, L, B, S, O, S, B, L, L, B, S, O, S, B, L, S, O, O],
+    [O, S, B, L, S, O, S, B, S, O, O, S, B, S, O, S, L, B, S, O],
+    [O, S, L, B, S, S, B, S, O, O, O, O, S, B, S, S, B, L, S, O],
+    [O, S, L, B, S, S, B, S, O, O, O, O, S, B, S, S, B, L, S, O],
+    [O, S, B, L, S, O, S, B, S, O, O, S, B, S, O, S, L, B, S, O],
+    [O, O, S, L, B, S, O, S, B, L, L, B, S, O, S, B, L, S, O, O],
+    [O, O, S, B, D, B, S, O, O, S, S, O, O, S, B, D, B, S, O, O],
+    [O, O, O, S, D, B, B, D, S, S, S, S, D, B, B, D, S, O, O, O],
+    [O, O, O, O, S, S, D, B, B, L, L, B, B, D, S, S, O, O, O, O],
+    [O, O, O, O, O, O, S, S, D, D, D, D, S, S, O, O, O, O, O, O],
+    [O; HD_LOGICAL_WIDTH],
+];
+
+/// Frame 1: glowing inner ring pulses bright highlight (`G`).
+pub(super) const HD_CORNER_CODEX_WORKING_1: HdGrid = [
+    [O; HD_LOGICAL_WIDTH],
+    [O, O, O, O, O, O, S, S, L, L, L, L, S, S, O, O, O, O, O, O],
+    [O, O, O, O, S, S, L, B, B, L, L, B, B, L, S, S, O, O, O, O],
+    [O, O, O, S, L, B, B, L, S, S, S, S, L, B, B, L, S, O, O, O],
+    [O, O, S, L, B, L, S, O, O, S, S, O, O, S, L, B, L, S, O, O],
+    [O, O, S, B, L, S, O, S, L, G, G, L, S, O, S, L, B, S, O, O],
+    [O, S, L, B, S, O, S, G, S, O, O, S, G, S, O, S, B, L, S, O],
+    [O, S, B, L, S, S, G, S, O, O, O, O, S, G, S, S, L, B, S, O],
+    [O, S, B, L, S, S, G, S, O, O, O, O, S, G, S, S, L, B, S, O],
+    [O, S, L, B, S, O, S, G, S, O, O, S, G, S, O, S, B, L, S, O],
+    [O, O, S, B, L, S, O, S, L, G, G, L, S, O, S, L, B, S, O, O],
+    [O, O, S, B, L, B, S, O, O, S, S, O, O, S, B, L, B, S, O, O],
+    [O, O, O, S, B, L, L, B, S, S, S, S, B, L, L, B, S, O, O, O],
+    [O, O, O, O, S, S, B, L, L, G, G, L, L, B, S, S, O, O, O, O],
+    [O, O, O, O, O, O, S, S, B, B, B, B, S, S, O, O, O, O, O, O],
+    [O; HD_LOGICAL_WIDTH],
+];
+
+/// Idle Codex hexagonal emblem corner badge (calm dim ring).
+pub(super) const HD_CORNER_CODEX_IDLE: HdGrid = [
+    [O; HD_LOGICAL_WIDTH],
+    [O, O, O, O, O, O, S, S, D, D, D, D, S, S, O, O, O, O, O, O],
+    [O, O, O, O, S, S, D, B, B, B, B, B, B, D, S, S, O, O, O, O],
+    [O, O, O, S, D, B, B, D, S, S, S, S, D, B, B, D, S, O, O, O],
+    [O, O, S, D, B, D, S, O, O, S, S, O, O, S, D, B, D, S, O, O],
+    [O, O, S, B, D, S, O, S, D, B, B, D, S, O, S, D, B, S, O, O],
+    [O, S, D, B, S, O, S, D, S, O, O, S, D, S, O, S, B, D, S, O],
+    [O, S, B, D, S, S, D, S, O, O, O, O, S, D, S, S, D, B, S, O],
+    [O, S, B, D, S, S, D, S, O, O, O, O, S, D, S, S, D, B, S, O],
+    [O, S, D, B, S, O, S, D, S, O, O, S, D, S, O, S, B, D, S, O],
+    [O, O, S, B, D, S, O, S, D, B, B, D, S, O, S, D, B, S, O, O],
+    [O, O, S, D, D, D, S, O, O, S, S, O, O, S, D, D, D, S, O, O],
+    [O, O, O, S, D, D, D, D, S, S, S, S, D, D, D, D, S, O, O, O],
+    [O, O, O, O, S, S, D, D, B, B, B, B, D, D, S, S, O, O, O, O],
+    [O, O, O, O, O, O, S, S, D, D, D, D, S, S, O, O, O, O, O, O],
+    [O; HD_LOGICAL_WIDTH],
+];

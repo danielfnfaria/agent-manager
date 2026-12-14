@@ -151,6 +151,10 @@ fn source_flag_parses_known_values_and_rejects_unknown() {
         panic!("expected panel");
     };
     assert_eq!(t.source, SourceChoice::OpenCode);
+    let Ok(Command::Panel(t, _)) = parse_args(&["--source", "codex"]) else {
+        panic!("expected panel");
+    };
+    assert_eq!(t.source, SourceChoice::Codex);
     let err = parse_args(&["--source", "other"]).unwrap_err();
     assert!(err.contains("invalid source: other"), "{err}");
 }
@@ -448,8 +452,14 @@ fn launch_validates_missing_or_unknown_agent_and_options() {
     let err = parse_args(&["launch", "--boxes-only"]).unwrap_err();
     assert!(err.contains("missing agent"), "{err}");
 
-    let err = parse_args(&["launch", "codex"]).unwrap_err();
-    assert!(err.contains("unknown agent: codex"), "{err}");
+    let Ok(Command::Launch(o)) = parse_args(&["launch", "codex", "-m", "gpt-6.3-astra"]) else {
+        panic!("expected launch codex");
+    };
+    assert_eq!(o.agent, LaunchAgent::Codex);
+    assert_eq!(o.agent_args, vec!["-m", "gpt-6.3-astra"]);
+
+    let err = parse_args(&["launch", "aider"]).unwrap_err();
+    assert!(err.contains("unknown agent: aider"), "{err}");
 
     let err = parse_args(&["launch", "--bogus", "claude"]).unwrap_err();
     assert!(err.contains("unknown launch option: --bogus"), "{err}");

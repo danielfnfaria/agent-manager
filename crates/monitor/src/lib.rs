@@ -7,6 +7,7 @@ pub mod headless;
 pub mod memory_adoption;
 pub mod nodes;
 pub mod nodes_antigravity;
+pub mod nodes_codex;
 pub mod observer;
 pub mod opencode;
 pub mod polling;

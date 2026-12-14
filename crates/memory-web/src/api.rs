@@ -8,7 +8,7 @@ use memory::{
     DEFAULT_ANALYTICS_DAYS, DEFAULT_BRIEF_MAX_CHARS, Kind, MemoryStore, Scope, SearchScope,
     build_handoffs_analytics, resolve_project_id,
 };
-use monitor::memory_adoption::{scan_memory_adoption, summarize_sessions};
+use monitor::memory_adoption::{scan_memory_adoption_all, summarize_sessions};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ pub struct WebContext {
     pub claude_root: Option<PathBuf>,
     pub agy_root: Option<PathBuf>,
     pub opencode_root: Option<PathBuf>,
+    pub codex_root: Option<PathBuf>,
 }
 
 /// Dispatches an incoming HTTP request to either the embedded SPA or a read-only JSON endpoint.
@@ -351,10 +352,11 @@ fn handle_adoption(ctx: &WebContext, req: &HttpRequest) -> HttpResponse {
         .clamp(1, 300);
     let project_filter = parse_project_filter(req);
 
-    let report = scan_memory_adoption(
+    let report = scan_memory_adoption_all(
         ctx.claude_root.as_deref(),
         ctx.agy_root.as_deref(),
         ctx.opencode_root.as_deref(),
+        ctx.codex_root.as_deref(),
         days,
         cap,
     );

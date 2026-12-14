@@ -10,11 +10,11 @@ use monitor::tui::config::{DEFAULT_FRAME_RATE, MAX_FRAME_RATE, MIN_FRAME_RATE};
 const HELP_SUBCOMMANDS: &str = "\
 Subcommands:\n\
 \x20 install memory [OPTS]  register the stdio `agent-memory` MCP server and routing rules in\n\
-\x20                        Claude Code, Antigravity CLI, and OpenCode user config files\n\
+\x20                        Claude Code, Antigravity CLI, OpenCode, and Codex CLI user config files\n\
 \x20                        (run `agent-manager install --help` for options)\n\
 \x20 uninstall memory [OPTS] remove the `agent-memory` MCP entry and managed routing rules\n\
 \x20                        from user agent config files (preserving all other settings)\n\
-\x20 launch <agent>         launch claude, agy (antigravity), or opencode in tmux with a\n\
+\x20 launch <agent>         launch claude, agy (antigravity), opencode, or codex in tmux with a\n\
 \x20                        footer split running agent-manager attached to that session\n\
 \x20                        (run `agent-manager launch --help` for launch options)\n\
 \x20 mcp [OPTIONS]          run the local stdio MCP memory server (JSON-RPC 2.0)\n\
@@ -34,11 +34,11 @@ Without a target, observes the most recent session of the current directory.\n\
 Target options:\n\
 \x20 --auto          automatically detect the active source and best matching session for\n\
 \x20                 the current directory (or --project) and attach immediately\n\
-\x20 --source KIND   session source: auto (default), claude, antigravity, or opencode\n\
+\x20 --source KIND   session source: auto (default), claude, antigravity, opencode, or codex\n\
 \x20 --file PATH     .jsonl transcript or opencode.db to observe\n\
 \x20 --session ID    session identifier\n\
 \x20 --project DIR   working path of the project (its most recent session)\n\
-\x20 --root DIR      data directory (default: $HOME/.claude, $HOME/.gemini/antigravity-cli, $HOME/.local/share/opencode); only read\n";
+\x20 --root DIR      data directory (default: $HOME/.claude, $HOME/.gemini/antigravity-cli, $HOME/.local/share/opencode, $HOME/.codex); only read\n";
 
 const HELP_HEADLESS_AND_SHORTCUTS: &str = "\
 Headless mode (no panel; prints a summary per round and the CPU measurement):\n\
@@ -75,7 +75,7 @@ The panel requires an interactive terminal; without one, it refuses to open (use
 pub fn help_text() -> String {
     format!(
         "agent-manager {version}: read-only terminal panel for a Claude Code,\n\
-         Antigravity CLI, or OpenCode session and its sub-agents.\n\
+         Antigravity CLI, OpenCode, or Codex CLI session and its sub-agents.\n\
          \n\
          {USAGE}\n\
          \n\
@@ -106,10 +106,10 @@ pub fn help_text() -> String {
          \x20 theme = \"name\"     active theme, defined in [themes.name]\n\
          \x20 [themes.name]      colors: text, background, border, opus, sonnet, haiku, gemini_pro,\n\
          \x20                    gemini_flash, gemini, unknown, running, done, error, arrow, session,\n\
-         \x20                    effort, dim, bar_background, bar_claude, bar_antigravity, bar_opencode, bar_text.\n\
+         \x20                    effort, dim, bar_background, bar_claude, bar_antigravity, bar_opencode, bar_codex, bar_text.\n\
          \x20                    Without a theme, the panel inherits the terminal's colors (the title\n\
          \x20                    bar uses magenta for Claude, blue for Gemini/Antigravity, green for\n\
-         \x20                    OpenCode, and the status bar uses black). For an exact shade, declare it:\n\
+         \x20                    OpenCode, cyan for Codex, and the status bar uses black). For an exact shade, declare it:\n\
          \x20                    bar_background = \"#232330\" (hexadecimal is accepted).\n",
         version = env!("CARGO_PKG_VERSION"),
         min = MIN_FRAME_RATE,
@@ -136,9 +136,12 @@ pub fn install_help_text() -> String {
          \x20           + ~/.gemini/config/plugins/agent-memory/{{plugin.json,hooks.json,rules/AGENTS.md}}\n\
          \x20 opencode  $XDG_CONFIG_HOME/opencode/opencode.json (mcp.agent-memory + permission.agent-memory_*=allow)\n\
          \x20           + AGENTS.md\n\
+         \x20 codex     ~/.codex/config.toml (mcp_servers.agent-memory)\n\
+         \x20           + ~/.codex/hooks.json (passive SessionStart/Stop hooks)\n\
+         \x20           + ~/.codex/AGENTS.md\n\
          \n\
          Options:\n\
-         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode, codex\n\
          \x20                   (repeatable or comma-separated)\n\
          \x20 --vault DIR       bake an explicit `--vault DIR` into the MCP/hook command arguments\n\
          \x20 --bin PATH        explicit path to the `agent-manager` binary (default: current exe)\n\
@@ -164,7 +167,7 @@ pub fn uninstall_help_text() -> String {
          {UNINSTALL_USAGE}\n\
          \n\
          Options:\n\
-         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode\n\
+         \x20 --agent LIST      target agent(s): all (default), claude, agy, antigravity, opencode, codex\n\
          \x20                   (repeatable or comma-separated)\n\
          \x20 --no-rules        leave managed routing rules untouched\n\
          \x20 --no-permissions  leave MCP tool allowlist entries untouched\n\
@@ -180,7 +183,7 @@ pub fn uninstall_help_text() -> String {
 
 pub fn launch_help_text() -> String {
     format!(
-        "agent-manager launch: open Claude Code, Antigravity CLI (agy), or OpenCode\n\
+        "agent-manager launch: open Claude Code, Antigravity CLI (agy), OpenCode, or Codex CLI\n\
          inside tmux with a compact footer split running agent-manager attached to that session.\n\
          \n\
          {LAUNCH_USAGE}\n\
@@ -189,6 +192,7 @@ pub fn launch_help_text() -> String {
          \x20 claude               Claude Code CLI (`claude`)\n\
          \x20 agy, antigravity     Antigravity CLI (`agy`)\n\
          \x20 opencode             OpenCode CLI (`opencode`)\n\
+         \x20 codex                OpenAI Codex CLI (`codex`)\n\
          \n\
          Launch options (must appear before <agent>; everything after <agent> is forwarded):\n\
          \x20 -H, --height N       fixed footer height in lines (disables dynamic auto-resize)\n\
@@ -240,7 +244,7 @@ pub fn mcp_help_text() -> String {
          \x20 --project DIR        project directory used to resolve project scope (default: cwd)\n\
          \x20 --vault DIR          override the memory vault directory\n\
          \x20 --require-env VAR    expose tools only when environment variable VAR is set and non-empty\n\
-         \x20 --agent NAME         agent label recorded in usage telemetry (claude, agy, opencode, etc.)\n\
+         \x20 --agent NAME         agent label recorded in usage telemetry (claude, agy, opencode, codex, etc.)\n\
          \x20 -h, --help           show this help\n\
          \n\
          Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff.\n\
@@ -336,7 +340,7 @@ pub fn tmux_status_help_text() -> String {
          Options:\n\
          \x20 --pane PANE_ID       tmux pane ID (reads launch binding, memory flag, or pane_current_path)\n\
          \x20 --project DIR        project directory to inspect (defaults to pane path or cwd)\n\
-         \x20 --source KIND        session source: auto (default), claude, antigravity, or opencode\n\
+         \x20 --source KIND        session source: auto (default), claude, antigravity, opencode, or codex\n\
          \x20 --root DIR           override data root directory (read-only)\n\
          \x20 --vault DIR          override memory vault directory (read-only)\n\
          \x20 --color MODE         dot coloring: state (default), model, or none\n\

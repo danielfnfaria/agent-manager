@@ -132,3 +132,22 @@ pub fn build_opencode_config_json(
 
     serde_json::to_string(&Value::Object(root)).unwrap_or_else(|_| "{}".to_owned())
 }
+
+/// Builds ephemeral `-c key=value` TOML override flags for Codex CLI registering
+/// the stdio `agent-memory` MCP server without modifying `~/.codex/config.toml`.
+pub fn build_codex_mcp_config_overrides(
+    bin_path: &Path,
+    project_dir: &Path,
+    vault_dir: Option<&Path>,
+) -> Vec<String> {
+    let args = mcp_args(project_dir, vault_dir, "codex");
+    let cmd_toml = toml::Value::String(bin_path.to_string_lossy().into_owned()).to_string();
+    let args_toml =
+        toml::Value::Array(args.into_iter().map(toml::Value::String).collect()).to_string();
+    vec![
+        "-c".to_owned(),
+        format!("mcp_servers.agent-memory.command={cmd_toml}"),
+        "-c".to_owned(),
+        format!("mcp_servers.agent-memory.args={args_toml}"),
+    ]
+}

@@ -36,7 +36,7 @@ pub fn format_prompt_output(agent: InstallAgent, context_markdown: &str) -> Stri
         return "{}\n".to_owned();
     }
     let payload = match agent {
-        InstallAgent::Claude => json!({
+        InstallAgent::Claude | InstallAgent::Codex => json!({
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
                 "additionalContext": context_markdown

@@ -108,10 +108,111 @@ fn process_transcript_entry(
             }
             extract_agy_touched_files(v, project_dir, seen_files, &mut ctx.touched_files);
         }
+        // 3. Codex CLI JSONL shape (`event_msg`, `response_item`).
+        "event_msg" => process_codex_event_msg(v, ctx),
+        "response_item" => process_codex_response_item(v, project_dir, seen_files, ctx),
         _ => {
             // Generic Antigravity tool step (`edit_file`, `write_file`, etc.).
             extract_agy_touched_files(v, project_dir, seen_files, &mut ctx.touched_files);
         }
+    }
+}
+
+fn process_codex_event_msg(v: &Value, ctx: &mut ExtractedTurnContext) {
+    let Some(pl) = v.get("payload").and_then(Value::as_object) else {
+        return;
+    };
+    match pl.get("type").and_then(Value::as_str) {
+        Some("user_message") => {
+            if let Some(text) = pl.get("message").and_then(Value::as_str) {
+                record_user_prompt_and_preference(text, ctx);
+            }
+        }
+        Some("task_complete") => {
+            if let Some(clean) = pl
+                .get("last_agent_message")
+                .and_then(Value::as_str)
+                .and_then(clean_snippet_400)
+            {
+                ctx.last_assistant_summary = Some(redact_sensitive(&clean));
+            }
+        }
+        Some("item_completed") => process_codex_item_completed(pl, ctx),
+        _ => {}
+    }
+}
+
+fn process_codex_item_completed(
+    pl: &serde_json::Map<String, Value>,
+    ctx: &mut ExtractedTurnContext,
+) {
+    let Some(item) = pl.get("item").and_then(Value::as_object) else {
+        return;
+    };
+    let itype = item.get("type").and_then(Value::as_str);
+    let text = item.get("content").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(|c| c.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    match (itype, text.as_deref()) {
+        (Some("UserMessage"), Some(t)) => record_user_prompt_and_preference(t, ctx),
+        (Some("AgentMessage"), Some(t)) => {
+            if let Some(clean) = clean_snippet_400(t) {
+                ctx.last_assistant_summary = Some(redact_sensitive(&clean));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn process_codex_response_item(
+    v: &Value,
+    project_dir: &Path,
+    seen_files: &mut HashSet<String>,
+    ctx: &mut ExtractedTurnContext,
+) {
+    let Some(pl) = v.get("payload").and_then(Value::as_object) else {
+        return;
+    };
+    match pl.get("type").and_then(Value::as_str) {
+        Some("custom_tool_call")
+            if pl.get("name").and_then(Value::as_str) == Some("apply_patch") =>
+        {
+            if let Some(patch) = pl.get("input").and_then(Value::as_str) {
+                for patch_line in patch.lines() {
+                    let t = patch_line.trim();
+                    if let Some(raw_path) = t
+                        .strip_prefix("*** Update File: ")
+                        .or_else(|| t.strip_prefix("*** Add File: "))
+                        .or_else(|| t.strip_prefix("*** Delete File: "))
+                    {
+                        record_touched_file(
+                            raw_path,
+                            project_dir,
+                            seen_files,
+                            &mut ctx.touched_files,
+                        );
+                    }
+                }
+            }
+        }
+        Some("function_call") => {
+            if let Some(name) = pl.get("name").and_then(Value::as_str) {
+                if is_edit_tool_name(name) {
+                    if let Some(args) = pl.get("arguments") {
+                        extract_path_from_args_value(
+                            args,
+                            project_dir,
+                            seen_files,
+                            &mut ctx.touched_files,
+                        );
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 

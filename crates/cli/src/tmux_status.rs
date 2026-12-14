@@ -19,9 +19,10 @@ use chrono::{DateTime, Utc};
 use memory::{Vault, resolve_project_id, vault_dir_from_env};
 use monitor::auto_discovery;
 use monitor::discovery::{
-    ChosenSession, Request, SourceChoice, WaitFilter, resolve_all, resolve_with_root,
-    try_resolve_waiting_all, try_resolve_waiting_with_root,
+    ChosenSession, Request, SourceChoice, WaitFilter, resolve_all_sources, resolve_with_root,
+    try_resolve_waiting_sources, try_resolve_waiting_with_root,
 };
+use monitor::nodes_codex::default_codex_root;
 use monitor::observer::{Observer, STALENESS_INTERVAL, now};
 use monitor::opencode::default_opencode_root;
 use monitor::polling::POLL_INTERVAL;
@@ -174,6 +175,7 @@ pub fn extract_session_hint(argv: &[String]) -> SessionHint {
                         "claude" => Some(SourceChoice::Claude),
                         "antigravity" | "agy" => Some(SourceChoice::Antigravity),
                         "opencode" => Some(SourceChoice::OpenCode),
+                        "codex" => Some(SourceChoice::Codex),
                         _ => hint.source,
                     };
                 }
@@ -220,6 +222,7 @@ const fn platform_label(platform: SessionPlatform) -> &'static str {
         SessionPlatform::ClaudeCode => "claude",
         SessionPlatform::Antigravity => "agy",
         SessionPlatform::OpenCode => "opencode",
+        SessionPlatform::Codex => "codex",
     }
 }
 
@@ -228,6 +231,7 @@ const fn platform_color(platform: SessionPlatform) -> &'static str {
         SessionPlatform::ClaudeCode => "magenta",
         SessionPlatform::Antigravity => "cyan",
         SessionPlatform::OpenCode => "green",
+        SessionPlatform::Codex => "colour75",
     }
 }
 
@@ -236,6 +240,7 @@ const fn platform_from_source_choice(source: SourceChoice) -> Option<SessionPlat
         SourceChoice::Claude => Some(SessionPlatform::ClaudeCode),
         SourceChoice::Antigravity => Some(SessionPlatform::Antigravity),
         SourceChoice::OpenCode => Some(SessionPlatform::OpenCode),
+        SourceChoice::Codex => Some(SessionPlatform::Codex),
         SourceChoice::Auto => None,
     }
 }
@@ -245,6 +250,7 @@ const fn platform_from_source_kind(source: SourceKind) -> SessionPlatform {
         SourceKind::Claude => SessionPlatform::ClaudeCode,
         SourceKind::Antigravity => SessionPlatform::Antigravity,
         SourceKind::OpenCode => SessionPlatform::OpenCode,
+        SourceKind::Codex => SessionPlatform::Codex,
     }
 }
 
@@ -590,6 +596,7 @@ struct ResolvedStatusContext {
 struct StatusResolveEnv<'a> {
     home: Option<PathBuf>,
     xdg_data_home: Option<String>,
+    codex_home: Option<PathBuf>,
     root: Option<&'a Path>,
     source: SourceChoice,
     target_dir: &'a Path,
@@ -610,10 +617,12 @@ impl StatusResolveEnv<'_> {
             let agy_root = home_dir.join(".gemini").join("antigravity-cli");
             let opencode_root =
                 default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
-            resolve_all(
+            let codex_root = default_codex_root(Some(home_dir), self.codex_home.as_deref());
+            resolve_all_sources(
                 Some(&claude_root),
                 Some(&agy_root),
                 opencode_root.as_deref(),
+                codex_root.as_deref(),
                 self.source,
                 &req,
             )
@@ -648,10 +657,12 @@ impl StatusResolveEnv<'_> {
             let agy_root = home_dir.join(".gemini").join("antigravity-cli");
             let opencode_root =
                 default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
-            try_resolve_waiting_all(
+            let codex_root = default_codex_root(Some(home_dir), self.codex_home.as_deref());
+            try_resolve_waiting_sources(
                 Some(&claude_root),
                 Some(&agy_root),
                 opencode_root.as_deref(),
+                codex_root.as_deref(),
                 self.source,
                 &req,
                 &filter,
@@ -687,10 +698,12 @@ impl StatusResolveEnv<'_> {
             let agy_root = home_dir.join(".gemini").join("antigravity-cli");
             let opencode_root =
                 default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
-            auto_discovery::detect_all(
+            let codex_root = default_codex_root(Some(home_dir), self.codex_home.as_deref());
+            auto_discovery::detect_all_sources(
                 Some(&claude_root),
                 Some(&agy_root),
                 opencode_root.as_deref(),
+                codex_root.as_deref(),
                 self.source,
                 self.target_dir,
                 Some(home_dir),
@@ -733,6 +746,7 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
     let env = StatusResolveEnv {
         home: std::env::var_os("HOME").map(PathBuf::from),
         xdg_data_home: std::env::var("XDG_DATA_HOME").ok(),
+        codex_home: std::env::var_os("CODEX_HOME").map(PathBuf::from),
         root: opts.root.as_deref(),
         source: effective_source,
         target_dir: &target_dir,
@@ -980,6 +994,26 @@ mod tests {
         assert_eq!(
             format_status(&snap_oc, StatusColorMode::None, 8),
             "opencode ○┈○○"
+        );
+
+        // Codex busy with depth-1 and depth-2 subagents.
+        let snap_codex = base_snap(
+            SessionPlatform::Codex,
+            true,
+            Some("gpt-6.3-astra"),
+            vec![
+                vec![dot(AgentState::Completed, Some("gpt-6.3-astra"))],
+                vec![dot(AgentState::Running, Some("gpt-6.3-astra"))],
+            ],
+        );
+        assert_eq!(
+            format_status(&snap_codex, StatusColorMode::None, 8),
+            "codex ◉┈○┈●"
+        );
+        let styled_codex = format_status(&snap_codex, StatusColorMode::State, 8);
+        assert!(
+            styled_codex.contains("#[fg=colour75]codex#[fg=default]"),
+            "{styled_codex}"
         );
     }
 

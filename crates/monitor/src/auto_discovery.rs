@@ -11,6 +11,7 @@ use crate::discovery::{
 };
 use crate::nodes::{discover_nodes, session_dir};
 use crate::nodes_antigravity::AntigravityTracker;
+use crate::nodes_codex::probe_codex_candidates;
 use crate::opencode::{opencode_db_path, probe_opencode_candidates};
 use crate::translation::antigravity::{AntigravityContext, is_valid_id};
 use crate::translation::{FormatTranslator, SourceKind};
@@ -63,6 +64,7 @@ pub struct AutoDiscoverRequest<'a> {
     pub claude_root: Option<&'a Path>,
     pub antigravity_root: Option<&'a Path>,
     pub opencode_root: Option<&'a Path>,
+    pub codex_root: Option<&'a Path>,
     pub source: SourceChoice,
     pub target_dir: &'a Path,
     pub home_dir: Option<&'a Path>,
@@ -86,6 +88,7 @@ pub fn list_candidates(
         req.claude_root,
         req.antigravity_root,
         req.opencode_root,
+        req.codex_root,
         req.source,
         &ctx,
     )?;
@@ -106,6 +109,7 @@ pub fn detect(req: &AutoDiscoverRequest<'_>) -> Result<AutoDetection, DiscoveryE
         req.claude_root,
         req.antigravity_root,
         req.opencode_root,
+        req.codex_root,
         req.source,
         &ctx,
     )?;
@@ -140,6 +144,7 @@ pub fn list_candidates_multi(
         claude_root,
         antigravity_root,
         opencode_root: None,
+        codex_root: None,
         source,
         target_dir,
         home_dir,
@@ -161,10 +166,38 @@ pub fn list_candidates_all(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<Vec<AutoCandidate>, DiscoveryError> {
+    list_candidates_all_sources(
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        None,
+        source,
+        target_dir,
+        home_dir,
+        now,
+        staleness_interval,
+    )
+}
+
+/// Lists all matching candidates across Claude Code, Antigravity CLI, OpenCode,
+/// and Codex CLI roots, sorted in deterministic priority order.
+#[allow(clippy::too_many_arguments)]
+pub fn list_candidates_all_sources(
+    claude_root: Option<&Path>,
+    antigravity_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    codex_root: Option<&Path>,
+    source: SourceChoice,
+    target_dir: &Path,
+    home_dir: Option<&Path>,
+    now: SystemTime,
+    staleness_interval: Duration,
+) -> Result<Vec<AutoCandidate>, DiscoveryError> {
     list_candidates(&AutoDiscoverRequest {
         claude_root,
         antigravity_root,
         opencode_root,
+        codex_root,
         source,
         target_dir,
         home_dir,
@@ -189,6 +222,7 @@ pub fn detect_multi(
         claude_root,
         antigravity_root,
         opencode_root: None,
+        codex_root: None,
         source,
         target_dir,
         home_dir,
@@ -209,10 +243,37 @@ pub fn detect_all(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<AutoDetection, DiscoveryError> {
+    detect_all_sources(
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        None,
+        source,
+        target_dir,
+        home_dir,
+        now,
+        staleness_interval,
+    )
+}
+
+/// Detects the best session across Claude Code, Antigravity CLI, OpenCode, and Codex CLI roots.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_all_sources(
+    claude_root: Option<&Path>,
+    antigravity_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    codex_root: Option<&Path>,
+    source: SourceChoice,
+    target_dir: &Path,
+    home_dir: Option<&Path>,
+    now: SystemTime,
+    staleness_interval: Duration,
+) -> Result<AutoDetection, DiscoveryError> {
     detect(&AutoDiscoverRequest {
         claude_root,
         antigravity_root,
         opencode_root,
+        codex_root,
         source,
         target_dir,
         home_dir,
@@ -224,7 +285,7 @@ pub fn detect_all(
 /// Detects the best session under an explicit `--root` directory.
 /// In `SourceChoice::Auto` mode, inspects whether `root` looks like Claude Code
 /// (`projects/`), Antigravity CLI (`brain/` or `history.jsonl`), OpenCode
-/// (`opencode.db`), or any combination, consistent with
+/// (`opencode.db`), Codex CLI (`sessions/`), or any combination, consistent with
 /// [`crate::discovery::resolve_with_root`].
 pub fn detect_with_root(
     root: &Path,
@@ -234,23 +295,27 @@ pub fn detect_with_root(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<AutoDetection, DiscoveryError> {
-    let (claude_root, antigravity_root, opencode_root, effective_source) = match source {
-        SourceChoice::Claude => (Some(root), None, None, SourceChoice::Claude),
-        SourceChoice::Antigravity => (None, Some(root), None, SourceChoice::Antigravity),
-        SourceChoice::OpenCode => (None, None, Some(root), SourceChoice::OpenCode),
+    let (claude_root, antigravity_root, opencode_root, codex_root, effective_source) = match source
+    {
+        SourceChoice::Claude => (Some(root), None, None, None, SourceChoice::Claude),
+        SourceChoice::Antigravity => (None, Some(root), None, None, SourceChoice::Antigravity),
+        SourceChoice::OpenCode => (None, None, Some(root), None, SourceChoice::OpenCode),
+        SourceChoice::Codex => (None, None, None, Some(root), SourceChoice::Codex),
         SourceChoice::Auto => {
             let has_claude = root.join("projects").is_dir();
             let has_agy = root.join("brain").is_dir() || root.join("history.jsonl").is_file();
             let has_opencode = opencode_db_path(root).is_file();
-            if has_claude || has_agy || has_opencode {
+            let has_codex = root.join("sessions").is_dir();
+            if has_claude || has_agy || has_opencode || has_codex {
                 (
                     has_claude.then_some(root),
                     has_agy.then_some(root),
                     has_opencode.then_some(root),
+                    has_codex.then_some(root),
                     SourceChoice::Auto,
                 )
             } else {
-                (Some(root), None, None, SourceChoice::Claude)
+                (Some(root), None, None, None, SourceChoice::Claude)
             }
         }
     };
@@ -258,6 +323,7 @@ pub fn detect_with_root(
         claude_root,
         antigravity_root,
         opencode_root,
+        codex_root,
         source: effective_source,
         target_dir,
         home_dir,
@@ -307,6 +373,7 @@ fn collect_candidates(
     claude_root: Option<&Path>,
     antigravity_root: Option<&Path>,
     opencode_root: Option<&Path>,
+    codex_root: Option<&Path>,
     source: SourceChoice,
     ctx: &ProbeContext,
 ) -> Result<(Vec<AutoCandidate>, Vec<PathBuf>), DiscoveryError> {
@@ -353,6 +420,34 @@ fn collect_candidates(
                     &mut searched,
                     PathBuf::from(".local/share/opencode/opencode.db"),
                 );
+            }
+            None => {}
+        }
+    }
+
+    if matches!(source, SourceChoice::Auto | SourceChoice::Codex) {
+        match codex_root {
+            Some(root) => {
+                let levels: Vec<(usize, Vec<String>)> = ctx
+                    .levels
+                    .iter()
+                    .map(|l| (l.depth, l.variants.clone()))
+                    .collect();
+                let (found, sessions_dir) =
+                    probe_codex_candidates(root, &levels, ctx.now, ctx.staleness)?;
+                push_unique_path(&mut searched, sessions_dir);
+                for c in found {
+                    candidates.push(AutoCandidate {
+                        session: c.session,
+                        active: c.active,
+                        effective_mtime: c.effective_mtime,
+                        ancestor_depth: c.ancestor_depth,
+                        matched_dir: c.matched_dir,
+                    });
+                }
+            }
+            None if source == SourceChoice::Codex => {
+                push_unique_path(&mut searched, PathBuf::from(".codex/sessions"));
             }
             None => {}
         }
@@ -710,7 +805,7 @@ fn claude_main_turn_busy(
         if trimmed.is_empty() {
             continue;
         }
-        let (events, _) = translator.feed(trimmed);
+        let (events, _, _) = translator.feed(trimmed);
         for event in &events {
             state.apply(&Origin::Main, event);
         }
@@ -1030,7 +1125,7 @@ fn read_antigravity_main_transcript(
         if trimmed.is_empty() {
             continue;
         }
-        let (events, signals) = translator.feed(trimmed);
+        let (events, signals, _) = translator.feed(trimmed);
         for event in &events {
             state.apply(&Origin::Main, event);
         }
@@ -1104,7 +1199,7 @@ fn feed_antigravity_child_transcript(
         if trimmed.is_empty() {
             continue;
         }
-        let (_, signals) = child_translator.feed(trimmed);
+        let (_, signals, _) = child_translator.feed(trimmed);
         if !signals.is_empty() {
             tracker.apply_signals(&origin, &signals);
         }
@@ -1142,6 +1237,7 @@ fn source_rank(source: SourceKind) -> u8 {
         SourceKind::Claude => 0,
         SourceKind::Antigravity => 1,
         SourceKind::OpenCode => 2,
+        SourceKind::Codex => 3,
     }
 }
 

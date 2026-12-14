@@ -310,6 +310,21 @@ impl<'a> PaneGraph<'a> {
         Self::from_nodes(i, nodes, Some(MascotKind::Robot), None)
     }
 
+    pub(super) fn new_codex(i: &'a Snapshot) -> Self {
+        let keep = octopus_keep_set(&i.tree);
+        let mut nodes = Vec::new();
+        descend(
+            &i.tree,
+            &Parent::Session,
+            None,
+            1,
+            &keep,
+            Some(MascotKind::Codex),
+            &mut nodes,
+        );
+        Self::from_nodes(i, nodes, Some(MascotKind::Codex), None)
+    }
+
     fn from_nodes(
         i: &'a Snapshot,
         nodes: Vec<Node<'a>>,
@@ -357,7 +372,9 @@ impl<'a> PaneGraph<'a> {
             Some(MascotKind::Octopus) => {
                 is_active_octopus_agent(agent).then_some(CardMascot::Octopus)
             }
-            Some(MascotKind::Robot) => is_active_octopus_agent(agent).then_some(CardMascot::Robot),
+            Some(MascotKind::Robot | MascotKind::Codex) => {
+                is_active_octopus_agent(agent).then_some(CardMascot::Robot)
+            }
             None if self.solo_icon == Some(SoloRootIcon::Gemini) => {
                 (agent.state == AgentState::Running).then_some(CardMascot::Monster)
             }
@@ -961,7 +978,9 @@ fn descend<'a>(
         let target = match mascot {
             None => live,
             Some(MascotKind::Bee) => live || is_alive_swarm_worker(child),
-            Some(MascotKind::Octopus | MascotKind::Robot) => is_active_octopus_agent(child),
+            Some(MascotKind::Octopus | MascotKind::Robot | MascotKind::Codex) => {
+                is_active_octopus_agent(child)
+            }
         };
         let idx = out.len();
         out.push(Node {
@@ -990,7 +1009,7 @@ fn descend<'a>(
 fn natural_root_style_width(s: &MainSession, style: RootStyle) -> usize {
     let title_w = match style {
         RootStyle::Mascot(MascotKind::Bee) => 21,
-        RootStyle::Mascot(MascotKind::Octopus) => 16,
+        RootStyle::Mascot(MascotKind::Octopus | MascotKind::Codex) => 16,
         RootStyle::Mascot(MascotKind::Robot) | RootStyle::Solo(_) => 18,
     };
     let prefix_and_borders = 2 + 1 + SPRITE_WIDTH + 2 + 1;

@@ -248,6 +248,7 @@ const fn agent_badge_bg(agent: LaunchAgent) -> &'static str {
         LaunchAgent::Antigravity => "colour75",
         LaunchAgent::Claude => "colour176",
         LaunchAgent::OpenCode => "colour114",
+        LaunchAgent::Codex => "colour81",
     }
 }
 

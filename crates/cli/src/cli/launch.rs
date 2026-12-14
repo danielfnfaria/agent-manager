@@ -108,7 +108,7 @@ impl LaunchBuilder {
             agent_name => {
                 let parsed = LaunchAgent::parse(agent_name).ok_or_else(|| {
                     cursor.err(format!(
-                        "unknown agent: {agent_name} (expected claude, agy, antigravity, or opencode)"
+                        "unknown agent: {agent_name} (expected claude, agy, antigravity, opencode, or codex)"
                     ))
                 })?;
                 self.agent = Some(parsed);
@@ -156,7 +156,7 @@ impl LaunchBuilder {
         }
         self.agent.ok_or_else(|| {
             format!(
-                "missing agent to launch (expected claude, agy, antigravity, or opencode)\n{LAUNCH_USAGE}"
+                "missing agent to launch (expected claude, agy, antigravity, opencode, or codex)\n{LAUNCH_USAGE}"
             )
         })
     }

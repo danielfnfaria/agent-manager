@@ -14,10 +14,11 @@ use super::frame::{
 use super::graph::{Graph, Stage, sanitize};
 use super::keys::SHORTCUTS;
 use super::swarm_art::{
-    CLAUDE_LEAD_PALETTE, GOOGLE_CREATURE_PALETTE, MascotKind, OPENCODE_LEAD_PALETTE, PaletteKey,
-    PixelCell, QUEEN_PALETTE, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, STOPPED_COLOR, SpriteGlyph,
-    SpriteKey, SpritePlacement, SpriteVariant, WORKING_GREEN, active_mascot, is_swarm_worker,
-    monster_palette, octopus_palette, render_claude_corner_logo, render_google_corner_logo,
+    CLAUDE_LEAD_PALETTE, CODEX_LEAD_PALETTE, GOOGLE_CREATURE_PALETTE, MascotKind,
+    OPENCODE_LEAD_PALETTE, PaletteKey, PixelCell, QUEEN_PALETTE, SLEEP_MUTED, SPRITE_HEIGHT,
+    SPRITE_WIDTH, STOPPED_COLOR, SpriteGlyph, SpriteKey, SpritePlacement, SpriteVariant,
+    WORKING_GREEN, active_mascot, is_swarm_worker, monster_palette, octopus_palette,
+    render_claude_corner_logo, render_codex_corner_logo, render_google_corner_logo,
     render_opencode_corner_logo, robot_palette, worker_label, worker_palette,
 };
 use super::theme::{self, Family, Role, Theme};
@@ -457,7 +458,7 @@ fn family_name(f: Family) -> &'static str {
 fn legend_line(i: &Snapshot, cols: usize) -> (String, Vec<Segment>) {
     match active_mascot(i) {
         Some(MascotKind::Bee) => bee_legend_line(i, cols),
-        Some(kind @ (MascotKind::Octopus | MascotKind::Robot)) => {
+        Some(kind @ (MascotKind::Octopus | MascotKind::Robot | MascotKind::Codex)) => {
             mascot_lead_legend_line(i, kind, cols)
         }
         None => family_legend_line(i, cols),
@@ -505,6 +506,7 @@ fn mascot_lead_legend_line(i: &Snapshot, kind: MascotKind, cols: usize) -> (Stri
     let c = i.counts;
     let (lead_text, lead_color) = match kind {
         MascotKind::Robot => ("♛ opencode", OPENCODE_LEAD_PALETTE.accent),
+        MascotKind::Codex => ("♛ codex", CODEX_LEAD_PALETTE.accent),
         _ => ("♛ claude", CLAUDE_LEAD_PALETTE.body),
     };
     let mut l = LineBuilder::new();
@@ -584,6 +586,7 @@ fn platform_logo(platform: Option<SessionPlatform>) -> Option<&'static str> {
         Some(SessionPlatform::ClaudeCode) => Some("✻ Claude"),
         Some(SessionPlatform::Antigravity) => Some("✦ Gemini"),
         Some(SessionPlatform::OpenCode) => Some("◈ OpenCode"),
+        Some(SessionPlatform::Codex) => Some("◎ Codex"),
         None => None,
     }
 }
@@ -604,6 +607,8 @@ fn title_line(i: &Snapshot, cols: usize) -> (String, usize) {
         (Some(SessionPlatform::Antigravity), None) => Some("Antigravity".to_owned()),
         (Some(SessionPlatform::OpenCode), Some(v)) => Some(format!("OpenCode {v}")),
         (Some(SessionPlatform::OpenCode), None) => Some("OpenCode".to_owned()),
+        (Some(SessionPlatform::Codex), Some(v)) => Some(format!("Codex {v}")),
+        (Some(SessionPlatform::Codex), None) => Some("Codex".to_owned()),
         (_, Some(v)) => Some(format!("Claude Code {v}")),
         (_, None) => None,
     };
@@ -777,6 +782,7 @@ fn actor(
                 (Some(MascotKind::Bee), _) => ("coordinator", Some(QUEEN_PALETTE.accent)),
                 (Some(MascotKind::Octopus), _) => (MAIN_ACTOR, Some(CLAUDE_LEAD_PALETTE.accent)),
                 (Some(MascotKind::Robot), _) => (MAIN_ACTOR, Some(OPENCODE_LEAD_PALETTE.accent)),
+                (Some(MascotKind::Codex), _) => (MAIN_ACTOR, Some(CODEX_LEAD_PALETTE.accent)),
                 (None, Some(SessionPlatform::Antigravity)) => {
                     (MAIN_ACTOR, Some(GOOGLE_CREATURE_PALETTE.accent))
                 }
@@ -785,6 +791,9 @@ fn actor(
                 }
                 (None, Some(SessionPlatform::OpenCode)) => {
                     (MAIN_ACTOR, Some(OPENCODE_LEAD_PALETTE.accent))
+                }
+                (None, Some(SessionPlatform::Codex)) => {
+                    (MAIN_ACTOR, Some(CODEX_LEAD_PALETTE.accent))
                 }
                 (None, None) => (MAIN_ACTOR, None),
             };
@@ -804,7 +813,8 @@ fn actor(
                         Some(monster_palette(a).accent)
                     }
                     (Some(MascotKind::Octopus), _) => Some(octopus_palette(a).accent),
-                    (Some(MascotKind::Robot), _) | (None, Some(SessionPlatform::OpenCode)) => {
+                    (Some(MascotKind::Robot | MascotKind::Codex), _)
+                    | (None, Some(SessionPlatform::OpenCode | SessionPlatform::Codex)) => {
                         Some(robot_palette(a).accent)
                     }
                     _ => None,
@@ -1178,6 +1188,7 @@ enum ProviderBrand {
     Claude,
     Gemini,
     OpenCode,
+    Codex,
 }
 
 fn detect_provider_fields(
@@ -1188,6 +1199,7 @@ fn detect_provider_fields(
         Some(SessionPlatform::ClaudeCode) => return Some(ProviderBrand::Claude),
         Some(SessionPlatform::Antigravity) => return Some(ProviderBrand::Gemini),
         Some(SessionPlatform::OpenCode) => return Some(ProviderBrand::OpenCode),
+        Some(SessionPlatform::Codex) => return Some(ProviderBrand::Codex),
         None => {}
     }
     let model = model?.trim().to_ascii_lowercase();
@@ -1195,6 +1207,13 @@ fn detect_provider_fields(
         Some(ProviderBrand::Claude)
     } else if model.starts_with("gemini") {
         Some(ProviderBrand::Gemini)
+    } else if model.starts_with("gpt-")
+        || model.starts_with("codex")
+        || model.starts_with("o1")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+    {
+        Some(ProviderBrand::Codex)
     } else {
         None
     }
@@ -1434,6 +1453,20 @@ fn corner_logo_sprite(
                 render_opencode_corner_logo(busy, tick),
                 v,
                 PaletteKey::OpenCodeLead,
+            )
+        }
+        ProviderBrand::Codex => {
+            let v = if !busy {
+                SpriteVariant::CornerCodexIdle
+            } else if tick % 2 == 0 {
+                SpriteVariant::CornerCodexWorking0
+            } else {
+                SpriteVariant::CornerCodexWorking1
+            };
+            (
+                render_codex_corner_logo(busy, tick),
+                v,
+                PaletteKey::CodexLead,
             )
         }
     }

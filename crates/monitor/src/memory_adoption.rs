@@ -9,9 +9,11 @@
 //!   `history.jsonl` and `brain/<id>/.system_generated/logs/transcript.jsonl`.
 
 use crate::discovery::{normalize_workspace, read_antigravity_history};
+use crate::nodes_codex::{list_codex_rollout_files, read_codex_session_meta};
 use crate::opencode::opencode_db_path;
 use crate::sqlite_ro::ReadOnlyDb;
 use crate::translation::antigravity::{is_valid_id, unwrap_json_string};
+use crate::translation::codex::qualify_codex_tool_name;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -88,6 +90,26 @@ pub fn scan_memory_adoption(
     window_days: usize,
     max_per_platform: usize,
 ) -> SessionAdoptionReport {
+    scan_memory_adoption_all(
+        claude_root,
+        agy_root,
+        opencode_root,
+        None,
+        window_days,
+        max_per_platform,
+    )
+}
+
+/// Scans recent sessions across Claude Code, Antigravity CLI, OpenCode, and
+/// Codex CLI roots (strictly read-only) and reports `agent-memory` tool adoption.
+pub fn scan_memory_adoption_all(
+    claude_root: Option<&Path>,
+    agy_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    codex_root: Option<&Path>,
+    window_days: usize,
+    max_per_platform: usize,
+) -> SessionAdoptionReport {
     let days = window_days.clamp(1, 365);
     let cap = max_per_platform.clamp(1, 500);
     let cutoff = DateTime::<Utc>::from(SystemTime::now()) - Duration::days(days as i64);
@@ -101,6 +123,9 @@ pub fn scan_memory_adoption(
     }
     if let Some(root) = opencode_root {
         sessions.extend(scan_opencode_sessions(root, cutoff, cap));
+    }
+    if let Some(root) = codex_root {
+        sessions.extend(scan_codex_sessions(root, cutoff, cap));
     }
 
     sessions.sort_by(|a, b| {
@@ -118,8 +143,8 @@ pub fn summarize_sessions(
     sessions: Vec<ObservedSessionAdoption>,
     window_days: usize,
 ) -> SessionAdoptionReport {
-    let mut by_platform = Vec::with_capacity(3);
-    for platform in ["claude", "agy", "opencode"] {
+    let mut by_platform = Vec::with_capacity(4);
+    for platform in ["claude", "agy", "opencode", "codex"] {
         let mut scanned = 0usize;
         let mut using = 0usize;
         let mut total_calls = 0usize;
@@ -539,6 +564,102 @@ fn scan_opencode_sessions(
     }
 
     out
+}
+
+// ---------------------------------------------------------------------------
+// Codex CLI (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`)
+// ---------------------------------------------------------------------------
+
+fn scan_codex_sessions(
+    codex_root: &Path,
+    cutoff: DateTime<Utc>,
+    cap: usize,
+) -> Vec<ObservedSessionAdoption> {
+    let sessions_dir = codex_root.join("sessions");
+    let Ok(files) = list_codex_rollout_files(&sessions_dir) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<(SystemTime, PathBuf, String, Option<String>)> = Vec::new();
+    for path in files {
+        let Ok(meta_fs) = fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(mtime) = meta_fs.modified() else {
+            continue;
+        };
+        let dt = DateTime::<Utc>::from(mtime);
+        if dt < cutoff {
+            continue;
+        }
+        let Some(meta) = read_codex_session_meta(&path) else {
+            continue;
+        };
+        if meta.is_subagent {
+            continue;
+        }
+        let workspace = meta.cwd.map(|c| normalize_workspace(&c));
+        candidates.push((mtime, path, meta.id, workspace));
+    }
+
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+    candidates.truncate(cap);
+
+    candidates
+        .into_iter()
+        .map(|(mtime, path, session_id, workspace)| {
+            inspect_codex_transcript(&path, session_id, workspace, mtime)
+        })
+        .collect()
+}
+
+fn inspect_codex_transcript(
+    path: &Path,
+    session_id: String,
+    workspace: Option<String>,
+    mtime: SystemTime,
+) -> ObservedSessionAdoption {
+    let modified_at = DateTime::<Utc>::from(mtime).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let mut counts = MemoryToolCounts::default();
+
+    if let Ok(file) = File::open(path) {
+        let reader = BufReader::new(file);
+        for line in reader.lines().map_while(Result::ok) {
+            if !line.contains("memory_") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v.get("type").and_then(Value::as_str) != Some("response_item") {
+                continue;
+            }
+            let Some(payload) = v.get("payload").and_then(Value::as_object) else {
+                continue;
+            };
+            let ptype = payload.get("type").and_then(Value::as_str);
+            if !matches!(ptype, Some("function_call" | "custom_tool_call")) {
+                continue;
+            }
+            let Some(name) = payload.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let ns = payload.get("namespace").and_then(Value::as_str);
+            let qualified = qualify_codex_tool_name(ns, name);
+            if let Some(canonical) = classify_memory_tool(&qualified) {
+                counts.bump(canonical);
+            }
+        }
+    }
+
+    ObservedSessionAdoption {
+        session_id,
+        platform: "codex".to_owned(),
+        workspace,
+        project_id: None,
+        modified_at,
+        used_memory: counts.total > 0,
+        memory_calls: counts,
+    }
 }
 
 fn epoch_ms_to_rfc3339(ms: i64) -> String {

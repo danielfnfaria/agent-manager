@@ -800,6 +800,7 @@ fn memory_launch_injection_disabled_and_per_agent_behavior() {
         LaunchAgent::Claude,
         LaunchAgent::OpenCode,
         LaunchAgent::Antigravity,
+        LaunchAgent::Codex,
     ] {
         let inj = apply_memory_launch_injection(&MemoryInjectionRequest {
             agent,
@@ -821,6 +822,7 @@ fn memory_launch_injection_disabled_and_per_agent_behavior() {
         LaunchAgent::Claude,
         LaunchAgent::OpenCode,
         LaunchAgent::Antigravity,
+        LaunchAgent::Codex,
     ] {
         let inj = apply_memory_launch_injection(&MemoryInjectionRequest {
             agent,
@@ -930,6 +932,100 @@ fn memory_launch_injection_disabled_and_per_agent_behavior() {
     assert_eq!(agy_missing.mode, MemoryInjectionMode::MissingGlobalInstall);
     assert_eq!(agy_missing.agent_args, vec!["--model", "gemini"]);
     assert!(agy_missing.extra_agent_env.is_empty());
+
+    // Codex not globally installed -> injects ephemeral `-c mcp_servers.agent-memory.*` overrides.
+    let codex = apply_memory_launch_injection(&MemoryInjectionRequest {
+        agent: LaunchAgent::Codex,
+        base_agent_args: &["-m".to_owned(), "gpt-6.3-astra".to_owned()],
+        memory_enabled: true,
+        already_installed: false,
+        monitor_bin,
+        project_dir,
+        vault_dir: Some(vault_dir),
+        existing_opencode_env: None,
+    });
+    assert_eq!(codex.mode, MemoryInjectionMode::Ephemeral);
+    assert!(codex.extra_agent_env.is_empty());
+    assert_eq!(codex.agent_args[0], "-c");
+    assert!(codex.agent_args[1].starts_with("mcp_servers.agent-memory.command="));
+    assert_eq!(codex.agent_args[2], "-c");
+    assert!(codex.agent_args[3].starts_with("mcp_servers.agent-memory.args="));
+    assert!(codex.agent_args[3].contains("\"--agent\", \"codex\""));
+    assert_eq!(&codex.agent_args[4..], &["-m", "gpt-6.3-astra"]);
+}
+
+#[test]
+fn codex_correlation_modes_cover_fresh_resume_last_picker_and_fork() {
+    let existing = vec!["old-1".to_owned(), "old-2".to_owned()];
+    let uuid = "01a274d0-215b-7cf2-9953-ab5e51416082".to_owned();
+
+    let fresh = plan_correlation(
+        LaunchAgent::Codex,
+        &["-m".to_owned(), "gpt-6.3-astra".to_owned()],
+        5000,
+        &existing,
+        || panic!("no uuid gen for codex"),
+    );
+    assert_eq!(
+        fresh.binding,
+        SessionBinding::WaitNew {
+            after_ms: 5000,
+            exclude_sessions: existing.clone(),
+        }
+    );
+
+    let resumed = plan_correlation(
+        LaunchAgent::Codex,
+        &["resume".to_owned(), uuid.clone()],
+        5000,
+        &existing,
+        || panic!("no uuid gen for codex"),
+    );
+    assert_eq!(resumed.binding, SessionBinding::ExplicitSession(uuid));
+
+    let last = plan_correlation(
+        LaunchAgent::Codex,
+        &[
+            "-m".to_owned(),
+            "gpt-6.3-astra".to_owned(),
+            "resume".to_owned(),
+            "--last".to_owned(),
+        ],
+        5000,
+        &existing,
+        || panic!("no uuid gen for codex"),
+    );
+    assert_eq!(last.binding, SessionBinding::LatestInProject);
+
+    let picker = plan_correlation(
+        LaunchAgent::Codex,
+        &["resume".to_owned()],
+        5000,
+        &existing,
+        || panic!("no uuid gen for codex"),
+    );
+    assert_eq!(
+        picker.binding,
+        SessionBinding::WaitNew {
+            after_ms: 5000,
+            exclude_sessions: Vec::new(),
+        }
+    );
+
+    let forked = plan_correlation(
+        LaunchAgent::Codex,
+        &["fork".to_owned(), "--last".to_owned()],
+        6000,
+        &existing,
+        || panic!("no uuid gen for codex"),
+    );
+    assert_eq!(
+        forked.binding,
+        SessionBinding::WaitNew {
+            after_ms: 6000,
+            exclude_sessions: existing,
+        }
+    );
 }
 
 #[test]

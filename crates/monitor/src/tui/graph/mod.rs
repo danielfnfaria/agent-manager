@@ -197,6 +197,7 @@ impl<'a> Graph<'a> {
             Some(MascotKind::Bee) => PaneGraph::new_swarm(i),
             Some(MascotKind::Octopus) => PaneGraph::new_octopus(i),
             Some(MascotKind::Robot) => PaneGraph::new_robot(i),
+            Some(MascotKind::Codex) => PaneGraph::new_codex(i),
         };
         Self { pane }
     }
@@ -485,7 +486,9 @@ impl<'a> PaneGraph<'a> {
         }
         let msg = match self.mascot {
             Some(MascotKind::Bee) => "(no active workers)",
-            Some(MascotKind::Octopus | MascotKind::Robot) => "(no active agents)",
+            Some(MascotKind::Octopus | MascotKind::Robot | MascotKind::Codex) => {
+                "(no active agents)"
+            }
             None => "(no agents running)",
         };
         let mut m = LineBuilder::new();

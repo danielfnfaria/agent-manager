@@ -75,6 +75,7 @@ pub(super) const fn to_install_agent(agent: LaunchAgent) -> memory::InstallAgent
         LaunchAgent::Claude => memory::InstallAgent::Claude,
         LaunchAgent::Antigravity => memory::InstallAgent::Antigravity,
         LaunchAgent::OpenCode => memory::InstallAgent::OpenCode,
+        LaunchAgent::Codex => memory::InstallAgent::Codex,
     }
 }
 
@@ -140,6 +141,19 @@ pub fn apply_memory_launch_injection(req: &MemoryInjectionRequest<'_>) -> Memory
             extra_agent_env: Vec::new(),
             mode: MemoryInjectionMode::MissingGlobalInstall,
         },
+        LaunchAgent::Codex => {
+            let mut agent_args = memory::build_codex_mcp_config_overrides(
+                req.monitor_bin,
+                req.project_dir,
+                req.vault_dir,
+            );
+            agent_args.extend(req.base_agent_args.iter().cloned());
+            MemoryLaunchInjection {
+                agent_args,
+                extra_agent_env: Vec::new(),
+                mode: MemoryInjectionMode::Ephemeral,
+            }
+        }
     }
 }
 
@@ -239,6 +253,7 @@ where
         LaunchAgent::Claude => plan_claude_correlation(user_args, now_ms, snapshot_ids, uuid_gen),
         LaunchAgent::Antigravity => plan_agy_correlation(user_args, now_ms, snapshot_ids),
         LaunchAgent::OpenCode => plan_opencode_correlation(user_args, now_ms, snapshot_ids),
+        LaunchAgent::Codex => plan_codex_correlation(user_args, now_ms, snapshot_ids),
     }
 }
 
@@ -468,6 +483,111 @@ fn plan_opencode_correlation(
         }
     };
 
+    CorrelationPlan {
+        agent_args: user_args.to_vec(),
+        binding,
+    }
+}
+
+const CODEX_VALUE_FLAGS: &[&str] = &[
+    "-c",
+    "--config",
+    "--enable",
+    "--disable",
+    "--remote",
+    "--remote-auth-token-env",
+    "--env",
+    "-i",
+    "--image",
+    "-m",
+    "--model",
+    "--local-provider",
+    "-p",
+    "--profile",
+    "-s",
+    "--sandbox",
+    "-C",
+    "--cd",
+    "--add-dir",
+    "-a",
+    "--ask-for-approval",
+];
+
+fn codex_first_subcommand(user_args: &[String]) -> Option<(&str, usize)> {
+    let mut i = 0usize;
+    while i < user_args.len() {
+        let arg = user_args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if CODEX_VALUE_FLAGS.contains(&arg) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some((arg, i + 1));
+    }
+    None
+}
+
+fn parse_codex_resume_binding(
+    user_args: &[String],
+    start_idx: usize,
+    now_ms: i64,
+) -> SessionBinding {
+    let mut has_last = false;
+    let mut explicit_id: Option<String> = None;
+    let mut j = start_idx;
+    while j < user_args.len() {
+        let arg = user_args[j].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--last" {
+            has_last = true;
+            j += 1;
+            continue;
+        }
+        if CODEX_VALUE_FLAGS.contains(&arg) {
+            j += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            j += 1;
+            continue;
+        }
+        if explicit_id.is_none() && is_uuid(arg) {
+            explicit_id = Some(arg.to_owned());
+        }
+        break;
+    }
+    if let Some(id) = explicit_id {
+        SessionBinding::ExplicitSession(id)
+    } else if has_last {
+        SessionBinding::LatestInProject
+    } else {
+        SessionBinding::WaitNew {
+            after_ms: now_ms,
+            exclude_sessions: Vec::new(),
+        }
+    }
+}
+
+fn plan_codex_correlation(
+    user_args: &[String],
+    now_ms: i64,
+    snapshot_ids: &[String],
+) -> CorrelationPlan {
+    let binding = match codex_first_subcommand(user_args) {
+        Some(("resume", sub_idx)) => parse_codex_resume_binding(user_args, sub_idx, now_ms),
+        _ => SessionBinding::WaitNew {
+            after_ms: now_ms,
+            exclude_sessions: capped_excludes(snapshot_ids),
+        },
+    };
     CorrelationPlan {
         agent_args: user_args.to_vec(),
         binding,

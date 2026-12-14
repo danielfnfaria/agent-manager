@@ -39,7 +39,7 @@ fn parse_install_agents(raw: &str, usage: &str) -> Result<Vec<InstallAgent>, Str
         }
         let Some(agent) = InstallAgent::parse(trimmed) else {
             return Err(format!(
-                "invalid --agent '{trimmed}': expected all, claude, agy, antigravity, or opencode\n{usage}"
+                "invalid --agent '{trimmed}': expected all, claude, agy, antigravity, opencode, or codex\n{usage}"
             ));
         };
         if !out.contains(&agent) {
@@ -264,7 +264,7 @@ fn parse_memory_hook(
                 let raw = cursor.require_value("--agent")?;
                 let Some(parsed) = InstallAgent::parse(&raw) else {
                     return Err(cursor.err(format!(
-                        "invalid --agent '{raw}': expected claude, agy, antigravity, or opencode"
+                        "invalid --agent '{raw}': expected claude, agy, antigravity, opencode, or codex"
                     )));
                 };
                 agent = Some(parsed);

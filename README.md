@@ -4,7 +4,7 @@
 
 <br>
 
-**A local curated memory engine, tmux orchestrator, and strictly read-only terminal monitor for AI coding agents — Claude Code, Antigravity CLI (`agy`), and OpenCode.**
+**A local curated memory engine, tmux orchestrator, and strictly read-only terminal monitor for AI coding agents — Claude Code, Antigravity CLI (`agy`), OpenCode, and OpenAI Codex CLI (`codex`).**
 
 [![CI](https://github.com/danielfnfaria/agent-manager/workflows/CI/badge.svg)](https://github.com/danielfnfaria/agent-manager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/danielfnfaria/agent-manager)](https://github.com/danielfnfaria/agent-manager/releases)
@@ -24,7 +24,7 @@
 
 ## Why `agent-manager` exists
 
-Working across **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** creates two everyday bottlenecks:
+Working across **Claude Code**, **Antigravity CLI (`agy`)**, **OpenCode**, and **Codex CLI (`codex`)** creates two everyday bottlenecks:
 
 1. **Context amnesia across sessions and CLIs** — architecture decisions, subtle gotchas, repo invariants, and in-progress work vanish every time you `/clear`, compact, or switch between agents.
 2. **Blind execution during parallel sub-agents & swarms** — terminals either flood with raw tool chatter or go completely silent while background workers consume tokens.
@@ -32,10 +32,10 @@ Working across **Claude Code**, **Antigravity CLI (`agy`)**, and **OpenCode** cr
 `agent-manager` solves both in a **single, zero-network Rust binary** with **zero external LLM calls** and **zero background daemons**:
 
 - **Curated Markdown + SQLite FTS5 memory** — Git-friendly `.md` pages (`_global/` + `projects/<slug>/`), inter-agent handoffs, and atomic passive session checkpoints backed by a rebuildable SQLite WAL + FTS5 + tag + 1-hop `[[link]]` graph index fused with **Reciprocal Rank Fusion (`k = 60`)**.
-- **One-command MCP + hooks setup (`install memory`)** — registers the compact 5-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`), unrestricted tool allowlists, passive lifecycle hooks (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`), and managed routing rules across Claude Code, Antigravity CLI, and OpenCode.
+- **One-command MCP + hooks setup (`install memory`)** — registers the compact 5-tool stdio MCP server (`memory_brief`, `memory_search`, `memory_read`, `memory_write`, `memory_handoff`), unrestricted tool allowlists, passive lifecycle hooks (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`), and managed routing rules across Claude Code, Antigravity CLI, OpenCode, and Codex CLI.
 - **Offline Memory & Effective-Usage Web UI (`memory web`)** — a loopback-only (`127.0.0.1`) dashboard with zero external network calls to explore your vault, inspect the interactive `[[link]]` knowledge graph, audit knowledge gaps, and measure real search → read adoption.
 - **Tmux workspace orchestration (`launch`, `tmux-status`, `tmux-popup`)** — launches agents inside tmux while preserving your active shell profile, attaches a live boxes-only HUD footer, exposes a one-line status bar widget with agent flow + memory counters, and binds a floating popup overlay.
-- **Strictly read-only live monitor (`0.08%` idle CPU)** — observes Claude Code, Antigravity CLI (`agy`), and OpenCode sessions with `--auto` discovery, `--follow` session reset hot-swapping, and animated pixel-art mascots (Kitty/iTerm2 graphics with half-block fallback) without ever touching agent transcript files.
+- **Strictly read-only live monitor (`0.08%` idle CPU)** — observes Claude Code, Antigravity CLI (`agy`), OpenCode, and Codex CLI sessions with `--auto` discovery, `--follow` session reset hot-swapping, and animated pixel-art mascots (Kitty/iTerm2 graphics with half-block fallback) without ever touching agent transcript files.
 
 ---
 
@@ -75,7 +75,7 @@ Every component enforces hard boundaries between the **Curated Memory Engine** (
 1. **Session start (`SessionStart` hook + `memory_brief`)** — compiles a deterministic briefing inside a strict character budget (`max_chars`, default `6,000`): pending cross-agent handoffs, recent sibling session checkpoints, project `_rules/` (which override `_global/_rules/`), and a compact **L0/L1** index of curated pages.
 2. **Per-prompt transparent capture & recall (`UserPromptSubmit` / `PreInvocation` hook)** — on every user prompt (gated on `invocationNum == 0` in Antigravity), runs a sub-millisecond, zero-LLM PT-BR/EN preference/rule detector plus contextual hybrid vault recall, injecting compact guidance (`additionalContext` / `injectSteps`) only when relevant and recording detected preferences as a crash-safe fallback.
 3. **Targeted recall (`memory_search` → `memory_read`)** — instead of dumping raw transcripts into context, the agent runs hybrid **Zero-LLM RRF search** (combining SQLite **FTS5 BM25**, exact tag/entity matching, and **1-hop `[[link]]` graph neighbors** with a `1.5×` project-scope boost) to get compact L0/L1 snippets, then fetches the full Markdown body (**L2**) only for relevant hits.
-4. **Durable capture (`memory_write` & `memory_handoff`)** — curated decisions, gotchas, rules, and notes are written atomically as `.md` files and synced incrementally into `index.sqlite` in milliseconds. When pausing or switching between `claude`, `agy`, and `opencode`, `memory_handoff` leaves a structured project baton.
+4. **Durable capture (`memory_write` & `memory_handoff`)** — curated decisions, gotchas, rules, and notes are written atomically as `.md` files and synced incrementally into `index.sqlite` in milliseconds. When pausing or switching between `claude`, `agy`, `opencode`, and `codex`, `memory_handoff` leaves a structured project baton.
 5. **Passive tool & turn continuity (`PostToolUse` + `Stop` / `PreCompact` / `SessionEnd` hooks)** — `PostToolUse` records secret-redacted, size-bounded tool inputs/outputs and edited files, and `Stop`/`PreCompact`/`SessionEnd` merge turn summaries and detected preference fallbacks into each session's own isolated file under `projects/<id>/_checkpoints/<session-id>.md` (concurrency-safe across parallel sessions, auto-pruned to the latest 8, excluded from FTS5).
 6. **Effective-usage analytics (`usage.sqlite` → `memory web`)** — every MCP and CLI memory call is logged locally (kept separate from `index.sqlite` so index rebuilds never wipe history) to measure real coverage, search hit rate, search → read conversion, and knowledge gaps.
 
@@ -120,14 +120,15 @@ Default path: `$XDG_DATA_HOME/agent-manager/memory` or `~/.local/share/agent-man
 | `memory_search` | Hybrid RRF search (`FTS5 BM25` + tags/entities + 1-hop `[[links]]`, `k = 60`, `1.5×` project boost) across `all\|project\|global`. | Compact L0/L1 snippets only |
 | `memory_read` | Loads the full Markdown body (**L2**) for a single `project:...` or `global:...` reference. | On demand |
 | `memory_write` | Atomically creates/updates a curated `.md` page (`scope` defaults to `"project"`) and syncs `index.sqlite`. | Write payload only |
-| `memory_handoff` | `create`, `accept`, `cancel`, or `list` project handoffs when pausing or switching agents (`claude` ↔ `agy` ↔ `opencode`). | Compact, project-scoped |
+| `memory_handoff` | `create`, `accept`, `cancel`, or `list` project handoffs when pausing or switching agents (`claude` ↔ `agy` ↔ `opencode` ↔ `codex`). | Compact, project-scoped |
 
 ### One-command installation (`agent-manager install memory`)
 
 Safely merges `agent-memory` (stdio JSON-RPC 2.0 via `agent-manager memory mcp --agent <name>`), unrestricted MCP tool allowlists, passive lifecycle hooks, and managed routing instructions without clobbering existing agent configs:
 
 ```sh
-agent-manager install memory                     # install MCP, permissions, hooks & rules for claude, agy, and opencode
+agent-manager install memory                     # install MCP, permissions, hooks & rules for claude, agy, opencode, and codex
+agent-manager install memory --agent codex       # install only for OpenAI Codex CLI
 agent-manager install memory --agent agy         # install only for Antigravity CLI
 agent-manager install memory --dry-run           # preview planned file edits without writing
 agent-manager install memory --no-rules          # skip writing CLAUDE.md / AGENTS.md routing rules
@@ -141,6 +142,7 @@ agent-manager uninstall memory                   # cleanly remove MCP entries, a
 | **Claude Code** | `~/.claude.json` (`mcpServers.agent-memory`) | `~/.claude/settings.json` (`permissions.allow` += `mcp__agent-memory__*`) | `~/.claude/settings.json` (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`) | Managed block in `~/.claude/CLAUDE.md` |
 | **Antigravity (`agy`)** | `~/.gemini/config/mcp_config.json` (`mcpServers.agent-memory`) | `~/.gemini/antigravity-cli/settings.json` (`permissions.allow` += `mcp(agent-memory/*)`) | `~/.gemini/config/plugins/agent-memory/hooks.json` (`SessionStart`, `PreInvocation`, `PostToolUse`, `Stop`) | `~/.gemini/config/plugins/agent-memory/{plugin.json,rules/AGENTS.md}` |
 | **OpenCode** | `$XDG_CONFIG_HOME/opencode/opencode.json` (or `~/.config/opencode/opencode.json`, `mcp.agent-memory`) | `opencode.json` (`permission["agent-memory_*"] = "allow"`) | — (reads checkpoints via `memory_brief`) | Managed block in `AGENTS.md` alongside `opencode.json` |
+| **Codex CLI (`codex`)** | `~/.codex/config.toml` (`[mcp_servers.agent-memory]`) | — (governed by `config.toml` approval policy) | `~/.codex/hooks.json` (`SessionStart`, `Stop`) | Managed block in `~/.codex/AGENTS.md` |
 
 When registered globally, `agent-manager memory mcp` resolves the active project dynamically from the process working directory, MCP `initialize` roots, or the optional `project_dir` tool argument. `agent-manager launch` detects global installation automatically and skips duplicate MCP injection.
 
@@ -157,7 +159,7 @@ agent-manager memory web --port 9000 --days 14
 
 ![Memory Web UI Dashboard showing effective coverage, daily activity, agent breakdown, vault health, top memories, and knowledge gaps](assets/memory-web-dashboard.png)
 
-- **Effective Usage KPIs (`usage.sqlite`):** Tracks `brief`, `search`, `read`, `write`, `delete`, and `handoff` calls per project and agent (`claude`, `agy`, `opencode`, `cli`), computing effective coverage (% of active pages actually read), search hit rate, **search → read funnel conversion**, daily activity trends, and cross-platform session adoption.
+- **Effective Usage KPIs (`usage.sqlite`):** Tracks `brief`, `search`, `read`, `write`, `delete`, and `handoff` calls per project and agent (`claude`, `agy`, `opencode`, `codex`, `cli`), computing effective coverage (% of active pages actually read), search hit rate, **search → read funnel conversion**, daily activity trends, and cross-platform session adoption.
 - **Vault Health & Knowledge Gaps:** Surfaces zero-hit queries agents searched for, never-read/cold pages, expired pages, orphan pages (0 links), and broken `[[links]]`.
 
 **Interactive Knowledge Graph & Live RRF Explorer**
@@ -189,7 +191,7 @@ agent-manager memory handoff accept [ID]
 
 ### Workspace split (`agent-manager launch`)
 
-Run Claude Code, Antigravity CLI (`agy`), or OpenCode inside tmux with a compact footer split running `agent-manager` attached specifically to that launched session. The launcher preserves your active shell environment and profile (`ACTIVE_PROFILE`, `GIT_SSH_COMMAND`, `AWS_*`, `KUBECONFIG`, `GH_TOKEN`, etc.) inside the new pane/session — overriding or unsetting stale variables inherited from an already-running tmux server without mutating other sessions:
+Run Claude Code, Antigravity CLI (`agy`), OpenCode, or Codex CLI (`codex`) inside tmux with a compact footer split running `agent-manager` attached specifically to that launched session. The launcher preserves your active shell environment and profile (`ACTIVE_PROFILE`, `GIT_SSH_COMMAND`, `AWS_*`, `KUBECONFIG`, `GH_TOKEN`, etc.) inside the new pane/session — overriding or unsetting stale variables inherited from an already-running tmux server without mutating other sessions:
 
 ![Tmux workspace launched with agent-manager showing active agent pane, bottom boxes-only monitor HUD, and live tmux status bar](assets/tmux-workspace.png)
 
@@ -198,6 +200,7 @@ agent-manager launch claude                      # tmux split with live monitor 
 agent-manager launch --memory claude             # ephemeral memory MCP + routing prompt for this session only
 agent-manager launch --memory agy --model gemini-4-neon-high
 agent-manager launch --memory opencode           # injects OPENCODE_CONFIG_CONTENT for this session only
+agent-manager launch --memory codex              # injects ephemeral -c mcp_servers.agent-memory.* overrides for this session only
 agent-manager launch --no-memory claude          # explicitly disable even if enabled_by_default = true in config.toml
 agent-manager launch --dry-run --memory agy      # preview planned tmux commands and memory wiring without side effects
 agent-manager launch -w claude                   # inside tmux: open a new window instead of splitting in place
@@ -241,8 +244,8 @@ Attach `agent-manager` directly in any terminal (`agent-manager --auto`), toggle
 ### Behavior & keyboard shortcuts
 
 - `--auto` resolves symlinks, walks up to the repository root (stopping at `.git` and strictly below `$HOME`), and prioritizes actively running sessions over idle ones.
-- `--source auto` (default) compares the latest Claude Code, Antigravity CLI, and OpenCode sessions for the target project.
-- `--follow` hot-swaps cleanly across session resets (`/clear` in Claude Code, `/new` in Antigravity CLI or OpenCode). Enabled by default under `launch` (disable with `--no-follow`).
+- `--source auto` (default) compares the latest Claude Code, Antigravity CLI, OpenCode, and Codex CLI sessions for the target project.
+- `--follow` hot-swaps cleanly across session resets (`/clear` in Claude Code, `/new` in Antigravity CLI, OpenCode, or Codex CLI). Enabled by default under `launch` (disable with `--no-follow`).
 - `--stats` prints average CPU usage (`getrusage` over wall time) on exit.
 
 | Key | Action |
@@ -274,16 +277,16 @@ agent-manager --headless --duration 10   # text-only monitor summary without a T
 ```
 
 ```text
-usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
-       agent-manager install memory [--agent all|claude|agy|antigravity|opencode] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]
-       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]
-       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode> [--] [AGENT_ARGS...]
+usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode|codex] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]
+       agent-manager install memory [--agent all|claude|agy|antigravity|opencode|codex] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]
+       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode|codex] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]
+       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode|codex> [--] [AGENT_ARGS...]
        agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]
        agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]
        agent-manager tmux-toggle [PANE_ID]
        agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
-       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]
-       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
+       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]
+       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode|codex] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
        agent-manager --help | --version
 ```
 
@@ -320,7 +323,7 @@ Run `agent-manager --help` to see all available `[themes.<name>]` color keys (na
 | **Language & Runtime** | **Rust 1.85+ (Edition 2024)** | Single static-feel native binary, fast startup for hooks/status bar, `0.08%` idle CPU. |
 | **TUI & Terminal Graphics** | **Ratatui 0.30** · **Crossterm 0.29** · **Kitty / iTerm2 Graphics** (+ Unicode half-block fallback) | Flicker-free terminal rendering with HD pixel-art mascots and mouse-resizable panes. |
 | **Memory Search & Telemetry** | **Markdown + YAML frontmatter** · **System `libsqlite3` via direct `libc` FFI** (WAL + **FTS5 BM25** + **RRF `k = 60`**) | Human-readable vault with sub-millisecond hybrid search and zero external database crates. |
-| **Agent Integration** | **MCP over stdio (JSON-RPC 2.0)** · **Passive CLI Hooks** (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`) | Works natively across Claude Code, Antigravity CLI (`agy`), and OpenCode with zero background daemon. |
+| **Agent Integration** | **MCP over stdio (JSON-RPC 2.0)** · **Passive CLI Hooks** (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`) | Works natively across Claude Code, Antigravity CLI (`agy`), OpenCode, and Codex CLI with zero background daemon. |
 | **Loopback Web UI** | **Stdlib `std::net::TcpListener` HTTP/1.1** · **Embedded offline SPA** (vanilla HTML/CSS/SVG/JS) | Zero HTTP/web crates, zero external CDNs, strictly read-only (`GET`/`HEAD`) on `127.0.0.1`. |
 | **Terminal Multiplexer** | **`tmux`** (`launch`, `tmux-toggle`, `tmux-popup`, `tmux-status`) | Clean profile-preserving splits, floating overlays, and 1-line status bar telemetry. |
 | **Serialization & Config** | **Serde** · **`serde_json`** · **`toml`** · **`chrono`** | Safe JSON config merging for agent settings, strict TOML themes, and ISO-8601 timestamps. |
@@ -332,7 +335,7 @@ Run `agent-manager --help` to see all available `[themes.<name>]` color keys (na
 
 ### Rules that do not bend
 
-- **Strictly read-only over agent transcripts and runtime data.** The monitor and launcher never create, modify, or delete anything under `~/.claude`, `~/.gemini/antigravity-cli`, or `~/.local/share/opencode` (and never open Antigravity's SQLite WAL databases). Enforced by static source audits and runtime non-interference tests. User-level agent config files are edited exclusively when explicitly invoked via `agent-manager install memory` / `uninstall memory`.
+- **Strictly read-only over agent transcripts and runtime data.** The monitor and launcher never create, modify, or delete anything under `~/.claude`, `~/.gemini/antigravity-cli`, `~/.local/share/opencode`, or `~/.codex` (and never open Antigravity's or Codex's SQLite WAL databases). Enforced by static source audits and runtime non-interference tests. User-level agent config files are edited exclusively when explicitly invoked via `agent-manager install memory` / `uninstall memory`.
 - **Zero outbound network access.** `monitor-domain`, `monitor`, `memory`, and `cli` have zero network crates and no `std::net` (verified statically and at runtime under `sandbox-exec (deny network*)`). The optional `memory-web` dashboard lives in its own isolated crate binding strictly to loopback `127.0.0.1` using only `std::net::TcpListener` with zero external HTTP/network crates.
 - **No invented progress / missing fields stay unknown.** Shape and text always carry state (`◉`, `●`, `○`, `✕`, `?`); color reinforces state but is never its sole carrier.
 - **Accurate token accounting.** Deduplicates repeated `message.id` usage entries instead of double-counting streaming lines.

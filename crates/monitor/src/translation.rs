@@ -5,11 +5,13 @@
 //! they are expected input, and become a counter.
 
 pub mod antigravity;
+pub mod codex;
 
 use crate::summary::summarize;
 use crate::translation::antigravity::{
     AntigravityContext, AntigravitySignal, AntigravityTranslator,
 };
+use crate::translation::codex::{CodexContext, CodexSignal, CodexTranslator};
 use chrono::{DateTime, Utc};
 use monitor_domain::{
     AgentId, Event, MessageId, SessionColor, SessionId, SessionPlatform, Tokens, ToolUseId,
@@ -23,6 +25,7 @@ pub enum SourceKind {
     Claude,
     Antigravity,
     OpenCode,
+    Codex,
 }
 
 /// Format-dispatched stateful translator used by [`crate::reader::IncrementalReader`].
@@ -30,6 +33,7 @@ pub enum SourceKind {
 pub enum FormatTranslator {
     Claude(Translator),
     Antigravity(AntigravityTranslator),
+    Codex(CodexTranslator),
 }
 
 impl FormatTranslator {
@@ -41,6 +45,10 @@ impl FormatTranslator {
         Self::Antigravity(AntigravityTranslator::new(context))
     }
 
+    pub fn codex(context: CodexContext) -> Self {
+        Self::Codex(CodexTranslator::new(context))
+    }
+
     pub fn fresh_same_kind(&self) -> Self {
         match self {
             Self::Claude(_) => Self::Claude(Translator::new()),
@@ -48,6 +56,7 @@ impl FormatTranslator {
                 // Recreate with the same session context on file restart.
                 t.context_clone(),
             )),
+            Self::Codex(t) => Self::Codex(CodexTranslator::new(t.context_clone())),
         }
     }
 
@@ -55,6 +64,7 @@ impl FormatTranslator {
         match self {
             Self::Claude(t) => t.unrecognized,
             Self::Antigravity(t) => t.unrecognized,
+            Self::Codex(t) => t.unrecognized,
         }
     }
 
@@ -62,15 +72,20 @@ impl FormatTranslator {
         match self {
             Self::Claude(t) => t.malformed,
             Self::Antigravity(t) => t.malformed,
+            Self::Codex(t) => t.malformed,
         }
     }
 
-    pub fn feed(&mut self, line: &str) -> (Vec<Event>, Vec<AntigravitySignal>) {
+    pub fn feed(&mut self, line: &str) -> (Vec<Event>, Vec<AntigravitySignal>, Vec<CodexSignal>) {
         match self {
-            Self::Claude(t) => (t.feed(line), Vec::new()),
+            Self::Claude(t) => (t.feed(line), Vec::new(), Vec::new()),
             Self::Antigravity(t) => {
                 let out = t.feed(line);
-                (out.events, out.signals)
+                (out.events, out.signals, Vec::new())
+            }
+            Self::Codex(t) => {
+                let out = t.feed(line);
+                (out.events, Vec::new(), out.signals)
             }
         }
     }

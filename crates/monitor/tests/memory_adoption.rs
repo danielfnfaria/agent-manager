@@ -2,7 +2,9 @@
 //! Claude Code, Antigravity CLI, and OpenCode session fixtures.
 
 use libc::{c_char, c_int, c_void};
-use monitor::memory_adoption::{classify_memory_tool, scan_memory_adoption};
+use monitor::memory_adoption::{
+    classify_memory_tool, scan_memory_adoption, scan_memory_adoption_all,
+};
 use serde_json::json;
 use std::ffi::CString;
 use std::fs;
@@ -319,4 +321,117 @@ fn scans_real_antigravity_cli_snake_case_tool_calls_with_json_quoted_args() {
     assert_eq!(sess.memory_calls.search, 1);
     assert_eq!(sess.memory_calls.handoff, 1);
     assert_eq!(sess.memory_calls.total, 3);
+}
+
+#[test]
+fn scans_codex_sessions_and_excludes_subagent_rollouts() {
+    let tmp = TempDir::new("codex-adoption");
+    let codex_root = tmp.path().join("codex");
+    let day_dir = codex_root.join("sessions/2026/12/14");
+    fs::create_dir_all(&day_dir).unwrap();
+
+    // 1. Root Codex session invoking memory_brief + memory_search.
+    let sess_used = [
+        json!({
+            "timestamp": "2026-12-14T13:48:46.834Z",
+            "type": "session_meta",
+            "payload": {
+                "id": "codex-used-1",
+                "session_id": "codex-used-1",
+                "cwd": "/tmp/demo-proj",
+                "source": "cli",
+                "thread_source": "user"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-14T13:49:00.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "memory_brief",
+                "namespace": "mcp__agent-memory",
+                "call_id": "c1",
+                "arguments": "{}"
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-14T13:49:05.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "mcp__agent-memory__memory_search",
+                "call_id": "c2",
+                "arguments": "{\"query\":\"codex\"}"
+            }
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    fs::write(
+        day_dir.join("rollout-2026-12-14T10-48-46-codex-used-1.jsonl"),
+        sess_used,
+    )
+    .unwrap();
+
+    // 2. Root Codex session without memory usage.
+    let sess_unused = json!({
+        "timestamp": "2026-12-14T13:50:00.000Z",
+        "type": "session_meta",
+        "payload": {
+            "id": "codex-unused-2",
+            "session_id": "codex-unused-2",
+            "cwd": "/tmp/demo-proj",
+            "source": "cli",
+            "thread_source": "user"
+        }
+    })
+    .to_string();
+    fs::write(
+        day_dir.join("rollout-2026-12-14T10-50-00-codex-unused-2.jsonl"),
+        sess_unused,
+    )
+    .unwrap();
+
+    // 3. Subagent rollout must be ignored in session adoption counts.
+    let subagent = json!({
+        "timestamp": "2026-12-14T13:49:10.000Z",
+        "type": "session_meta",
+        "payload": {
+            "id": "codex-sub-3",
+            "session_id": "codex-used-1",
+            "cwd": "/tmp/demo-proj",
+            "thread_source": "subagent"
+        }
+    })
+    .to_string();
+    fs::write(
+        day_dir.join("rollout-2026-12-14T10-49-10-codex-sub-3.jsonl"),
+        subagent,
+    )
+    .unwrap();
+
+    let report = scan_memory_adoption_all(None, None, None, Some(&codex_root), 30, 50);
+    assert_eq!(report.sessions_scanned, 2);
+    assert_eq!(report.sessions_using_memory, 1);
+    assert_eq!(report.adoption_rate_pct, Some(50.0));
+
+    let codex_summary = report
+        .by_platform
+        .iter()
+        .find(|p| p.platform == "codex")
+        .expect("codex platform summary");
+    assert_eq!(codex_summary.sessions_scanned, 2);
+    assert_eq!(codex_summary.sessions_using_memory, 1);
+    assert_eq!(codex_summary.total_memory_calls, 2);
+
+    let used = report
+        .sessions
+        .iter()
+        .find(|s| s.session_id == "codex-used-1")
+        .unwrap();
+    assert!(used.used_memory);
+    assert_eq!(used.memory_calls.brief, 1);
+    assert_eq!(used.memory_calls.search, 1);
 }

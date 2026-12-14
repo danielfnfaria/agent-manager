@@ -184,8 +184,9 @@ fn parse_source_with_usage(text: &str, usage: &str) -> Result<SourceChoice, Stri
         "claude" => Ok(SourceChoice::Claude),
         "antigravity" | "agy" => Ok(SourceChoice::Antigravity),
         "opencode" => Ok(SourceChoice::OpenCode),
+        "codex" => Ok(SourceChoice::Codex),
         _ => Err(format!(
-            "invalid --source: {text} (expected auto, claude, antigravity, or opencode)\n{usage}"
+            "invalid --source: {text} (expected auto, claude, antigravity, opencode, or codex)\n{usage}"
         )),
     }
 }

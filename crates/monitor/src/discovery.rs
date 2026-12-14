@@ -3,12 +3,17 @@
 //! Supports both Claude Code (`~/.claude`) and Antigravity CLI (`~/.gemini/antigravity-cli`).
 //! Roots are parameters so tests pass fixture trees without touching `$HOME`.
 
+use crate::nodes_codex::{
+    find_new_codex_session, is_codex_rollout_path, list_codex_session_ids, read_codex_session_meta,
+    resolve_codex,
+};
 use crate::opencode::{
     find_new_opencode_session, is_sqlite_file, list_opencode_session_ids, opencode_db_path,
     resolve_opencode,
 };
 use crate::translation::SourceKind;
 use crate::translation::antigravity::is_valid_id;
+use crate::translation::codex::parse_codex_rollout_filename_id;
 use chrono::{DateTime, Utc};
 use monitor_domain::{SessionId, SessionPlatform};
 use serde_json::Value;
@@ -35,6 +40,7 @@ pub enum SourceChoice {
     Claude,
     Antigravity,
     OpenCode,
+    Codex,
 }
 
 impl SourceChoice {
@@ -44,6 +50,7 @@ impl SourceChoice {
             SourceKind::Claude => Self::Claude,
             SourceKind::Antigravity => Self::Antigravity,
             SourceKind::OpenCode => Self::OpenCode,
+            SourceKind::Codex => Self::Codex,
         }
     }
 
@@ -53,6 +60,7 @@ impl SourceChoice {
             SessionPlatform::ClaudeCode => Self::Claude,
             SessionPlatform::Antigravity => Self::Antigravity,
             SessionPlatform::OpenCode => Self::OpenCode,
+            SessionPlatform::Codex => Self::Codex,
         }
     }
 }
@@ -209,6 +217,16 @@ pub fn detect_format_of_file(path: &Path) -> SourceKind {
                     }
                     if matches!(
                         kind,
+                        "session_meta"
+                            | "turn_context"
+                            | "token_usage_record"
+                            | "event_msg"
+                            | "response_item"
+                    ) {
+                        return SourceKind::Codex;
+                    }
+                    if matches!(
+                        kind,
                         "user"
                             | "assistant"
                             | "system"
@@ -229,6 +247,8 @@ pub fn detect_format_of_file(path: &Path) -> SourceKind {
     }
     if antigravity_parts_from_transcript(path).is_some() {
         SourceKind::Antigravity
+    } else if is_codex_rollout_path(path) {
+        SourceKind::Codex
     } else {
         SourceKind::Claude
     }
@@ -251,6 +271,7 @@ pub fn resolve_with_root(
         SourceChoice::Claude => resolve_claude(root, request),
         SourceChoice::Antigravity => resolve_antigravity(root, request),
         SourceChoice::OpenCode => resolve_opencode(root, request),
+        SourceChoice::Codex => resolve_codex(root, request),
         SourceChoice::Auto => {
             if let Some(file) = request.file.as_deref() {
                 return resolve_explicit_file(file, request, SourceChoice::Auto, Some(root));
@@ -258,11 +279,13 @@ pub fn resolve_with_root(
             let has_claude = root.join("projects").is_dir();
             let has_agy = root.join("brain").is_dir() || root.join("history.jsonl").is_file();
             let has_opencode = opencode_db_path(root).is_file();
-            if has_claude || has_agy || has_opencode {
-                resolve_all(
+            let has_codex = root.join("sessions").is_dir();
+            if has_claude || has_agy || has_opencode || has_codex {
+                resolve_all_sources(
                     has_claude.then_some(root),
                     has_agy.then_some(root),
                     has_opencode.then_some(root),
+                    has_codex.then_some(root),
                     SourceChoice::Auto,
                     request,
                 )
@@ -293,6 +316,26 @@ pub fn resolve_all(
     choice: SourceChoice,
     request: &Request,
 ) -> Result<ChosenSession, DiscoveryError> {
+    resolve_all_sources(
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        None,
+        choice,
+        request,
+    )
+}
+
+/// Resolves a session across optional Claude Code, Antigravity CLI, OpenCode,
+/// and Codex CLI roots according to `choice`.
+pub fn resolve_all_sources(
+    claude_root: Option<&Path>,
+    antigravity_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    codex_root: Option<&Path>,
+    choice: SourceChoice,
+    request: &Request,
+) -> Result<ChosenSession, DiscoveryError> {
     if let Some(file) = request.file.as_deref() {
         return resolve_explicit_file(file, request, choice, antigravity_root);
     }
@@ -315,11 +358,18 @@ pub fn resolve_all(
                 searched: PathBuf::from(".local/share/opencode/opencode.db"),
             }),
         },
+        SourceChoice::Codex => match codex_root {
+            Some(r) => resolve_codex(r, request),
+            None => Err(DiscoveryError::NoSession {
+                searched: PathBuf::from(".codex/sessions"),
+            }),
+        },
         SourceChoice::Auto => {
             let results = [
                 claude_root.map(|r| resolve_claude(r, request)),
                 antigravity_root.map(|r| resolve_antigravity(r, request)),
                 opencode_root.map(|r| resolve_opencode(r, request)),
+                codex_root.map(|r| resolve_codex(r, request)),
             ];
             let mut best: Option<(ChosenSession, Option<SystemTime>)> = None;
             let mut first_perm: Option<DiscoveryError> = None;
@@ -357,7 +407,7 @@ pub fn resolve_all(
             }
             Err(combined_err.unwrap_or_else(|| DiscoveryError::NoSession {
                 searched: PathBuf::from(
-                    ".claude / .gemini/antigravity-cli / .local/share/opencode",
+                    ".claude / .gemini/antigravity-cli / .local/share/opencode / .codex",
                 ),
             }))
         }
@@ -421,6 +471,7 @@ fn resolve_explicit_file(
         SourceChoice::Claude => SourceKind::Claude,
         SourceChoice::Antigravity => SourceKind::Antigravity,
         SourceChoice::OpenCode => SourceKind::OpenCode,
+        SourceChoice::Codex => SourceKind::Codex,
     };
     if source == SourceKind::OpenCode {
         let parent = file.parent().unwrap_or_else(|| Path::new("."));
@@ -438,6 +489,20 @@ fn resolve_explicit_file(
             let dir = antigravity_root.and_then(|r| lookup_workspace_for_session(r, id.as_str()));
             (id, dir)
         }
+    } else if source == SourceKind::Codex {
+        let meta = read_codex_session_meta(file);
+        let id = meta
+            .as_ref()
+            .map(|m| SessionId::new(m.id.clone()))
+            .or_else(|| {
+                file.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(parse_codex_rollout_filename_id)
+                    .map(SessionId::new)
+            })
+            .unwrap_or_else(|| session_of_file(file));
+        let dir = meta.and_then(|m| m.cwd);
+        (id, dir)
     } else {
         (session_of_file(file), None)
     };
@@ -920,6 +985,26 @@ pub fn snapshot_session_ids(
     choice: SourceChoice,
     project_dir: &Path,
 ) -> Vec<String> {
+    snapshot_session_ids_sources(
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        None,
+        choice,
+        project_dir,
+    )
+}
+
+/// Snapshots existing session IDs across Claude Code, Antigravity CLI, OpenCode,
+/// and Codex CLI roots for `(choice, project_dir)`.
+pub fn snapshot_session_ids_sources(
+    claude_root: Option<&Path>,
+    antigravity_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    codex_root: Option<&Path>,
+    choice: SourceChoice,
+    project_dir: &Path,
+) -> Vec<String> {
     match choice {
         SourceChoice::Claude => {
             let Some(root) = claude_root else {
@@ -967,6 +1052,12 @@ pub fn snapshot_session_ids(
             };
             list_opencode_session_ids(root, project_dir).unwrap_or_default()
         }
+        SourceChoice::Codex => {
+            let Some(root) = codex_root else {
+                return Vec::new();
+            };
+            list_codex_session_ids(root, project_dir)
+        }
         SourceChoice::Auto => {
             let mut combined = Vec::new();
             let mut seen = HashSet::new();
@@ -974,11 +1065,13 @@ pub fn snapshot_session_ids(
                 SourceChoice::Claude,
                 SourceChoice::Antigravity,
                 SourceChoice::OpenCode,
+                SourceChoice::Codex,
             ] {
-                for id in snapshot_session_ids(
+                for id in snapshot_session_ids_sources(
                     claude_root,
                     antigravity_root,
                     opencode_root,
+                    codex_root,
                     src,
                     project_dir,
                 ) {
@@ -1160,31 +1253,44 @@ pub fn try_resolve_waiting_with_root(
         };
     }
     match choice {
-        SourceChoice::Claude => try_resolve_waiting_all(
+        SourceChoice::Claude => try_resolve_waiting_sources(
             Some(root),
+            None,
             None,
             None,
             SourceChoice::Claude,
             request,
             filter,
         ),
-        SourceChoice::Antigravity => try_resolve_waiting_all(
+        SourceChoice::Antigravity => try_resolve_waiting_sources(
             None,
             Some(root),
+            None,
             None,
             SourceChoice::Antigravity,
             request,
             filter,
         ),
-        SourceChoice::OpenCode => try_resolve_waiting_all(
+        SourceChoice::OpenCode => try_resolve_waiting_sources(
             None,
             None,
             Some(root),
+            None,
             SourceChoice::OpenCode,
             request,
             filter,
         ),
-        SourceChoice::Auto => try_resolve_waiting_all(
+        SourceChoice::Codex => try_resolve_waiting_sources(
+            None,
+            None,
+            None,
+            Some(root),
+            SourceChoice::Codex,
+            request,
+            filter,
+        ),
+        SourceChoice::Auto => try_resolve_waiting_sources(
+            Some(root),
             Some(root),
             Some(root),
             Some(root),
@@ -1197,13 +1303,6 @@ pub fn try_resolve_waiting_with_root(
 
 /// Non-failing poll helper for waiting mode across optional Claude, Antigravity,
 /// and OpenCode roots.
-///
-/// - When `filter.wait_new` is `false` (`--wait`), polls normal resolution (e.g.
-///   pre-assigned `--session <id>` or latest project session) and returns `Ok(None)`
-///   until the transcript appears on disk.
-/// - When `filter.wait_new` is `true` (`--wait-new`), polls for a session matching
-///   the project directory whose ID is not in `filter.exclude_sessions` and whose
-///   timestamp satisfies `filter.after_ms`.
 pub fn try_resolve_waiting_all(
     claude_root: Option<&Path>,
     antigravity_root: Option<&Path>,
@@ -1212,11 +1311,34 @@ pub fn try_resolve_waiting_all(
     request: &Request,
     filter: &WaitFilter,
 ) -> Result<Option<ChosenSession>, DiscoveryError> {
+    try_resolve_waiting_sources(
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        None,
+        choice,
+        request,
+        filter,
+    )
+}
+
+/// Non-failing poll helper for waiting mode across optional Claude, Antigravity,
+/// OpenCode, and Codex roots.
+pub fn try_resolve_waiting_sources(
+    claude_root: Option<&Path>,
+    antigravity_root: Option<&Path>,
+    opencode_root: Option<&Path>,
+    codex_root: Option<&Path>,
+    choice: SourceChoice,
+    request: &Request,
+    filter: &WaitFilter,
+) -> Result<Option<ChosenSession>, DiscoveryError> {
     if !filter.wait_new {
-        return match resolve_all(
+        return match resolve_all_sources(
             claude_root,
             antigravity_root,
             opencode_root,
+            codex_root,
             choice,
             request,
         ) {
@@ -1245,6 +1367,10 @@ pub fn try_resolve_waiting_all(
             }
             None => Ok(None),
         },
+        SourceChoice::Codex => match codex_root {
+            Some(r) => Ok(find_new_codex_session(r, target_dir, filter)?.map(|(c, _)| c)),
+            None => Ok(None),
+        },
         SourceChoice::Auto => {
             let mut best: Option<(ChosenSession, SystemTime)> = None;
             if let Some(r) = claude_root {
@@ -1267,6 +1393,13 @@ pub fn try_resolve_waiting_all(
                     &filter.exclude_sessions,
                 )? {
                     let mtime = file_mtime(&c.path).unwrap_or(UNIX_EPOCH);
+                    if best.as_ref().is_none_or(|(_, bm)| mtime > *bm) {
+                        best = Some((c, mtime));
+                    }
+                }
+            }
+            if let Some(r) = codex_root {
+                if let Some((c, mtime)) = find_new_codex_session(r, target_dir, filter)? {
                     if best.as_ref().is_none_or(|(_, bm)| mtime > *bm) {
                         best = Some((c, mtime));
                     }
@@ -1301,6 +1434,7 @@ pub struct FollowTracker {
     claude_root: Option<PathBuf>,
     antigravity_root: Option<PathBuf>,
     opencode_root: Option<PathBuf>,
+    codex_root: Option<PathBuf>,
     source: SourceChoice,
     project_dir: PathBuf,
     seen_sessions: HashSet<String>,
@@ -1313,6 +1447,7 @@ pub struct FollowTrackerConfig {
     pub claude_root: Option<PathBuf>,
     pub antigravity_root: Option<PathBuf>,
     pub opencode_root: Option<PathBuf>,
+    pub codex_root: Option<PathBuf>,
     pub source: SourceChoice,
     pub project_dir: PathBuf,
     pub initial_excludes: Vec<String>,
@@ -1325,10 +1460,11 @@ impl FollowTracker {
     /// session IDs for `(source, project_dir)` alongside `initial_excludes` and
     /// `initial_session_id`.
     pub fn from_config(config: FollowTrackerConfig) -> Self {
-        let mut seen_sessions: HashSet<String> = snapshot_session_ids(
+        let mut seen_sessions: HashSet<String> = snapshot_session_ids_sources(
             config.claude_root.as_deref(),
             config.antigravity_root.as_deref(),
             config.opencode_root.as_deref(),
+            config.codex_root.as_deref(),
             config.source,
             &config.project_dir,
         )
@@ -1348,6 +1484,7 @@ impl FollowTracker {
             claude_root: config.claude_root,
             antigravity_root: config.antigravity_root,
             opencode_root: config.opencode_root,
+            codex_root: config.codex_root,
             source: config.source,
             project_dir: config.project_dir,
             seen_sessions,
@@ -1368,10 +1505,38 @@ impl FollowTracker {
         initial_session_id: Option<&str>,
         now_ms: u64,
     ) -> Self {
+        Self::new_sources(
+            claude_root,
+            antigravity_root,
+            opencode_root,
+            None,
+            source,
+            project_dir,
+            initial_excludes,
+            initial_session_id,
+            now_ms,
+        )
+    }
+
+    /// Creates a new read-only tracker covering Claude Code, Antigravity CLI,
+    /// OpenCode, and Codex CLI roots.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_sources(
+        claude_root: Option<PathBuf>,
+        antigravity_root: Option<PathBuf>,
+        opencode_root: Option<PathBuf>,
+        codex_root: Option<PathBuf>,
+        source: SourceChoice,
+        project_dir: PathBuf,
+        initial_excludes: &[String],
+        initial_session_id: Option<&str>,
+        now_ms: u64,
+    ) -> Self {
         Self::from_config(FollowTrackerConfig {
             claude_root,
             antigravity_root,
             opencode_root,
+            codex_root,
             source,
             project_dir,
             initial_excludes: initial_excludes.to_vec(),
@@ -1443,10 +1608,11 @@ impl FollowTracker {
             after_ms: i64::try_from(self.after_ms).ok(),
             exclude_sessions: self.seen_sessions.clone(),
         };
-        let found = try_resolve_waiting_all(
+        let found = try_resolve_waiting_sources(
             self.claude_root.as_deref(),
             self.antigravity_root.as_deref(),
             self.opencode_root.as_deref(),
+            self.codex_root.as_deref(),
             self.source,
             &request,
             &filter,

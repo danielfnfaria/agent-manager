@@ -130,7 +130,7 @@ pub fn run_hook_session_start(
 /// Formats the agent-specific `SessionStart` stdout JSON envelope.
 pub fn format_session_start_output(agent: InstallAgent, briefing_markdown: &str) -> String {
     let payload = match agent {
-        InstallAgent::Claude => json!({
+        InstallAgent::Claude | InstallAgent::Codex => json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": briefing_markdown

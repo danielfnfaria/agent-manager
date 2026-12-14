@@ -44,18 +44,20 @@ pub enum InstallAgent {
     Claude,
     Antigravity,
     OpenCode,
+    Codex,
 }
 
 impl InstallAgent {
     /// All supported agents in canonical display order.
-    pub const ALL: [Self; 3] = [Self::Claude, Self::Antigravity, Self::OpenCode];
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Antigravity, Self::OpenCode, Self::Codex];
 
-    /// Parses an agent selector (`claude`, `agy`, `antigravity`, `opencode`).
+    /// Parses an agent selector (`claude`, `agy`, `antigravity`, `opencode`, `codex`).
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "claude" => Some(Self::Claude),
             "agy" | "antigravity" => Some(Self::Antigravity),
             "opencode" => Some(Self::OpenCode),
+            "codex" => Some(Self::Codex),
             _ => None,
         }
     }
@@ -66,6 +68,7 @@ impl InstallAgent {
             Self::Claude => "claude",
             Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
+            Self::Codex => "codex",
         }
     }
 
@@ -75,6 +78,7 @@ impl InstallAgent {
             Self::Claude => "Claude Code",
             Self::Antigravity => "Antigravity CLI",
             Self::OpenCode => "OpenCode",
+            Self::Codex => "Codex CLI",
         }
     }
 }
@@ -149,6 +153,7 @@ pub fn agent_mcp_config_path(
         InstallAgent::OpenCode => {
             opencode_config_dir(home_dir, xdg_config_home).join("opencode.json")
         }
+        InstallAgent::Codex => home_dir.join(".codex").join("config.toml"),
     }
 }
 
@@ -167,6 +172,7 @@ pub fn agent_permissions_path(
         InstallAgent::OpenCode => {
             opencode_config_dir(home_dir, xdg_config_home).join("opencode.json")
         }
+        InstallAgent::Codex => home_dir.join(".codex").join("config.toml"),
     }
 }
 
@@ -182,6 +188,7 @@ pub fn agent_rules_path(
             .join("rules")
             .join("AGENTS.md"),
         InstallAgent::OpenCode => opencode_config_dir(home_dir, xdg_config_home).join("AGENTS.md"),
+        InstallAgent::Codex => home_dir.join(".codex").join("AGENTS.md"),
     }
 }
 
@@ -192,6 +199,7 @@ pub fn agent_hooks_path(agent: InstallAgent, home_dir: &Path) -> Option<PathBuf>
         InstallAgent::Claude => Some(home_dir.join(".claude").join("settings.json")),
         InstallAgent::Antigravity => Some(agy_rules_plugin_dir(home_dir).join("hooks.json")),
         InstallAgent::OpenCode => None,
+        InstallAgent::Codex => Some(home_dir.join(".codex").join("hooks.json")),
     }
 }
 
@@ -225,12 +233,22 @@ pub fn is_agent_memory_installed(
     let Ok(raw) = fs::read_to_string(&path) else {
         return false;
     };
+    if agent == InstallAgent::Codex {
+        let Ok(table) = toml::from_str::<toml::Table>(&raw) else {
+            return false;
+        };
+        return table
+            .get("mcp_servers")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|servers| servers.contains_key(MCP_SERVER_KEY));
+    }
     let Ok(Value::Object(root)) = serde_json::from_str::<Value>(&raw) else {
         return false;
     };
     let container_key = match agent {
         InstallAgent::Claude | InstallAgent::Antigravity => "mcpServers",
         InstallAgent::OpenCode => "mcp",
+        InstallAgent::Codex => unreachable!(),
     };
     root.get(container_key)
         .and_then(Value::as_object)
@@ -276,6 +294,14 @@ fn install_mcp_and_permissions(
                 opts.dry_run,
             )?);
         }
+        InstallAgent::Codex => {
+            changes.push(apply_codex_config_upsert(
+                &mcp_path,
+                &opts.bin_path,
+                opts.vault_dir.as_deref(),
+                opts.dry_run,
+            )?);
+        }
         InstallAgent::Claude | InstallAgent::Antigravity => {
             changes.push(apply_json_upsert(
                 agent,
@@ -308,7 +334,7 @@ fn install_agent_rules(
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
     match agent {
-        InstallAgent::Claude | InstallAgent::OpenCode => {
+        InstallAgent::Claude | InstallAgent::OpenCode | InstallAgent::Codex => {
             let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
             changes.push(apply_managed_markdown_upsert(
                 agent,
@@ -344,6 +370,14 @@ fn install_agent_hooks(
     match agent {
         InstallAgent::Claude => {
             changes.push(apply_claude_hooks_upsert(
+                &hooks_path,
+                &opts.bin_path,
+                opts.vault_dir.as_deref(),
+                opts.dry_run,
+            )?);
+        }
+        InstallAgent::Codex => {
+            changes.push(apply_codex_hooks_upsert(
                 &hooks_path,
                 &opts.bin_path,
                 opts.vault_dir.as_deref(),
@@ -438,6 +472,9 @@ fn uninstall_mcp_and_permissions(
                 opts.dry_run,
             )?);
         }
+        InstallAgent::Codex => {
+            changes.push(apply_codex_config_remove(&mcp_path, opts.dry_run)?);
+        }
         InstallAgent::Claude | InstallAgent::Antigravity => {
             changes.push(apply_json_remove(
                 agent,
@@ -474,6 +511,9 @@ fn uninstall_agent_hooks(
         InstallAgent::Claude => {
             changes.push(apply_claude_hooks_remove(&hooks_path, opts.dry_run)?);
         }
+        InstallAgent::Codex => {
+            changes.push(apply_codex_hooks_remove(&hooks_path, opts.dry_run)?);
+        }
         InstallAgent::Antigravity => {
             let change = if hooks_path.exists() {
                 if !opts.dry_run {
@@ -507,7 +547,7 @@ fn uninstall_agent_rules(
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
     match agent {
-        InstallAgent::Claude | InstallAgent::OpenCode => {
+        InstallAgent::Claude | InstallAgent::OpenCode | InstallAgent::Codex => {
             let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
             changes.push(apply_managed_markdown_remove(
                 agent,
@@ -582,7 +622,7 @@ fn allow_rule_for_agent(agent: InstallAgent) -> &'static str {
     match agent {
         InstallAgent::Claude => CLAUDE_ALLOW_RULE,
         InstallAgent::Antigravity => AGY_ALLOW_RULE,
-        InstallAgent::OpenCode => OPENCODE_PERMISSION_KEY,
+        InstallAgent::OpenCode | InstallAgent::Codex => OPENCODE_PERMISSION_KEY,
     }
 }
 
@@ -621,6 +661,13 @@ fn build_mcp_entry(
                 }),
             )
         }
+        InstallAgent::Codex => (
+            "mcp_servers",
+            json!({
+                "command": bin_path.to_string_lossy(),
+                "args": args,
+            }),
+        ),
     }
 }
 
@@ -1537,4 +1584,350 @@ fn apply_claude_hooks_remove(path: &Path, dry_run: bool) -> Result<FileChange, S
             }
         },
     )
+}
+
+fn build_codex_mcp_toml_entry(bin_path: &Path, vault_dir: Option<&Path>) -> toml::Table {
+    let args = mcp_global_args(vault_dir, InstallAgent::Codex.as_str());
+    let mut entry = toml::Table::new();
+    entry.insert(
+        "command".to_owned(),
+        toml::Value::String(bin_path.to_string_lossy().into_owned()),
+    );
+    entry.insert(
+        "args".to_owned(),
+        toml::Value::Array(args.into_iter().map(toml::Value::String).collect()),
+    );
+    entry
+}
+
+fn apply_codex_config_upsert(
+    path: &Path,
+    bin_path: &Path,
+    vault_dir: Option<&Path>,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    let mut root: toml::Table = match &existing {
+        None => toml::Table::new(),
+        Some(raw) if raw.trim().is_empty() => toml::Table::new(),
+        Some(raw) => toml::from_str::<toml::Table>(raw)
+            .map_err(|e| format!("failed to parse existing TOML '{}': {e}", path.display()))?,
+    };
+
+    let servers_val = root
+        .entry("mcp_servers".to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let Some(servers) = servers_val.as_table_mut() else {
+        return Err(format!(
+            "expected 'mcp_servers' to be a TOML table in '{}', refusing to overwrite",
+            path.display()
+        ));
+    };
+
+    let expected = toml::Value::Table(build_codex_mcp_toml_entry(bin_path, vault_dir));
+    if servers.get(MCP_SERVER_KEY) == Some(&expected) {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("mcp_servers.{MCP_SERVER_KEY} already up to date"),
+        });
+    }
+
+    servers.insert(MCP_SERVER_KEY.to_owned(), expected);
+    let rendered = toml::to_string_pretty(&root)
+        .map_err(|e| format!("failed to serialize TOML for '{}': {e}", path.display()))?;
+    let rendered = if rendered.ends_with('\n') {
+        rendered
+    } else {
+        rendered + "\n"
+    };
+
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent: InstallAgent::Codex,
+        path: path.to_path_buf(),
+        kind,
+        detail: format!("registered stdio MCP server mcp_servers.{MCP_SERVER_KEY}"),
+    })
+}
+
+fn apply_codex_config_remove(path: &Path, dry_run: bool) -> Result<FileChange, String> {
+    let Some(raw) = read_optional_file(path)? else {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "config file not present".to_owned(),
+        });
+    };
+    if raw.trim().is_empty() {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("mcp_servers.{MCP_SERVER_KEY} not present"),
+        });
+    }
+
+    let mut root = toml::from_str::<toml::Table>(&raw)
+        .map_err(|e| format!("failed to parse existing TOML '{}': {e}", path.display()))?;
+
+    let mut removed = false;
+    let mut remove_empty_servers = false;
+    if let Some(servers) = root
+        .get_mut("mcp_servers")
+        .and_then(toml::Value::as_table_mut)
+    {
+        if servers.remove(MCP_SERVER_KEY).is_some() {
+            removed = true;
+            remove_empty_servers = servers.is_empty();
+        }
+    }
+    if remove_empty_servers {
+        root.remove("mcp_servers");
+    }
+
+    if !removed {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: format!("mcp_servers.{MCP_SERVER_KEY} not present"),
+        });
+    }
+
+    let rendered = toml::to_string_pretty(&root)
+        .map_err(|e| format!("failed to serialize TOML for '{}': {e}", path.display()))?;
+    let rendered = if rendered.is_empty() || rendered.ends_with('\n') {
+        rendered
+    } else {
+        rendered + "\n"
+    };
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent: InstallAgent::Codex,
+        path: path.to_path_buf(),
+        kind: FileChangeKind::Updated,
+        detail: format!("removed mcp_servers.{MCP_SERVER_KEY}"),
+    })
+}
+
+fn is_managed_codex_hook_handler(handler: &Value) -> bool {
+    handler
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|cmd| cmd.contains(HOOK_COMMAND_MARKER) && cmd.contains("--agent codex"))
+}
+
+fn is_managed_codex_hook_group(group: &Value) -> bool {
+    group
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty() && arr.iter().all(is_managed_codex_hook_handler))
+}
+
+fn codex_managed_hook_specs(
+    bin_path: &Path,
+    vault_dir: Option<&Path>,
+) -> [(&'static str, Value); 2] {
+    let mk = |cmd: String| {
+        json!({
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": cmd,
+                    "timeout": HOOK_TIMEOUT_SECS
+                }
+            ]
+        })
+    };
+    [
+        (
+            "SessionStart",
+            mk(build_hook_command(
+                bin_path,
+                vault_dir,
+                "session-start",
+                InstallAgent::Codex,
+                None,
+            )),
+        ),
+        (
+            "Stop",
+            mk(build_hook_command(
+                bin_path,
+                vault_dir,
+                "capture",
+                InstallAgent::Codex,
+                Some("stop"),
+            )),
+        ),
+    ]
+}
+
+fn apply_codex_hooks_upsert(
+    path: &Path,
+    bin_path: &Path,
+    vault_dir: Option<&Path>,
+    dry_run: bool,
+) -> Result<FileChange, String> {
+    let existing = read_optional_file(path)?;
+    let mut root = parse_optional_json_object(existing.as_deref(), path)?;
+
+    let hooks_val = root
+        .entry("hooks".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(hooks_obj) = hooks_val.as_object_mut() else {
+        return Err(format!(
+            "expected 'hooks' to be a JSON object in '{}', refusing to overwrite",
+            path.display()
+        ));
+    };
+
+    let mut changed = false;
+    for (event_name, expected_group) in codex_managed_hook_specs(bin_path, vault_dir) {
+        let entry = hooks_obj
+            .entry(event_name.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Some(arr) = entry.as_array_mut() else {
+            return Err(format!(
+                "expected 'hooks.{event_name}' to be a JSON array in '{}', refusing to overwrite",
+                path.display()
+            ));
+        };
+        if let Some(pos) = arr.iter().position(is_managed_codex_hook_group) {
+            if arr[pos] != expected_group {
+                arr[pos] = expected_group;
+                changed = true;
+            }
+        } else {
+            arr.push(expected_group);
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "Codex passive memory hooks already up to date".to_owned(),
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+    let kind = if existing.is_some() {
+        FileChangeKind::Updated
+    } else {
+        FileChangeKind::Created
+    };
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent: InstallAgent::Codex,
+        path: path.to_path_buf(),
+        kind,
+        detail: "registered passive memory hooks (SessionStart, Stop)".to_owned(),
+    })
+}
+
+fn apply_codex_hooks_remove(path: &Path, dry_run: bool) -> Result<FileChange, String> {
+    let Some(raw) = read_optional_file(path)? else {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "hooks file not present".to_owned(),
+        });
+    };
+    if raw.trim().is_empty() {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "passive memory hooks not present".to_owned(),
+        });
+    }
+
+    let mut root = parse_optional_json_object(Some(&raw), path)?;
+    let mut removed = false;
+    let mut remove_empty_hooks = false;
+
+    if let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+        let mut empty_events = Vec::new();
+        for event_name in ["SessionStart", "Stop"] {
+            if let Some(arr) = hooks_obj.get_mut(event_name).and_then(Value::as_array_mut) {
+                let before = arr.len();
+                arr.retain(|group| !is_managed_codex_hook_group(group));
+                if arr.len() != before {
+                    removed = true;
+                }
+                if arr.is_empty() {
+                    empty_events.push(event_name.to_owned());
+                }
+            }
+        }
+        for ev in empty_events {
+            hooks_obj.remove(&ev);
+        }
+        remove_empty_hooks = hooks_obj.is_empty();
+    }
+    if remove_empty_hooks {
+        root.remove("hooks");
+    }
+
+    if !removed {
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Unchanged,
+            detail: "passive memory hooks not present".to_owned(),
+        });
+    }
+
+    if root.is_empty() {
+        if !dry_run {
+            remove_if_exists(path)?;
+        }
+        return Ok(FileChange {
+            agent: InstallAgent::Codex,
+            path: path.to_path_buf(),
+            kind: FileChangeKind::Removed,
+            detail: "removed passive memory hooks file (now empty)".to_owned(),
+        });
+    }
+
+    let rendered = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("failed to serialize JSON for '{}': {e}", path.display()))?
+        + "\n";
+    if !dry_run {
+        atomic_write(path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+
+    Ok(FileChange {
+        agent: InstallAgent::Codex,
+        path: path.to_path_buf(),
+        kind: FileChangeKind::Updated,
+        detail: "removed passive memory hooks".to_owned(),
+    })
 }

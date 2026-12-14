@@ -5,10 +5,11 @@ use agent_manager::tmux_status;
 use monitor::auto_discovery;
 use monitor::cpu::process_cpu_time;
 use monitor::discovery::{
-    ChosenSession, FollowTracker, SourceChoice, WaitFilter, resolve_all, resolve_with_root,
-    try_resolve_waiting_all, try_resolve_waiting_with_root,
+    ChosenSession, FollowTracker, SourceChoice, WaitFilter, resolve_all_sources, resolve_with_root,
+    try_resolve_waiting_sources, try_resolve_waiting_with_root,
 };
 use monitor::headless;
+use monitor::nodes_codex::default_codex_root;
 use monitor::observer::{DEFAULT_LOG_CAP, Observer, STALENESS_INTERVAL};
 use monitor::opencode::default_opencode_root;
 use monitor::polling::{POLL_INTERVAL, Poller};
@@ -185,13 +186,16 @@ fn choose(target: &Target) -> Result<ChosenSession, Failure> {
         } else {
             let home =
                 home.ok_or_else(|| Failure::Execution("HOME not set; use --root".to_owned()))?;
+            let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
             let claude_root = home.join(".claude");
             let agy_root = home.join(".gemini").join("antigravity-cli");
             let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home));
-            auto_discovery::detect_all(
+            let codex_root = default_codex_root(Some(&home), codex_home.as_deref());
+            auto_discovery::detect_all_sources(
                 Some(&claude_root),
                 Some(&agy_root),
                 opencode_root.as_deref(),
+                codex_root.as_deref(),
                 target.source,
                 target_dir,
                 Some(&home),
@@ -206,15 +210,18 @@ fn choose(target: &Target) -> Result<ChosenSession, Failure> {
         return resolve_with_root(root, target.source, &target.request)
             .map_err(|e| Failure::Execution(e.to_string()));
     }
+    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
     if target.request.file.is_some() {
         let agy_root = home
             .as_ref()
             .map(|h| h.join(".gemini").join("antigravity-cli"));
         let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
-        return resolve_all(
+        let codex_root = default_codex_root(home.as_deref(), codex_home.as_deref());
+        return resolve_all_sources(
             None,
             agy_root.as_deref(),
             opencode_root.as_deref(),
+            codex_root.as_deref(),
             target.source,
             &target.request,
         )
@@ -224,10 +231,12 @@ fn choose(target: &Target) -> Result<ChosenSession, Failure> {
     let claude_root = home.join(".claude");
     let agy_root = home.join(".gemini").join("antigravity-cli");
     let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home));
-    resolve_all(
+    let codex_root = default_codex_root(Some(&home), codex_home.as_deref());
+    resolve_all_sources(
         Some(&claude_root),
         Some(&agy_root),
         opencode_root.as_deref(),
+        codex_root.as_deref(),
         target.source,
         &target.request,
     )
@@ -254,6 +263,7 @@ fn try_choose_waiting(
 ) -> Result<Option<ChosenSession>, Failure> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
     if let Some(root) = &target.root {
         return try_resolve_waiting_with_root(root, target.source, &target.request, filter)
             .map_err(|e| Failure::Execution(e.to_string()));
@@ -263,10 +273,12 @@ fn try_choose_waiting(
             .as_ref()
             .map(|h| h.join(".gemini").join("antigravity-cli"));
         let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
-        return try_resolve_waiting_all(
+        let codex_root = default_codex_root(home.as_deref(), codex_home.as_deref());
+        return try_resolve_waiting_sources(
             None,
             agy_root.as_deref(),
             opencode_root.as_deref(),
+            codex_root.as_deref(),
             target.source,
             &target.request,
             filter,
@@ -277,10 +289,12 @@ fn try_choose_waiting(
     let claude_root = home.join(".claude");
     let agy_root = home.join(".gemini").join("antigravity-cli");
     let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home));
-    try_resolve_waiting_all(
+    let codex_root = default_codex_root(Some(&home), codex_home.as_deref());
+    try_resolve_waiting_sources(
         Some(&claude_root),
         Some(&agy_root),
         opencode_root.as_deref(),
+        codex_root.as_deref(),
         target.source,
         &target.request,
         filter,
@@ -293,6 +307,7 @@ fn build_waiting_info(target: &Target, opts: &PanelOptions) -> WaitingInfo {
         SourceChoice::Claude => (Some(SessionPlatform::ClaudeCode), Some("claude")),
         SourceChoice::Antigravity => (Some(SessionPlatform::Antigravity), Some("antigravity")),
         SourceChoice::OpenCode => (Some(SessionPlatform::OpenCode), Some("opencode")),
+        SourceChoice::Codex => (Some(SessionPlatform::Codex), Some("codex")),
         SourceChoice::Auto => (None, None),
     };
     let project_name = target
@@ -351,26 +366,35 @@ fn build_follow_tracker(
         (SourceChoice::Auto, Some(chosen)) => SourceChoice::from_source_kind(chosen.source),
         (other, _) => other,
     };
-    let (claude_root, antigravity_root, opencode_root) = if let Some(root) = &target.root {
-        match source {
-            SourceChoice::Claude => (Some(root.clone()), None, None),
-            SourceChoice::Antigravity => (None, Some(root.clone()), None),
-            SourceChoice::OpenCode => (None, None, Some(root.clone())),
-            SourceChoice::Auto => (Some(root.clone()), Some(root.clone()), Some(root.clone())),
-        }
-    } else {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
-        let claude = home.as_ref().map(|h| h.join(".claude"));
-        let agy = home
-            .as_ref()
-            .map(|h| h.join(".gemini").join("antigravity-cli"));
-        let opencode = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
-        if claude.is_none() && agy.is_none() && opencode.is_none() {
-            return None;
-        }
-        (claude, agy, opencode)
-    };
+    let (claude_root, antigravity_root, opencode_root, codex_root) =
+        if let Some(root) = &target.root {
+            match source {
+                SourceChoice::Claude => (Some(root.clone()), None, None, None),
+                SourceChoice::Antigravity => (None, Some(root.clone()), None, None),
+                SourceChoice::OpenCode => (None, None, Some(root.clone()), None),
+                SourceChoice::Codex => (None, None, None, Some(root.clone())),
+                SourceChoice::Auto => (
+                    Some(root.clone()),
+                    Some(root.clone()),
+                    Some(root.clone()),
+                    Some(root.clone()),
+                ),
+            }
+        } else {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+            let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+            let claude = home.as_ref().map(|h| h.join(".claude"));
+            let agy = home
+                .as_ref()
+                .map(|h| h.join(".gemini").join("antigravity-cli"));
+            let opencode = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
+            let codex = default_codex_root(home.as_deref(), codex_home.as_deref());
+            if claude.is_none() && agy.is_none() && opencode.is_none() && codex.is_none() {
+                return None;
+            }
+            (claude, agy, opencode, codex)
+        };
     let project_dir = target
         .request
         .project
@@ -385,10 +409,11 @@ fn build_follow_tracker(
         .map(|c| c.session.as_str())
         .or(target.request.session.as_deref());
 
-    Some(FollowTracker::new(
+    Some(FollowTracker::new_sources(
         claude_root,
         antigravity_root,
         opencode_root,
+        codex_root,
         source,
         project_dir,
         &opts.exclude_sessions,

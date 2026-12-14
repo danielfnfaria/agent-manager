@@ -3,11 +3,12 @@
 use super::super::frame::{LineBuilder, fixed_width};
 use super::super::layout::indicator;
 use super::super::swarm_art::{
-    BeeKind, BeePalette, CLAUDE_LEAD_PALETTE, CROWN_BRIGHT, GOOGLE_CREATURE_PALETTE,
-    MINI_BEE_WIDTH, MascotKind, MonsterKind, OPENCODE_LEAD_PALETTE, OctopusKind, PaletteKey,
-    QUEEN_PALETTE, RobotKind, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH, SoloRootIcon, SpriteGlyph,
-    SpriteKey, SpriteVariant, WORKING_GREEN, render_bee, render_mini_bee, render_mini_monster,
-    render_mini_octopus, render_mini_robot, render_monster, render_octopus, render_robot,
+    BeeKind, BeePalette, CLAUDE_LEAD_PALETTE, CODEX_LEAD_PALETTE, CROWN_BRIGHT,
+    GOOGLE_CREATURE_PALETTE, MINI_BEE_WIDTH, MascotKind, MonsterKind, OPENCODE_LEAD_PALETTE,
+    OctopusKind, PaletteKey, QUEEN_PALETTE, RobotKind, SLEEP_MUTED, SPRITE_HEIGHT, SPRITE_WIDTH,
+    SoloRootIcon, SpriteGlyph, SpriteKey, SpriteVariant, WORKING_GREEN, render_bee,
+    render_mini_bee, render_mini_monster, render_mini_octopus, render_mini_robot, render_monster,
+    render_octopus, render_robot,
 };
 use super::super::theme::Role;
 use super::MIN_ROOT_BOX_WIDTH;
@@ -529,6 +530,12 @@ fn root_style_spec(style: RootStyle) -> RootStyleSpec {
             titles: &["opencode ♛", "oc ♛", "♛"],
             narrow_prefix: "♛ ",
         },
+        RootStyle::Mascot(MascotKind::Codex) => RootStyleSpec {
+            palette: CODEX_LEAD_PALETTE,
+            palette_key: PaletteKey::CodexLead,
+            titles: &["codex ♛", "cx ♛", "♛"],
+            narrow_prefix: "♛ ",
+        },
         RootStyle::Solo(SoloRootIcon::Gemini) => RootStyleSpec {
             palette: GOOGLE_CREATURE_PALETTE,
             palette_key: PaletteKey::Google,
@@ -546,6 +553,12 @@ fn root_style_spec(style: RootStyle) -> RootStyleSpec {
             palette_key: PaletteKey::OpenCodeLead,
             titles: &["main session", "main"],
             narrow_prefix: "◈ ",
+        },
+        RootStyle::Solo(SoloRootIcon::Codex) => RootStyleSpec {
+            palette: CODEX_LEAD_PALETTE,
+            palette_key: PaletteKey::CodexLead,
+            titles: &["main session", "main"],
+            narrow_prefix: "◎ ",
         },
     }
 }
@@ -566,7 +579,7 @@ fn render_root_full_sprite(
         RootStyle::Mascot(MascotKind::Octopus) => {
             render_octopus(OctopusKind::Lead { busy, tick }, palette)
         }
-        RootStyle::Mascot(MascotKind::Robot) => {
+        RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex) => {
             render_robot(RobotKind::Lead { busy, tick }, palette)
         }
         RootStyle::Solo(SoloRootIcon::Gemini) => {
@@ -575,7 +588,7 @@ fn render_root_full_sprite(
         RootStyle::Solo(SoloRootIcon::Claude) => {
             render_octopus(OctopusKind::Agent { state, tick }, palette)
         }
-        RootStyle::Solo(SoloRootIcon::OpenCode) => {
+        RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex) => {
             render_robot(RobotKind::Agent { state, tick }, palette)
         }
     }
@@ -599,7 +612,7 @@ fn render_root_mini_sprite(
         RootStyle::Mascot(MascotKind::Octopus) => {
             render_mini_octopus(OctopusKind::Lead { busy, tick }, palette)
         }
-        RootStyle::Mascot(MascotKind::Robot) => {
+        RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex) => {
             render_mini_robot(RobotKind::Lead { busy, tick }, palette)
         }
         RootStyle::Solo(SoloRootIcon::Gemini) => {
@@ -608,7 +621,7 @@ fn render_root_mini_sprite(
         RootStyle::Solo(SoloRootIcon::Claude) => {
             render_mini_octopus(OctopusKind::Agent { state, tick }, palette)
         }
-        RootStyle::Solo(SoloRootIcon::OpenCode) => {
+        RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex) => {
             render_mini_robot(RobotKind::Agent { state, tick }, palette)
         }
     }
@@ -625,9 +638,15 @@ fn root_full_variant(style: RootStyle, busy: bool, tick: u64) -> SpriteVariant {
         }
         (RootStyle::Mascot(MascotKind::Octopus), true) => SpriteVariant::OctopusLeadWorking1,
         (RootStyle::Mascot(MascotKind::Octopus), false) => SpriteVariant::OctopusLeadWaiting,
-        (RootStyle::Mascot(MascotKind::Robot), true) if even => SpriteVariant::RobotLeadWorking0,
-        (RootStyle::Mascot(MascotKind::Robot), true) => SpriteVariant::RobotLeadWorking1,
-        (RootStyle::Mascot(MascotKind::Robot), false) => SpriteVariant::RobotLeadWaiting,
+        (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), true) if even => {
+            SpriteVariant::RobotLeadWorking0
+        }
+        (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), true) => {
+            SpriteVariant::RobotLeadWorking1
+        }
+        (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), false) => {
+            SpriteVariant::RobotLeadWaiting
+        }
         (RootStyle::Solo(SoloRootIcon::Gemini), true) if even => {
             SpriteVariant::MonsterAgentWorking0
         }
@@ -638,11 +657,15 @@ fn root_full_variant(style: RootStyle, busy: bool, tick: u64) -> SpriteVariant {
         }
         (RootStyle::Solo(SoloRootIcon::Claude), true) => SpriteVariant::OctopusAgentWorking1,
         (RootStyle::Solo(SoloRootIcon::Claude), false) => SpriteVariant::OctopusAgentWaiting,
-        (RootStyle::Solo(SoloRootIcon::OpenCode), true) if even => {
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true) if even => {
             SpriteVariant::RobotAgentWorking0
         }
-        (RootStyle::Solo(SoloRootIcon::OpenCode), true) => SpriteVariant::RobotAgentWorking1,
-        (RootStyle::Solo(SoloRootIcon::OpenCode), false) => SpriteVariant::RobotAgentWaiting,
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true) => {
+            SpriteVariant::RobotAgentWorking1
+        }
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), false) => {
+            SpriteVariant::RobotAgentWaiting
+        }
     }
 }
 
@@ -651,15 +674,23 @@ fn root_mini_variant(style: RootStyle, busy: bool, tick: u64) -> SpriteVariant {
     match (style, busy) {
         (RootStyle::Mascot(MascotKind::Bee), _) => SpriteVariant::MiniQueen,
         (RootStyle::Mascot(MascotKind::Octopus), _) => SpriteVariant::MiniOctopusLead,
-        (RootStyle::Mascot(MascotKind::Robot), _) => SpriteVariant::MiniRobotLead,
+        (RootStyle::Mascot(MascotKind::Robot | MascotKind::Codex), _) => {
+            SpriteVariant::MiniRobotLead
+        }
         (RootStyle::Solo(SoloRootIcon::Gemini), true) if even => SpriteVariant::MiniMonsterWorking0,
         (RootStyle::Solo(SoloRootIcon::Gemini), true) => SpriteVariant::MiniMonsterWorking1,
         (RootStyle::Solo(SoloRootIcon::Gemini), false) => SpriteVariant::MiniMonsterWaiting,
         (RootStyle::Solo(SoloRootIcon::Claude), true) if even => SpriteVariant::MiniOctopusWorking0,
         (RootStyle::Solo(SoloRootIcon::Claude), true) => SpriteVariant::MiniOctopusWorking1,
         (RootStyle::Solo(SoloRootIcon::Claude), false) => SpriteVariant::MiniOctopusWaiting,
-        (RootStyle::Solo(SoloRootIcon::OpenCode), true) if even => SpriteVariant::MiniRobotWorking0,
-        (RootStyle::Solo(SoloRootIcon::OpenCode), true) => SpriteVariant::MiniRobotWorking1,
-        (RootStyle::Solo(SoloRootIcon::OpenCode), false) => SpriteVariant::MiniRobotWaiting,
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true) if even => {
+            SpriteVariant::MiniRobotWorking0
+        }
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), true) => {
+            SpriteVariant::MiniRobotWorking1
+        }
+        (RootStyle::Solo(SoloRootIcon::OpenCode | SoloRootIcon::Codex), false) => {
+            SpriteVariant::MiniRobotWaiting
+        }
     }
 }
