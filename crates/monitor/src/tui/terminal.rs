@@ -544,11 +544,10 @@ fn mouse_from_code(cb: u16, line: u16, released_terminator: bool, is_sgr: bool) 
     let button = cb & 0b11;
     let is_motion = (cb & 32) != 0;
     let gesture = match (button, is_motion, released_terminator, is_sgr) {
-        (0, _, true, true) => Gesture::Released,
+        // SGR release (`m`) or legacy X10/URXVT release (button code 3 without motion).
+        (0, _, true, true) | (3, false, false, false) => Gesture::Released,
         (0, true, false, _) => Gesture::Dragged,
         (0, false, false, _) => Gesture::Pressed,
-        // Legacy X10/URXVT encodes release of any button as button code 3 without motion.
-        (3, false, false, false) => Gesture::Released,
         _ => return None,
     };
     Some(Input::Mouse { gesture, line })

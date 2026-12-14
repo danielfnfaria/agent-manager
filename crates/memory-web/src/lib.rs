@@ -211,12 +211,11 @@ fn handle_connection(stream: TcpStream, ctx: &WebContext) {
             let resp = api::dispatch(ctx, &req);
             let _ = write_response(&mut writer, &resp, head_only);
         }
-        Err(ParseError::Empty) => {}
+        Err(ParseError::Empty | ParseError::Io(_)) => {}
         Err(ParseError::BadRequest(msg)) => {
             let resp = HttpResponse::error(400, msg);
             let _ = write_response(&mut writer, &resp, false);
         }
-        Err(ParseError::Io(_)) => {}
     }
 }
 

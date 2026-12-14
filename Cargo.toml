@@ -13,3 +13,24 @@ description = "Memory manager, tmux launcher, and read-only terminal monitor for
 keywords = ["tui", "ai-agents", "claude-code", "memory", "mcp"]
 categories = ["command-line-utilities", "development-tools"]
 publish = false
+
+[workspace.dependencies]
+monitor-domain = { path = "crates/monitor-domain" }
+monitor = { path = "crates/monitor" }
+memory = { path = "crates/memory" }
+memory-web = { path = "crates/memory-web" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+libc = "0.2"
+ratatui = "0.30"
+crossterm = "0.29"
+unicode-width = "0.2"
+unicode-segmentation = "1"
+proptest = "1"
+
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

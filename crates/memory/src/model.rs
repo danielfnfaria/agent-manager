@@ -1050,12 +1050,11 @@ fn unquote_yaml_scalar(raw: &str) -> String {
                     Some('r') => out.push('\r'),
                     Some('t') => out.push('\t'),
                     Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
+                    Some('\\') | None => out.push('\\'),
                     Some(other) => {
                         out.push('\\');
                         out.push(other);
                     }
-                    None => out.push('\\'),
                 }
             } else {
                 out.push(ch);

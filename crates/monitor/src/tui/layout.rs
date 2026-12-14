@@ -800,11 +800,13 @@ fn actor(
                     (Some(MascotKind::Bee), _) if is_swarm_worker(a) => {
                         Some(worker_palette(&worker_label(a)).accent)
                     }
-                    (Some(MascotKind::Bee), _) => Some(monster_palette(a).accent),
+                    (Some(MascotKind::Bee), _) | (None, Some(SessionPlatform::Antigravity)) => {
+                        Some(monster_palette(a).accent)
+                    }
                     (Some(MascotKind::Octopus), _) => Some(octopus_palette(a).accent),
-                    (Some(MascotKind::Robot), _) => Some(robot_palette(a).accent),
-                    (None, Some(SessionPlatform::Antigravity)) => Some(monster_palette(a).accent),
-                    (None, Some(SessionPlatform::OpenCode)) => Some(robot_palette(a).accent),
+                    (Some(MascotKind::Robot), _) | (None, Some(SessionPlatform::OpenCode)) => {
+                        Some(robot_palette(a).accent)
+                    }
                     _ => None,
                 };
                 (

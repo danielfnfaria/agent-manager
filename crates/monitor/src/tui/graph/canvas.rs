@@ -406,10 +406,9 @@ impl Grid {
                     head -= 1;
                 }
                 let blank = match &row[head] {
-                    Cell::Empty => true,
+                    Cell::Empty | Cell::Cont => true,
                     Cell::C(c) => c.is_whitespace(),
                     Cell::G(g) => g.trim().is_empty(),
-                    Cell::Cont => true,
                 };
                 if !blank {
                     max_col = max_col.max(x + 1);

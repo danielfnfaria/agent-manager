@@ -8,7 +8,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-memory = { path = "../memory" }
-monitor = { path = "../monitor" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+memory.workspace = true
+monitor.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

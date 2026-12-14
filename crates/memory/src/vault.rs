@@ -141,7 +141,7 @@ impl Vault {
                 scope: input.scope,
                 project_id: page_project_id,
                 kind: input.kind,
-                slug: slug.clone(),
+                slug,
                 rel_path: rel_path.clone(),
                 page_ref,
                 title,

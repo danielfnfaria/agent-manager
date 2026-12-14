@@ -991,8 +991,7 @@ fn natural_root_style_width(s: &MainSession, style: RootStyle) -> usize {
     let title_w = match style {
         RootStyle::Mascot(MascotKind::Bee) => 21,
         RootStyle::Mascot(MascotKind::Octopus) => 16,
-        RootStyle::Mascot(MascotKind::Robot) => 18,
-        RootStyle::Solo(_) => 18,
+        RootStyle::Mascot(MascotKind::Robot) | RootStyle::Solo(_) => 18,
     };
     let prefix_and_borders = 2 + 1 + SPRITE_WIDTH + 2 + 1;
     let model_w =

@@ -22,13 +22,16 @@ path = "src/main.rs"
 panic-test = ["monitor/panic-test"]
 
 [dependencies]
-monitor-domain = { path = "../monitor-domain" }
-monitor = { path = "../monitor" }
-memory = { path = "../memory" }
-memory-web = { path = "../memory-web" }
-ratatui = "0.30"
-crossterm = "0.29"
-toml = "0.8"
-serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-libc = "0.2"
+monitor-domain.workspace = true
+monitor.workspace = true
+memory.workspace = true
+memory-web.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+toml.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

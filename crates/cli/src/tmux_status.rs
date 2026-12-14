@@ -278,11 +278,10 @@ const fn state_color(state: AgentState) -> &'static str {
 fn model_color(model: Option<&str>) -> &'static str {
     match Family::from_model(model) {
         Family::Opus => "magenta",
-        Family::Sonnet => "cyan",
+        Family::Sonnet | Family::Gemini => "cyan",
         Family::Haiku => "green",
         Family::GeminiPro => "colour75",
         Family::GeminiFlash => "yellow",
-        Family::Gemini => "cyan",
         Family::Unknown => DIM_IDLE_COLOR,
     }
 }

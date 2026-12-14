@@ -532,7 +532,7 @@ fn run_memory_read(
         started.elapsed().as_millis() as u64,
     );
     usage.scope = Some(page.meta.scope.as_str().to_owned());
-    usage.page_ref = Some(page.meta.page_ref.clone());
+    usage.page_ref = Some(page.meta.page_ref);
     usage.chars_returned = Some(rendered.chars().count());
     let _ = store.record_usage(&usage);
     print!("{rendered}");

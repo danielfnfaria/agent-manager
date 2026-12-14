@@ -12,16 +12,19 @@ publish.workspace = true
 panic-test = []
 
 [dependencies]
-monitor-domain = { path = "../monitor-domain" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "0.8"
-libc = "0.2"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-ratatui = "0.30"
-crossterm = "0.29"
-unicode-width = "0.2"
-unicode-segmentation = "1"
+monitor-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+libc.workspace = true
+chrono.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
-proptest = "1"
+proptest.workspace = true
+
+[lints]
+workspace = true

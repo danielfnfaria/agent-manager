@@ -53,10 +53,10 @@ where
 
     if let Some(override_proto) = env("AGENT_MONITOR_GRAPHICS") {
         match override_proto.trim().to_ascii_lowercase().as_str() {
-            "none" | "halfblock" | "half-block" | "off" | "0" | "false" => return None,
             "kitty" => return Some(GraphicsProtocol::Kitty),
             "iterm2" | "iterm" => return Some(GraphicsProtocol::ITerm2),
             "" => {}
+            // Explicit disable ("none", "halfblock", "off", "0", "false") or unknown value.
             _ => return None,
         }
     }
