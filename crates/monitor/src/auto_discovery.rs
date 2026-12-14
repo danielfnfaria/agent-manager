@@ -5,9 +5,9 @@
 //! never opens SQLite databases, and makes no network calls.
 
 use crate::discovery::{
-    ChosenSession, DiscoveryError, Precedence, SourceChoice, antigravity_transcript_path, io_error,
-    list_directories, matches_first_turn, normalize_workspace, project_dir_name,
-    read_antigravity_history, session_of_file,
+    ChosenSession, DiscoveryError, HistoryEntry, Precedence, SourceChoice,
+    antigravity_transcript_path, io_error, list_directories, matches_first_turn,
+    normalize_workspace, project_dir_name, read_antigravity_history, session_of_file,
 };
 use crate::nodes::{discover_nodes, session_dir};
 use crate::nodes_antigravity::AntigravityTracker;
@@ -57,6 +57,73 @@ pub struct AutoDetection {
     pub candidates: Vec<AutoCandidate>,
 }
 
+/// Roots and search parameters for auto-discovery across all supported sources.
+#[derive(Debug, Clone, Copy)]
+pub struct AutoDiscoverRequest<'a> {
+    pub claude_root: Option<&'a Path>,
+    pub antigravity_root: Option<&'a Path>,
+    pub opencode_root: Option<&'a Path>,
+    pub source: SourceChoice,
+    pub target_dir: &'a Path,
+    pub home_dir: Option<&'a Path>,
+    pub now: SystemTime,
+    pub staleness_interval: Duration,
+}
+
+/// Lists all matching candidates for `req`, sorted in deterministic priority order.
+/// Returns `Ok(vec![])` when no sessions are found; propagates `PermissionDenied`
+/// and fatal IO errors.
+pub fn list_candidates(
+    req: &AutoDiscoverRequest<'_>,
+) -> Result<Vec<AutoCandidate>, DiscoveryError> {
+    let ctx = ProbeContext::new(
+        req.target_dir,
+        req.home_dir,
+        req.now,
+        req.staleness_interval,
+    );
+    let (candidates, _) = collect_candidates(
+        req.claude_root,
+        req.antigravity_root,
+        req.opencode_root,
+        req.source,
+        &ctx,
+    )?;
+    Ok(candidates)
+}
+
+/// Detects the best session matching `req`.
+/// Returns `Err(DiscoveryError::NoSession { searched })` if no candidate is
+/// found, listing all searched locations.
+pub fn detect(req: &AutoDiscoverRequest<'_>) -> Result<AutoDetection, DiscoveryError> {
+    let ctx = ProbeContext::new(
+        req.target_dir,
+        req.home_dir,
+        req.now,
+        req.staleness_interval,
+    );
+    let (candidates, searched) = collect_candidates(
+        req.claude_root,
+        req.antigravity_root,
+        req.opencode_root,
+        req.source,
+        &ctx,
+    )?;
+    let Some(best) = candidates.first() else {
+        return Err(DiscoveryError::NoSession {
+            searched: format_searched(&searched),
+        });
+    };
+    Ok(AutoDetection {
+        chosen: best.session.clone(),
+        active: best.active,
+        effective_mtime: best.effective_mtime,
+        ancestor_depth: best.ancestor_depth,
+        matched_dir: best.matched_dir.clone(),
+        candidates,
+    })
+}
+
 /// Lists all matching candidates across Claude Code and Antigravity CLI roots,
 /// sorted in deterministic priority order. Returns `Ok(vec![])` when no
 /// sessions are found; propagates `PermissionDenied` and fatal IO errors.
@@ -69,16 +136,16 @@ pub fn list_candidates_multi(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<Vec<AutoCandidate>, DiscoveryError> {
-    list_candidates_all(
+    list_candidates(&AutoDiscoverRequest {
         claude_root,
         antigravity_root,
-        None,
+        opencode_root: None,
         source,
         target_dir,
         home_dir,
         now,
         staleness_interval,
-    )
+    })
 }
 
 /// Lists all matching candidates across Claude Code, Antigravity CLI, and
@@ -94,10 +161,16 @@ pub fn list_candidates_all(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<Vec<AutoCandidate>, DiscoveryError> {
-    let ctx = ProbeContext::new(target_dir, home_dir, now, staleness_interval);
-    let (candidates, _) =
-        collect_candidates(claude_root, antigravity_root, opencode_root, source, &ctx)?;
-    Ok(candidates)
+    list_candidates(&AutoDiscoverRequest {
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        source,
+        target_dir,
+        home_dir,
+        now,
+        staleness_interval,
+    })
 }
 
 /// Detects the best session across Claude Code and Antigravity CLI roots.
@@ -112,16 +185,16 @@ pub fn detect_multi(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<AutoDetection, DiscoveryError> {
-    detect_all(
+    detect(&AutoDiscoverRequest {
         claude_root,
         antigravity_root,
-        None,
+        opencode_root: None,
         source,
         target_dir,
         home_dir,
         now,
         staleness_interval,
-    )
+    })
 }
 
 /// Detects the best session across Claude Code, Antigravity CLI, and OpenCode roots.
@@ -136,21 +209,15 @@ pub fn detect_all(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<AutoDetection, DiscoveryError> {
-    let ctx = ProbeContext::new(target_dir, home_dir, now, staleness_interval);
-    let (candidates, searched) =
-        collect_candidates(claude_root, antigravity_root, opencode_root, source, &ctx)?;
-    let Some(best) = candidates.first() else {
-        return Err(DiscoveryError::NoSession {
-            searched: format_searched(&searched),
-        });
-    };
-    Ok(AutoDetection {
-        chosen: best.session.clone(),
-        active: best.active,
-        effective_mtime: best.effective_mtime,
-        ancestor_depth: best.ancestor_depth,
-        matched_dir: best.matched_dir.clone(),
-        candidates,
+    detect(&AutoDiscoverRequest {
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        source,
+        target_dir,
+        home_dir,
+        now,
+        staleness_interval,
     })
 }
 
@@ -167,66 +234,36 @@ pub fn detect_with_root(
     now: SystemTime,
     staleness_interval: Duration,
 ) -> Result<AutoDetection, DiscoveryError> {
-    match source {
-        SourceChoice::Claude => detect_all(
-            Some(root),
-            None,
-            None,
-            SourceChoice::Claude,
-            target_dir,
-            home_dir,
-            now,
-            staleness_interval,
-        ),
-        SourceChoice::Antigravity => detect_all(
-            None,
-            Some(root),
-            None,
-            SourceChoice::Antigravity,
-            target_dir,
-            home_dir,
-            now,
-            staleness_interval,
-        ),
-        SourceChoice::OpenCode => detect_all(
-            None,
-            None,
-            Some(root),
-            SourceChoice::OpenCode,
-            target_dir,
-            home_dir,
-            now,
-            staleness_interval,
-        ),
+    let (claude_root, antigravity_root, opencode_root, effective_source) = match source {
+        SourceChoice::Claude => (Some(root), None, None, SourceChoice::Claude),
+        SourceChoice::Antigravity => (None, Some(root), None, SourceChoice::Antigravity),
+        SourceChoice::OpenCode => (None, None, Some(root), SourceChoice::OpenCode),
         SourceChoice::Auto => {
             let has_claude = root.join("projects").is_dir();
             let has_agy = root.join("brain").is_dir() || root.join("history.jsonl").is_file();
             let has_opencode = opencode_db_path(root).is_file();
             if has_claude || has_agy || has_opencode {
-                detect_all(
+                (
                     has_claude.then_some(root),
                     has_agy.then_some(root),
                     has_opencode.then_some(root),
                     SourceChoice::Auto,
-                    target_dir,
-                    home_dir,
-                    now,
-                    staleness_interval,
                 )
             } else {
-                detect_all(
-                    Some(root),
-                    None,
-                    None,
-                    SourceChoice::Claude,
-                    target_dir,
-                    home_dir,
-                    now,
-                    staleness_interval,
-                )
+                (Some(root), None, None, SourceChoice::Claude)
             }
         }
-    }
+    };
+    detect(&AutoDiscoverRequest {
+        claude_root,
+        antigravity_root,
+        opencode_root,
+        source: effective_source,
+        target_dir,
+        home_dir,
+        now,
+        staleness_interval,
+    })
 }
 
 /// One directory level in the bounded ancestor walk.
@@ -711,23 +748,64 @@ fn probe_antigravity(
         return Ok(());
     }
 
-    // Map each normalized variant across the ancestor chain to its smallest depth.
-    let mut variant_to_level: HashMap<String, (usize, PathBuf)> = HashMap::new();
-    for level in &ctx.levels {
+    let variant_to_level = build_variant_index(&ctx.levels);
+    let (mut matched_ids, pending_by_level) =
+        match_antigravity_history(&history, &variant_to_level);
+
+    if !pending_by_level.is_empty() {
+        correlate_pending_first_turns(
+            antigravity_root,
+            &brain,
+            &pending_by_level,
+            &mut matched_ids,
+        )?;
+    }
+
+    // Sort by (depth, id) so deduplication by resolved path always keeps the
+    // smallest ancestor_depth deterministically.
+    let mut ordered_matches: Vec<(String, MatchedAgySession)> = matched_ids.into_iter().collect();
+    ordered_matches
+        .sort_by(|(id_a, a), (id_b, b)| a.depth.cmp(&b.depth).then_with(|| id_a.cmp(id_b)));
+
+    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+    for (id, matched) in ordered_matches {
+        if let Some(candidate) =
+            build_antigravity_candidate(antigravity_root, id, matched, ctx, &mut seen_paths)?
+        {
+            out.push(candidate);
+        }
+    }
+
+    Ok(())
+}
+
+/// Maps each normalized variant across the ancestor chain to its smallest depth.
+fn build_variant_index(levels: &[AncestorLevel]) -> HashMap<String, (usize, PathBuf)> {
+    let mut variant_to_level = HashMap::new();
+    for level in levels {
         for variant in &level.variants {
             variant_to_level
                 .entry(variant.clone())
                 .or_insert_with(|| (level.depth, PathBuf::from(variant)));
         }
     }
+    variant_to_level
+}
 
+fn match_antigravity_history(
+    history: &[HistoryEntry],
+    variant_to_level: &HashMap<String, (usize, PathBuf)>,
+) -> (
+    HashMap<String, MatchedAgySession>,
+    BTreeMap<(usize, String), PendingFirstTurns>,
+) {
     let mut matched_ids: HashMap<String, MatchedAgySession> = HashMap::new();
     // Grouped by (depth, workspace) in ascending depth order for 1-turn correlation.
     let mut pending_by_level: BTreeMap<(usize, String), PendingFirstTurns> = BTreeMap::new();
 
-    for entry in &history {
+    for entry in history {
         let ws_norm = normalize_workspace(&entry.workspace);
-        let Some((depth, matched_dir)) = lookup_variant(&ws_norm, &variant_to_level) else {
+        let Some((depth, matched_dir)) = lookup_variant(&ws_norm, variant_to_level) else {
             continue;
         };
         if let Some(id) = &entry.conversation_id {
@@ -758,92 +836,94 @@ fn probe_antigravity(
         }
     }
 
-    // Correlate brand-new 1-turn conversations whose first history.jsonl line
-    // omitted `conversationId`.
-    if !pending_by_level.is_empty() {
-        for dir in list_directories(&brain)? {
-            let Some(id) = dir.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !is_valid_id(id) {
-                continue;
+    (matched_ids, pending_by_level)
+}
+
+/// Correlates brand-new 1-turn conversations whose first `history.jsonl` line
+/// omitted `conversationId`.
+fn correlate_pending_first_turns(
+    antigravity_root: &Path,
+    brain: &Path,
+    pending_by_level: &BTreeMap<(usize, String), PendingFirstTurns>,
+    matched_ids: &mut HashMap<String, MatchedAgySession>,
+) -> Result<(), DiscoveryError> {
+    for dir in list_directories(brain)? {
+        let Some(id) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_valid_id(id) {
+            continue;
+        }
+        let transcript = antigravity_transcript_path(antigravity_root, id);
+        for ((depth, ws_norm), pending) in pending_by_level {
+            if matched_ids
+                .get(id)
+                .is_some_and(|existing| existing.depth <= *depth)
+            {
+                break;
             }
-            let transcript = antigravity_transcript_path(antigravity_root, id);
-            for ((depth, ws_norm), pending) in &pending_by_level {
-                if matched_ids
-                    .get(id)
-                    .is_some_and(|existing| existing.depth <= *depth)
-                {
-                    break;
-                }
-                if matches_first_turn(&transcript, &pending.turns) {
-                    insert_shallowest(
-                        &mut matched_ids,
-                        id.to_owned(),
-                        MatchedAgySession {
-                            depth: *depth,
-                            matched_dir: pending.matched_dir.clone(),
-                            workspace: ws_norm.clone(),
-                        },
-                    );
-                    break;
-                }
+            if matches_first_turn(&transcript, &pending.turns) {
+                insert_shallowest(
+                    matched_ids,
+                    id.to_owned(),
+                    MatchedAgySession {
+                        depth: *depth,
+                        matched_dir: pending.matched_dir.clone(),
+                        workspace: ws_norm.clone(),
+                    },
+                );
+                break;
             }
         }
     }
-
-    // Sort by (depth, id) so deduplication by resolved path always keeps the
-    // smallest ancestor_depth deterministically.
-    let mut ordered_matches: Vec<(String, MatchedAgySession)> = matched_ids.into_iter().collect();
-    ordered_matches
-        .sort_by(|(id_a, a), (id_b, b)| a.depth.cmp(&b.depth).then_with(|| id_a.cmp(id_b)));
-
-    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-    for (id, matched) in ordered_matches {
-        let path = antigravity_transcript_path(antigravity_root, &id);
-        let meta = match fs::metadata(&path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(io_error(&path, e)),
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let main_mtime = match meta.modified() {
-            Ok(t) => t,
-            Err(e) => return Err(io_error(&path, e)),
-        };
-
-        let canonical = resolved_path(&path);
-        if !seen_paths.insert(canonical) {
-            continue;
-        }
-
-        let (active, effective_mtime) = evaluate_antigravity_activity(
-            antigravity_root,
-            &path,
-            &id,
-            &matched.workspace,
-            main_mtime,
-            ctx,
-        )?;
-
-        out.push(AutoCandidate {
-            session: ChosenSession {
-                path,
-                session: SessionId::new(id),
-                precedence: Precedence::CurrentDirectory,
-                source: SourceKind::Antigravity,
-                directory: Some(matched.workspace),
-            },
-            active,
-            effective_mtime,
-            ancestor_depth: matched.depth,
-            matched_dir: matched.matched_dir,
-        });
-    }
-
     Ok(())
+}
+
+fn build_antigravity_candidate(
+    antigravity_root: &Path,
+    id: String,
+    matched: MatchedAgySession,
+    ctx: &ProbeContext,
+    seen_paths: &mut HashSet<PathBuf>,
+) -> Result<Option<AutoCandidate>, DiscoveryError> {
+    let path = antigravity_transcript_path(antigravity_root, &id);
+    let meta = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(&path, e)),
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let main_mtime = meta.modified().map_err(|e| io_error(&path, e))?;
+
+    let canonical = resolved_path(&path);
+    if !seen_paths.insert(canonical) {
+        return Ok(None);
+    }
+
+    let (active, effective_mtime) = evaluate_antigravity_activity(
+        antigravity_root,
+        &path,
+        &id,
+        &matched.workspace,
+        main_mtime,
+        ctx,
+    )?;
+
+    Ok(Some(AutoCandidate {
+        session: ChosenSession {
+            path,
+            session: SessionId::new(id),
+            precedence: Precedence::CurrentDirectory,
+            source: SourceKind::Antigravity,
+            directory: Some(matched.workspace),
+        },
+        active,
+        effective_mtime,
+        ancestor_depth: matched.depth,
+        matched_dir: matched.matched_dir,
+    }))
 }
 
 fn lookup_variant(
@@ -893,23 +973,51 @@ fn evaluate_antigravity_activity(
         return Ok((false, main_mtime));
     }
 
-    let file = match File::open(transcript) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((false, main_mtime)),
-        Err(e) => return Err(io_error(transcript, e)),
-    };
-
-    let mut translator = FormatTranslator::antigravity(AntigravityContext {
-        session: Some(SessionId::new(session_id)),
-        directory: Some(workspace.to_owned()),
-        is_subagent: false,
-    });
     let mut state = SessionState::new(0);
     let mut tracker = AntigravityTracker::with_session(
         Some(antigravity_root.to_path_buf()),
         Some(SessionId::new(session_id)),
     );
+    if !read_antigravity_main_transcript(
+        transcript,
+        session_id,
+        workspace,
+        &mut state,
+        &mut tracker,
+    )? {
+        return Ok((false, main_mtime));
+    }
 
+    let main_mtime_dt = DateTime::<Utc>::from(main_mtime);
+    let main_turn_busy = state.busy(Some(main_mtime_dt), ctx.now_dt, ctx.staleness_td);
+
+    // Reconcile the swarm roster (`members.json`) before traversing children so
+    // workers whose `swarm add` tool response errored are still counted as active.
+    tracker.poll_swarm_roster();
+    poll_antigravity_child_transcripts(&mut tracker, ctx)?;
+
+    let (has_running_subagent, effective_mtime) =
+        summarize_running_subagents(&tracker, main_mtime, ctx);
+    Ok((main_turn_busy || has_running_subagent, effective_mtime))
+}
+
+fn read_antigravity_main_transcript(
+    transcript: &Path,
+    session_id: &str,
+    workspace: &str,
+    state: &mut SessionState,
+    tracker: &mut AntigravityTracker,
+) -> Result<bool, DiscoveryError> {
+    let file = match File::open(transcript) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(io_error(transcript, e)),
+    };
+    let mut translator = FormatTranslator::antigravity(AntigravityContext {
+        session: Some(SessionId::new(session_id)),
+        directory: Some(workspace.to_owned()),
+        is_subagent: false,
+    });
     for line in BufReader::new(file).lines() {
         let line = match line {
             Ok(l) => l,
@@ -930,20 +1038,19 @@ fn evaluate_antigravity_activity(
             tracker.apply_signals(&Origin::Main, &signals);
         }
     }
+    Ok(true)
+}
 
-    let main_mtime_dt = DateTime::<Utc>::from(main_mtime);
-    let main_turn_busy = state.busy(Some(main_mtime_dt), ctx.now_dt, ctx.staleness_td);
-
-    // Reconcile the swarm roster (`members.json`) before traversing children so
-    // workers whose `swarm add` tool response errored are still counted as active.
-    tracker.poll_swarm_roster();
-
-    // Traverse referenced sibling child subagents (bounded fixpoint for nested
-    // children) to determine which children are still running.
+/// Traverses referenced sibling child subagents (bounded fixpoint for nested
+/// children) to determine which children are still running.
+fn poll_antigravity_child_transcripts(
+    tracker: &mut AntigravityTracker,
+    ctx: &ProbeContext,
+) -> Result<(), DiscoveryError> {
     let mut polled: HashSet<AgentId> = HashSet::new();
     for _ in 0..MAX_SUBAGENT_DEPTH_ITERS {
-        let discovered = tracker.discovered();
-        let to_read: Vec<_> = discovered
+        let to_read: Vec<_> = tracker
+            .discovered()
             .into_iter()
             .filter(|d| !polled.contains(&d.node.id))
             .collect();
@@ -960,40 +1067,56 @@ fn evaluate_antigravity_activity(
             if !is_within_staleness(SystemTime::from(child_mtime_dt), ctx.now, ctx.staleness) {
                 continue;
             }
-            let child_file = match File::open(&found.transcript) {
-                Ok(f) => f,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                    return Err(io_error(&found.transcript, e));
-                }
-                Err(_) => continue,
-            };
-            let mut child_translator = FormatTranslator::antigravity(AntigravityContext {
-                session: Some(SessionId::new(child_id.as_str())),
-                directory: None,
-                is_subagent: true,
-            });
-            let origin = Origin::Subagent(child_id);
-            for line in BufReader::new(child_file).lines() {
-                let line = match line {
-                    Ok(l) => l,
-                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                        return Err(io_error(&found.transcript, e));
-                    }
-                    Err(_) => break,
-                };
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let (_, signals) = child_translator.feed(trimmed);
-                if !signals.is_empty() {
-                    tracker.apply_signals(&origin, &signals);
-                }
-            }
+            feed_antigravity_child_transcript(&found.transcript, child_id, tracker)?;
         }
     }
+    Ok(())
+}
 
+fn feed_antigravity_child_transcript(
+    transcript: &Path,
+    child_id: AgentId,
+    tracker: &mut AntigravityTracker,
+) -> Result<(), DiscoveryError> {
+    let child_file = match File::open(transcript) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            return Err(io_error(transcript, e));
+        }
+        Err(_) => return Ok(()),
+    };
+    let mut child_translator = FormatTranslator::antigravity(AntigravityContext {
+        session: Some(SessionId::new(child_id.as_str())),
+        directory: None,
+        is_subagent: true,
+    });
+    let origin = Origin::Subagent(child_id);
+    for line in BufReader::new(child_file).lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(io_error(transcript, e));
+            }
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (_, signals) = child_translator.feed(trimmed);
+        if !signals.is_empty() {
+            tracker.apply_signals(&origin, &signals);
+        }
+    }
+    Ok(())
+}
+
+fn summarize_running_subagents(
+    tracker: &AntigravityTracker,
+    main_mtime: SystemTime,
+    ctx: &ProbeContext,
+) -> (bool, SystemTime) {
     let mut effective_mtime = main_mtime;
     let mut has_running_subagent = false;
     for found in tracker.discovered() {
@@ -1007,8 +1130,7 @@ fn evaluate_antigravity_activity(
             }
         }
     }
-
-    Ok((main_turn_busy || has_running_subagent, effective_mtime))
+    (has_running_subagent, effective_mtime)
 }
 
 // ---------------------------------------------------------------------------

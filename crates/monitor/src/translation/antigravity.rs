@@ -76,6 +76,16 @@ pub struct AntigravityLineOutput {
     pub signals: Vec<AntigravitySignal>,
 }
 
+struct PlannerTurnMeta<'a> {
+    timestamp: DateTime<Utc>,
+    step_index: Option<u64>,
+    status: Option<&'a str>,
+    model: Option<String>,
+    effort: Option<String>,
+    message: Option<MessageId>,
+    tokens: Option<Tokens>,
+}
+
 use std::collections::HashSet;
 
 /// Stateful per-file translator for Antigravity `transcript.jsonl`.
@@ -197,8 +207,6 @@ impl AntigravityTranslator {
             return LineStatus::Malformed;
         };
         let step_index = value.get("step_index").and_then(Value::as_u64);
-        let message = step_index.map(|i| MessageId::new(format!("step-{i}")));
-        let status = value.get("status").and_then(Value::as_str);
         let model = optional_non_empty(value, "model");
         if let Some(m) = &model {
             out.signals
@@ -206,156 +214,224 @@ impl AntigravityTranslator {
         }
         let effort = optional_non_empty(value, "effort")
             .or_else(|| model.as_deref().and_then(extract_effort_from_model));
-        let tokens = extract_tokens(value);
+        let meta = PlannerTurnMeta {
+            timestamp,
+            step_index,
+            status: value.get("status").and_then(Value::as_str),
+            model,
+            effort,
+            message: step_index.map(|i| MessageId::new(format!("step-{i}"))),
+            tokens: extract_tokens(value),
+        };
         let tool_calls = value
             .get("tool_calls")
             .and_then(Value::as_array)
             .filter(|calls| !calls.is_empty());
 
         if let Some(calls) = tool_calls {
-            out.signals.push(AntigravitySignal::TurnOpened);
-            // Announce model on first sight or model switch so the root box never
-            // stays "unknown" during tool-calling turns. Shared `message` ensures
-            // tokens are counted once.
-            if model.is_some() && model != self.last_model {
-                self.last_model = model.clone();
-                out.events.push(Event::AssistantTurn {
-                    timestamp,
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    advisor: None,
-                    message: message.clone(),
-                    tokens,
+            self.translate_planner_tool_calls(&meta, calls, out)
+        } else {
+            self.translate_planner_text_turn(meta, out)
+        }
+    }
+
+    fn translate_planner_tool_calls(
+        &mut self,
+        meta: &PlannerTurnMeta<'_>,
+        calls: &[Value],
+        out: &mut AntigravityLineOutput,
+    ) -> LineStatus {
+        out.signals.push(AntigravitySignal::TurnOpened);
+        // Announce model on first sight or model switch so the root box never
+        // stays "unknown" during tool-calling turns. Shared `message` ensures
+        // tokens are counted once.
+        if meta.model.is_some() && meta.model != self.last_model {
+            self.last_model = meta.model.clone();
+            out.events.push(Event::AssistantTurn {
+                timestamp: meta.timestamp,
+                model: meta.model.clone(),
+                effort: meta.effort.clone(),
+                advisor: None,
+                message: meta.message.clone(),
+                tokens: meta.tokens,
+            });
+        }
+        let step_num = meta.step_index.unwrap_or(0);
+        let mut emitted_call = false;
+        let mut has_swarm_wait = false;
+        for (idx, call) in calls.iter().enumerate() {
+            let Some(name) = call.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            emitted_call = true;
+            let tool_use = self.tool_use_id(step_num, Some(idx));
+            if self.translate_planner_tool_call(meta, name, tool_use, call.get("args"), out) {
+                has_swarm_wait = true;
+            }
+        }
+        if !emitted_call {
+            return LineStatus::Malformed;
+        }
+        if has_swarm_wait && meta.status == Some("DONE") {
+            out.events.push(Event::TurnEnd {
+                timestamp: meta.timestamp,
+            });
+            out.signals.push(AntigravitySignal::SwarmWaiting);
+        }
+        LineStatus::Recognized(meta.timestamp)
+    }
+
+    /// Translates a single planner tool call and returns `true` if it is `swarm_wait`.
+    fn translate_planner_tool_call(
+        &mut self,
+        meta: &PlannerTurnMeta<'_>,
+        name: &str,
+        tool_use: ToolUseId,
+        args: Option<&Value>,
+        out: &mut AntigravityLineOutput,
+    ) -> bool {
+        if name == "invoke_subagent" {
+            self.emit_invoke_subagent_call(meta, tool_use, args, out);
+            return false;
+        }
+        if name == "swarm" && args.and_then(|a| arg_string(a, "action")).as_deref() == Some("add") {
+            self.emit_swarm_add_call(meta, tool_use, args, out);
+            return false;
+        }
+        self.emit_special_tool_side_effects(name, args, out);
+        out.events.push(Event::ToolUseStart {
+            timestamp: meta.timestamp,
+            tool_use,
+            name: name.to_owned(),
+            argument: args.and_then(tool_argument),
+            model: meta.model.clone(),
+            message: meta.message.clone(),
+            tokens: meta.tokens,
+        });
+        name == "swarm_wait"
+    }
+
+    fn emit_invoke_subagent_call(
+        &self,
+        meta: &PlannerTurnMeta<'_>,
+        tool_use: ToolUseId,
+        args: Option<&Value>,
+        out: &mut AntigravityLineOutput,
+    ) {
+        let kind = args.and_then(|a| arg_string(a, "TypeName"));
+        let description = args.and_then(|a| arg_string(a, "Role"));
+        let req_model = args
+            .and_then(|a| arg_string(a, "Model"))
+            .filter(|m| !m.eq_ignore_ascii_case("inherit"));
+        out.signals.push(AntigravitySignal::InvokeSubagent {
+            tool_use: tool_use.clone(),
+            timestamp: meta.timestamp,
+            kind: kind.clone(),
+            description: description.clone(),
+            model: req_model.clone(),
+        });
+        out.events.push(Event::SubagentStart {
+            timestamp: meta.timestamp,
+            tool_use,
+            kind,
+            description,
+            model: req_model,
+            message: meta.message.clone(),
+            tokens: meta.tokens,
+        });
+    }
+
+    fn emit_swarm_add_call(
+        &self,
+        meta: &PlannerTurnMeta<'_>,
+        tool_use: ToolUseId,
+        args: Option<&Value>,
+        out: &mut AntigravityLineOutput,
+    ) {
+        let worker_name = args.and_then(|a| arg_string(a, "name"));
+        let req_model = args
+            .and_then(|a| arg_string(a, "model"))
+            .filter(|m| !m.eq_ignore_ascii_case("inherit"));
+        let is_batch = args.is_some_and(is_batch_swarm_add);
+        out.signals.push(AntigravitySignal::SwarmAddRequested {
+            tool_use: tool_use.clone(),
+            timestamp: meta.timestamp,
+            name: worker_name.clone(),
+            model: req_model.clone(),
+            is_batch,
+        });
+        out.events.push(Event::SubagentStart {
+            timestamp: meta.timestamp,
+            tool_use,
+            kind: Some("swarm".to_owned()),
+            description: worker_name,
+            model: req_model,
+            message: meta.message.clone(),
+            tokens: meta.tokens,
+        });
+    }
+
+    fn emit_special_tool_side_effects(
+        &self,
+        name: &str,
+        args: Option<&Value>,
+        out: &mut AntigravityLineOutput,
+    ) {
+        if name == "swarm" && args.and_then(|a| arg_string(a, "action")).as_deref() == Some("title")
+        {
+            if let (Some(session), Some(title)) = (
+                self.context.session.as_ref(),
+                args.and_then(|a| arg_string(a, "title")),
+            ) {
+                out.events.push(Event::SessionTitle {
+                    session: session.clone(),
+                    title,
+                    explicit: false,
                 });
             }
-            let step_num = step_index.unwrap_or(0);
-            let mut emitted_call = false;
-            let mut has_swarm_wait = false;
-            for (idx, call) in calls.iter().enumerate() {
-                let Some(name) = call.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                emitted_call = true;
-                let tool_use = self.tool_use_id(step_num, Some(idx));
-                let args = call.get("args");
-                if name == "invoke_subagent" {
-                    let kind = args.and_then(|a| arg_string(a, "TypeName"));
-                    let description = args.and_then(|a| arg_string(a, "Role"));
-                    let req_model = args
-                        .and_then(|a| arg_string(a, "Model"))
-                        .filter(|m| !m.eq_ignore_ascii_case("inherit"));
-                    out.signals.push(AntigravitySignal::InvokeSubagent {
-                        tool_use: tool_use.clone(),
-                        timestamp,
-                        kind: kind.clone(),
-                        description: description.clone(),
-                        model: req_model.clone(),
-                    });
-                    out.events.push(Event::SubagentStart {
-                        timestamp,
-                        tool_use,
-                        kind,
-                        description,
-                        model: req_model,
-                        message: message.clone(),
-                        tokens,
-                    });
-                } else if name == "swarm"
-                    && args.and_then(|a| arg_string(a, "action")).as_deref() == Some("add")
-                {
-                    let worker_name = args.and_then(|a| arg_string(a, "name"));
-                    let req_model = args
-                        .and_then(|a| arg_string(a, "model"))
-                        .filter(|m| !m.eq_ignore_ascii_case("inherit"));
-                    let is_batch = args.is_some_and(is_batch_swarm_add);
-                    out.signals.push(AntigravitySignal::SwarmAddRequested {
-                        tool_use: tool_use.clone(),
-                        timestamp,
-                        name: worker_name.clone(),
-                        model: req_model.clone(),
-                        is_batch,
-                    });
-                    out.events.push(Event::SubagentStart {
-                        timestamp,
-                        tool_use,
-                        kind: Some("swarm".to_owned()),
-                        description: worker_name,
-                        model: req_model,
-                        message: message.clone(),
-                        tokens,
-                    });
-                } else {
-                    if name == "swarm"
-                        && args.and_then(|a| arg_string(a, "action")).as_deref() == Some("title")
-                    {
-                        if let (Some(session), Some(title)) = (
-                            self.context.session.as_ref(),
-                            args.and_then(|a| arg_string(a, "title")),
-                        ) {
-                            out.events.push(Event::SessionTitle {
-                                session: session.clone(),
-                                title,
-                                explicit: false,
-                            });
+        }
+        if name == "manage_subagents" {
+            if let Some(a) = args {
+                match arg_string(a, "Action").as_deref() {
+                    Some("kill") => {
+                        let child_ids = extract_killed_ids(a);
+                        if !child_ids.is_empty() {
+                            out.signals
+                                .push(AntigravitySignal::SubagentsKilled { child_ids });
                         }
                     }
-                    if name == "swarm_wait" {
-                        has_swarm_wait = true;
+                    Some("kill_all") => {
+                        out.signals.push(AntigravitySignal::SubagentsKilledAll);
                     }
-                    if name == "manage_subagents" {
-                        if let Some(a) = args {
-                            match arg_string(a, "Action").as_deref() {
-                                Some("kill") => {
-                                    let child_ids = extract_killed_ids(a);
-                                    if !child_ids.is_empty() {
-                                        out.signals
-                                            .push(AntigravitySignal::SubagentsKilled { child_ids });
-                                    }
-                                }
-                                Some("kill_all") => {
-                                    out.signals.push(AntigravitySignal::SubagentsKilledAll);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    out.events.push(Event::ToolUseStart {
-                        timestamp,
-                        tool_use,
-                        name: name.to_owned(),
-                        argument: args.and_then(tool_argument),
-                        model: model.clone(),
-                        message: message.clone(),
-                        tokens,
-                    });
+                    _ => {}
                 }
             }
-            if !emitted_call {
-                return LineStatus::Malformed;
-            }
-            if has_swarm_wait && status == Some("DONE") {
-                out.events.push(Event::TurnEnd { timestamp });
-                out.signals.push(AntigravitySignal::SwarmWaiting);
-            }
-            return LineStatus::Recognized(timestamp);
         }
+    }
 
-        if model.is_some() {
-            self.last_model = model.clone();
+    fn translate_planner_text_turn(
+        &mut self,
+        meta: PlannerTurnMeta<'_>,
+        out: &mut AntigravityLineOutput,
+    ) -> LineStatus {
+        if meta.model.is_some() {
+            self.last_model = meta.model.clone();
         }
         out.events.push(Event::AssistantTurn {
-            timestamp,
-            model,
-            effort,
+            timestamp: meta.timestamp,
+            model: meta.model,
+            effort: meta.effort,
             advisor: None,
-            message,
-            tokens,
+            message: meta.message,
+            tokens: meta.tokens,
         });
-        match status {
+        match meta.status {
             Some("DONE") => {
                 // Only close the turn when no background task is still running.
                 if self.open_tasks.is_empty() {
-                    out.events.push(Event::TurnEnd { timestamp });
+                    out.events.push(Event::TurnEnd {
+                        timestamp: meta.timestamp,
+                    });
                     out.signals.push(AntigravitySignal::TurnClosed);
                 } else {
                     out.signals.push(AntigravitySignal::TurnOpened);
@@ -363,14 +439,16 @@ impl AntigravityTranslator {
             }
             Some("CANCELLED") => {
                 self.open_tasks.clear();
-                out.events.push(Event::TurnEnd { timestamp });
+                out.events.push(Event::TurnEnd {
+                    timestamp: meta.timestamp,
+                });
                 out.signals.push(AntigravitySignal::Cancelled);
             }
             _ => {
                 out.signals.push(AntigravitySignal::TurnOpened);
             }
         }
-        LineStatus::Recognized(timestamp)
+        LineStatus::Recognized(meta.timestamp)
     }
 
     fn translate_generic(&mut self, value: &Value, out: &mut AntigravityLineOutput) -> LineStatus {
