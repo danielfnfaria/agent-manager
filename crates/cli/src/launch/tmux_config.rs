@@ -11,7 +11,8 @@ use super::tmux::{
     DEFAULT_TERM_POPUP_WIDTH, MIN_STATUS_RIGHT_LENGTH, build_dedicated_status_left,
     build_dedicated_status_right, build_embedded_status_widget, effective_term_key,
     format_tmux_prefix_hint, merge_status_right, query_session_option, run_tmux_raw_output,
-    run_tmux_vec_quiet, sh_double_quote_token, should_bind_default_term_key,
+    run_tmux_vec_quiet, sh_double_quote_token, should_bind_default_popup_escape,
+    should_bind_default_term_key,
 };
 use crate::cli::{DEFAULT_MD_POPUP_HEIGHT, DEFAULT_MD_POPUP_WIDTH, LaunchOptions};
 use std::path::{Path, PathBuf};
@@ -128,6 +129,7 @@ pub struct TmuxTemplateContext {
     pub bind_md_mouse: bool,
     pub bind_md_copy: bool,
     pub bind_term_key: bool,
+    pub bind_popup_escape: bool,
     pub standalone: bool,
     pub embedded_status: bool,
     pub embedded_status_right_changed: bool,
@@ -141,6 +143,7 @@ impl TmuxTemplateContext {
             "bind_md_mouse" => self.bind_md_mouse,
             "bind_md_copy" => self.bind_md_copy,
             "bind_term_key" => self.bind_term_key,
+            "bind_popup_escape" => self.bind_popup_escape,
             "standalone" => self.standalone,
             "embedded_status" => self.embedded_status,
             "embedded_status_right_changed" => self.embedded_status_right_changed,
@@ -274,6 +277,17 @@ fn query_should_bind_term_key(tmux_bin: &Path, opts: &LaunchOptions) -> bool {
     should_bind_default_term_key(output.status.success(), &stdout)
 }
 
+fn query_should_bind_popup_escape(tmux_bin: &Path) -> bool {
+    let Ok(output) = Command::new(tmux_bin)
+        .args(["list-keys", "-T", "root", "Escape"])
+        .output()
+    else {
+        return false;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    should_bind_default_popup_escape(output.status.success(), &stdout)
+}
+
 struct TempFileGuard(PathBuf);
 
 impl Drop for TempFileGuard {
@@ -360,6 +374,7 @@ pub(super) fn configure_session_from_template(
         bind_md_mouse: query_should_bind_md_key(tmux_bin, "root", "C-MouseDown1Pane"),
         bind_md_copy: query_should_bind_md_key(tmux_bin, "copy-mode-vi", "o"),
         bind_term_key: query_should_bind_term_key(tmux_bin, opts),
+        bind_popup_escape: query_should_bind_popup_escape(tmux_bin),
         standalone,
         embedded_status,
         embedded_status_right_changed,

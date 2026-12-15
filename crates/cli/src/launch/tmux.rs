@@ -527,6 +527,46 @@ pub fn should_bind_default_term_key(list_keys_ok: bool, list_keys_stdout: &str) 
         || list_keys_stdout.contains("display-popup")
 }
 
+/// Builds the tmux `bind-key -n Escape` arguments that close floating `agent-manager` popups
+/// on `Esc` without affecting normal panes:
+/// - Inside `am-term-*` (persistent shell popup): `detach-client` (keeps running jobs alive).
+/// - Inside `am-md-*` (Markdown `glow -p` popup): `kill-session` (closes viewer cleanly).
+/// - Everywhere else: `send-keys Escape` (passes `Esc` through normally).
+pub fn build_popup_escape_bind_args() -> Vec<String> {
+    vec![
+        "bind-key".to_owned(),
+        "-n".to_owned(),
+        "Escape".to_owned(),
+        "if-shell".to_owned(),
+        "-F".to_owned(),
+        "#{m:am-term-*,#{session_name}}".to_owned(),
+        "detach-client".to_owned(),
+        "if-shell -F \"#{m:am-md-*,#{session_name}}\" \"kill-session\" \"send-keys Escape\""
+            .to_owned(),
+    ]
+}
+
+/// Decides whether `bind-key -n Escape` may be registered without clobbering a user's binding.
+pub fn should_bind_default_popup_escape(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
+    !list_keys_ok || list_keys_stdout.contains("am-term-*")
+}
+
+/// Ensures `bind-key -n Escape` is wired for floating `agent-manager` popups when unbound
+/// or already pointing to our popup-escape handler (never clobbers custom user bindings).
+pub(super) fn ensure_popup_escape_binding(tmux_bin: &Path) {
+    let Ok(output) = Command::new(tmux_bin)
+        .args(["list-keys", "-T", "root", "Escape"])
+        .output()
+    else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if should_bind_default_popup_escape(output.status.success(), &stdout) {
+        let bind_args = build_popup_escape_bind_args();
+        run_tmux_vec_quiet(tmux_bin, &bind_args);
+    }
+}
+
 /// Returns the effective tmux prefix key used to toggle the tmux status bar.
 pub fn effective_status_key(opts: &LaunchOptions) -> &str {
     opts.status_key.as_deref().unwrap_or(DEFAULT_STATUS_KEY)

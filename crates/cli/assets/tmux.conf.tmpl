@@ -27,6 +27,7 @@
 #   # @if bind_md_mouse
 #   # @if bind_md_copy
 #   # @if bind_term_key
+#   # @if bind_popup_escape
 #   # @if standalone
 #   # @if embedded_status
 #   # @if embedded_status_right_changed
@@ -52,9 +53,15 @@ bind-key -T copy-mode-vi o run-shell -b '{{monitor_bin}} tmux-open -c "#{client_
 # @endif
 
 # Toggle a persistent floating shell terminal popup inheriting the active pane/session profile
-# (`prefix + t` or `prefix + d` hides while commands keep running; `exit` or Ctrl+d closes)
+# (`Esc`, `prefix + t`, or `prefix + d` hides while commands keep running; `exit` or Ctrl+d closes)
 # @if bind_term_key
 bind-key -T prefix {{term_key}} run-shell -b '{{monitor_bin}} tmux-term -c "#{client_name}" -W "{{term_popup_width}}" -H "{{term_popup_height}}" "#{pane_id}"'
+# @endif
+
+# Close floating agent-manager popups with Esc (detaches persistent terminal without killing jobs;
+# closes Markdown viewer; forwards Esc normally to all other panes)
+# @if bind_popup_escape
+bind-key -n Escape if-shell -F '#{m:am-term-*,#{session_name}}' 'detach-client' "if-shell -F '#{m:am-md-*,#{session_name}}' 'kill-session' 'send-keys Escape'"
 # @endif
 
 # Dedicated dark status bar for standalone `agent-manager launch` sessions

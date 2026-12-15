@@ -1945,12 +1945,19 @@ fn tmux_open_launches_glow_popup_handles_missing_glow_and_ignores_non_md() {
     let md_file = proj_dir.join("NOTES.MD");
     fs::write(&md_file, "# Hello Markdown\n").unwrap();
 
-    // Fake tmux records its argv into tmux.log.
+    // Fake tmux records its argv into tmux.log and simulates unbound root Escape + session ID.
     let fake_tmux = bin_dir.join("tmux");
     fs::write(
         &fake_tmux,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n",
+            r##"#!/bin/sh
+printf '%s\n' "$*" >> "{}"
+case "$1" in
+  list-keys) exit 1 ;;
+  new-session) printf '$77\n' ;;
+esac
+exit 0
+"##,
             log_file.display()
         ),
     )
@@ -1984,7 +1991,8 @@ fn tmux_open_launches_glow_popup_handles_missing_glow_and_ignores_non_md() {
     );
     fs::write(&log_file, "").unwrap();
 
-    // 2. With `glow` in PATH: opens `display-popup -E ... -- <glow> -p <file>`.
+    // 2. With `glow` in PATH: creates a transient `am-md-*` session running `glow -p`,
+    //    ensures `Esc` popup-close binding, attaches in `display-popup -E`, and cleans up on exit.
     let fake_glow = bin_dir.join("glow");
     fs::write(&fake_glow, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&fake_glow, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2004,6 +2012,7 @@ fn tmux_open_launches_glow_popup_handles_missing_glow_and_ignores_non_md() {
             "80%",
         ])
         .env("PATH", &bin_dir)
+        .env("TMUX", "/tmp/tmux-501/default,123,0")
         .output()
         .unwrap();
     assert_eq!(
@@ -2014,16 +2023,28 @@ fn tmux_open_launches_glow_popup_handles_missing_glow_and_ignores_non_md() {
     );
     let logged = fs::read_to_string(&log_file).unwrap();
     assert!(
-        logged.contains("display-popup -E -c /dev/ttys009 -w 90% -h 80% -T  NOTES.MD "),
-        "unexpected display-popup invocation:\n{logged}"
+        logged.contains(
+            "bind-key -n Escape if-shell -F #{m:am-term-*,#{session_name}} detach-client"
+        ),
+        "expected Escape popup-close binding:\n{logged}"
     );
     assert!(
-        logged.contains(&format!(
-            "-- {} -p {}",
-            fake_glow.display(),
-            md_file.display()
-        )),
-        "expected glow -p with resolved path:\n{logged}"
+        logged.contains("new-session -d -P -F #{session_id} -s am-md-")
+            && logged.contains(&format!(
+                "-- {} -p {}",
+                fake_glow.display(),
+                md_file.display()
+            )),
+        "expected transient am-md-* session running glow -p:\n{logged}"
+    );
+    assert!(
+        logged.contains("display-popup -E -c /dev/ttys009 -w 90% -h 80% -T  NOTES.MD · Esc close ")
+            && logged.contains("attach-session -t =am-md-"),
+        "unexpected display-popup attach invocation:\n{logged}"
+    );
+    assert!(
+        logged.contains("kill-session -t $77"),
+        "expected transient am-md-* session cleanup:\n{logged}"
     );
     fs::write(&log_file, "").unwrap();
 
@@ -2233,7 +2254,7 @@ exit 0
         .find(|l| l.starts_with("display-popup "))
         .unwrap_or_else(|| panic!("expected display-popup attach in:\n{log}"));
     assert!(
-        popup_line.contains("-T  infra (pravaler) · ^b d hide "),
+        popup_line.contains("-T  infra (pravaler) · Esc hide "),
         "{popup_line}"
     );
     assert!(

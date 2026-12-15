@@ -2,11 +2,26 @@
 //! in a floating tmux popup rendered with `glow -p` (`agent-manager tmux-open`).
 
 use super::resolve_in_path;
-use super::tmux::run_tmux_vec_quiet;
+use super::term_popup::{
+    TermPopupAttachSpec, build_term_popup_attach_args, build_term_scratch_option_commands,
+    resolve_socket_path,
+};
+use super::tmux::{
+    ensure_popup_escape_binding, run_tmux_output, run_tmux_quiet, run_tmux_vec_quiet,
+};
 use crate::cli::TmuxOpenOptions;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Name prefix shared by transient Markdown viewer sessions (`am-md-<pid>`),
+/// allowing `bind-key -n Escape` to close the viewer popup cleanly on `Esc`.
+pub const MD_POPUP_SESSION_PREFIX: &str = "am-md-";
+
+/// Builds a transient tmux session name for `agent-manager tmux-open`.
+pub fn md_popup_session_name(pid: u32) -> String {
+    format!("{MD_POPUP_SESSION_PREFIX}{pid}")
+}
 
 /// Resolved Markdown target ready to be opened by `glow -p`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,9 +258,45 @@ pub fn build_missing_glow_message_args(client: Option<&str>) -> Vec<String> {
     args
 }
 
+/// Builds the tmux `new-session -d` arguments that host `glow -p` inside a transient
+/// `am-md-*` session so pressing `Esc` closes the Markdown popup cleanly.
+pub fn build_md_session_create_args(
+    session_name: &str,
+    cwd: &Path,
+    glow_bin: &Path,
+    target_arg: &str,
+) -> Vec<String> {
+    vec![
+        "new-session".to_owned(),
+        "-d".to_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        "#{session_id}".to_owned(),
+        "-s".to_owned(),
+        session_name.to_owned(),
+        "-c".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+        "--".to_owned(),
+        glow_bin.to_string_lossy().into_owned(),
+        "-p".to_owned(),
+        target_arg.to_owned(),
+    ]
+}
+
+struct KillSessionGuard<'a> {
+    tmux_bin: &'a Path,
+    session_target: String,
+}
+
+impl Drop for KillSessionGuard<'_> {
+    fn drop(&mut self) {
+        run_tmux_quiet(self.tmux_bin, &["kill-session", "-t", &self.session_target]);
+    }
+}
+
 /// Executes `agent-manager tmux-open`: opens Markdown links/paths in a floating `glow -p`
-/// tmux popup, displays a status-line hint if `glow` is unavailable, and silently ignores
-/// non-Markdown clicks or missing local files.
+/// tmux popup (closable with `Esc` or `q`), displays a status-line hint if `glow` is
+/// unavailable, and silently ignores non-Markdown clicks or missing local files.
 pub fn run_tmux_open(opts: &TmuxOpenOptions) -> Result<u8, String> {
     let cwd = opts
         .cwd
@@ -279,16 +330,34 @@ pub fn run_tmux_open(opts: &TmuxOpenOptions) -> Result<u8, String> {
         return Ok(0);
     };
 
-    let title = target.popup_title();
+    ensure_popup_escape_binding(&tmux_bin);
+
+    let title = format!(" {} · Esc close ", target.popup_title());
     let target_arg = target.as_glow_arg();
-    let popup_args = build_md_popup_args(&MdPopupSpec {
+    let session_name = md_popup_session_name(std::process::id());
+    let create_args = build_md_session_create_args(&session_name, &cwd, &glow_bin, &target_arg);
+    let md_session_id = run_tmux_output(&tmux_bin, &create_args)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| session_name.clone());
+    let _cleanup = KillSessionGuard {
+        tmux_bin: &tmux_bin,
+        session_target: md_session_id.clone(),
+    };
+    for cmd in build_term_scratch_option_commands(&md_session_id) {
+        run_tmux_vec_quiet(&tmux_bin, &cmd);
+    }
+
+    let socket_path = resolve_socket_path(&tmux_bin);
+    let popup_args = build_term_popup_attach_args(&TermPopupAttachSpec {
         width: &opts.width,
         height: &opts.height,
         client: opts.client.as_deref(),
         title: &title,
         cwd: &cwd,
-        glow_bin: &glow_bin,
-        target_arg: &target_arg,
+        tmux_bin: &tmux_bin,
+        socket_path: socket_path.as_deref(),
+        scratch_name: &session_name,
     });
 
     let status = Command::new(&tmux_bin)

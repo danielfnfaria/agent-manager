@@ -16,8 +16,8 @@ use super::env::{
     query_tmux_env_map, resolve_in_path,
 };
 use super::tmux::{
-    MAX_TMUX_CREATE_ENV_BYTES, build_session_option_args, format_tmux_prefix_hint,
-    query_session_option, run_tmux_output, run_tmux_vec_quiet, sanitize_tmux_name,
+    MAX_TMUX_CREATE_ENV_BYTES, build_session_option_args, ensure_popup_escape_binding,
+    run_tmux_output, run_tmux_vec_quiet, sanitize_tmux_name,
 };
 use super::toggle::query_pane_env_sync;
 use crate::cli::TmuxTermOptions;
@@ -54,26 +54,17 @@ pub fn parse_tmux_socket_path(tmux_env: Option<&str>) -> Option<String> {
 }
 
 /// Formats the popup border title showing the working directory basename, optional active
-/// profile badge, and detach hint so users know hiding preserves running commands.
-pub fn format_term_popup_title(
-    cwd: &Path,
-    active_profile: Option<&str>,
-    prefix_hint: &str,
-) -> String {
+/// profile badge, and `Esc` hide hint so users know closing preserves running commands.
+pub fn format_term_popup_title(cwd: &Path, active_profile: Option<&str>) -> String {
     let dir_name = cwd
         .file_name()
         .and_then(|s| s.to_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("term");
-    let prefix = if prefix_hint.trim().is_empty() {
-        "^b"
-    } else {
-        prefix_hint.trim()
-    };
     match active_profile.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(profile) => format!(" {dir_name} ({profile}) · {prefix} d hide "),
-        None => format!(" {dir_name} · {prefix} d hide "),
+        Some(profile) => format!(" {dir_name} ({profile}) · Esc hide "),
+        None => format!(" {dir_name} · Esc hide "),
     }
 }
 
@@ -281,7 +272,7 @@ fn resolve_default_shell(tmux_bin: &Path) -> PathBuf {
     PathBuf::from("/bin/sh")
 }
 
-fn resolve_socket_path(tmux_bin: &Path) -> Option<String> {
+pub(super) fn resolve_socket_path(tmux_bin: &Path) -> Option<String> {
     let from_env = std::env::var("TMUX").ok();
     parse_tmux_socket_path(from_env.as_deref()).or_else(|| {
         run_tmux_output(
@@ -400,16 +391,15 @@ pub fn run_tmux_term(opts: &TmuxTermOptions) -> Result<u8, String> {
         ensure_scratch_session(&tmux_bin, &scratch_name, &cwd, &merged_sync)?;
     }
 
+    ensure_popup_escape_binding(&tmux_bin);
+
     let active_profile = AgentEnvSync::resolve_effective_var(
         "ACTIVE_PROFILE",
         &global_env,
         &host_session_env,
         pane_overlay.as_ref(),
     );
-    let prefix_raw =
-        query_session_option(&tmux_bin, &target.session_id, "prefix").unwrap_or_default();
-    let prefix_hint = format_tmux_prefix_hint(&prefix_raw);
-    let title = format_term_popup_title(&cwd, active_profile.as_deref(), &prefix_hint);
+    let title = format_term_popup_title(&cwd, active_profile.as_deref());
     let socket_path = resolve_socket_path(&tmux_bin);
 
     let popup_args = build_term_popup_attach_args(&TermPopupAttachSpec {

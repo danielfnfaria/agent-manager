@@ -1604,6 +1604,7 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
         bind_md_mouse: true,
         bind_md_copy: false,
         bind_term_key: true,
+        bind_popup_escape: true,
         standalone: true,
         embedded_status: false,
         embedded_status_right_changed: false,
@@ -1628,6 +1629,12 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
     assert!(
         rendered.contains(
             "bind-key -T prefix t run-shell -b '/usr/local/bin/agent-manager tmux-term -c \"#{client_name}\" -W \"85%\" -H \"80%\" \"#{pane_id}\"'"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "bind-key -n Escape if-shell -F '#{m:am-term-*,#{session_name}}' 'detach-client'"
         ),
         "{rendered}"
     );
@@ -1775,12 +1782,49 @@ fn tmux_term_scratch_session_env_merge_and_builders() {
     assert_eq!(parse_tmux_socket_path(None), None);
 
     assert_eq!(
-        format_term_popup_title(Path::new("/work/infra"), Some("pravaler"), "^b"),
-        " infra (pravaler) · ^b d hide "
+        format_term_popup_title(Path::new("/work/infra"), Some("pravaler")),
+        " infra (pravaler) · Esc hide "
     );
     assert_eq!(
-        format_term_popup_title(Path::new("/work/agent-manager"), None, "^a"),
-        " agent-manager · ^a d hide "
+        format_term_popup_title(Path::new("/work/agent-manager"), None),
+        " agent-manager · Esc hide "
+    );
+
+    // Esc popup close binding & guard never clobber custom user Escape bindings.
+    let esc_bind = build_popup_escape_bind_args();
+    assert_eq!(esc_bind[0], "bind-key");
+    assert_eq!(esc_bind[1], "-n");
+    assert_eq!(esc_bind[2], "Escape");
+    assert!(esc_bind[5].contains("am-term-*"));
+    assert_eq!(esc_bind[6], "detach-client");
+    assert!(esc_bind[7].contains("am-md-*") && esc_bind[7].contains("kill-session"));
+    assert!(should_bind_default_popup_escape(false, ""));
+    assert!(should_bind_default_popup_escape(
+        true,
+        "bind-key -T root Escape if-shell -F '#{m:am-term-*,#{session_name}}' detach-client ..."
+    ));
+    assert!(!should_bind_default_popup_escape(
+        true,
+        "bind-key -T root Escape copy-mode"
+    ));
+
+    // Transient Markdown session helper for Esc-closable glow popups.
+    assert_eq!(md_popup_session_name(4242), "am-md-4242");
+    let md_create = build_md_session_create_args(
+        "am-md-4242",
+        Path::new("/work/repo"),
+        Path::new("/opt/homebrew/bin/glow"),
+        "/work/repo/README.md",
+    );
+    assert!(
+        md_create.windows(2).any(|w| w == ["-s", "am-md-4242"]),
+        "{md_create:?}"
+    );
+    assert!(
+        md_create
+            .windows(3)
+            .any(|w| w == ["/opt/homebrew/bin/glow", "-p", "/work/repo/README.md"]),
+        "{md_create:?}"
     );
 
     // Merge host session delta + pane overlay (`in-place` / `-w` launch profile).
