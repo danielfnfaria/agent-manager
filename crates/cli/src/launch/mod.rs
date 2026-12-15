@@ -8,6 +8,7 @@
 mod correlation;
 mod env;
 mod open_md;
+mod term_popup;
 mod tmux;
 mod tmux_config;
 mod toggle;
@@ -24,15 +25,21 @@ pub use correlation::{
     plan_correlation,
 };
 pub use env::{
-    AgentEnvSync, ForwardedEnv, TmuxEnvEntry, build_env_exec_argv, build_env_exec_argv_with_unsets,
-    build_session_env_commands, format_redacted_tmux_preview, is_sensitive_env_key,
-    is_tmux_managed_env_key, parse_tmux_show_environment, resolve_effective_tmux_env,
-    resolve_in_path,
+    AgentEnvSync, ForwardedEnv, MAX_PANE_ENV_SYNC_BYTES, TmuxEnvEntry, build_env_exec_argv,
+    build_env_exec_argv_with_unsets, build_session_env_commands, format_redacted_tmux_preview,
+    is_sensitive_env_key, is_tmux_managed_env_key, parse_tmux_show_environment,
+    resolve_effective_tmux_env, resolve_in_path,
 };
 pub use open_md::{
     MarkdownTarget, MdPopupSpec, build_md_popup_args, build_missing_glow_message_args,
     has_markdown_extension, percent_decode, resolve_glow_in, resolve_markdown_target,
     run_tmux_open,
+};
+pub use term_popup::{
+    TERM_SCRATCH_PREFIX, TermPaneContext, TermPopupAttachSpec, TermScratchCreateSpec,
+    build_detach_client_args, build_term_popup_attach_args, build_term_scratch_create_args,
+    build_term_scratch_option_commands, format_term_popup_title, is_term_scratch_session,
+    parse_term_pane_context, parse_tmux_socket_path, run_tmux_term, term_scratch_session_name,
 };
 pub use tmux::{
     DEFAULT_POPUP_KEY, DEFAULT_STATUS_INTERVAL_SECS, DEFAULT_STATUS_KEY, DEFAULT_TERM_KEY,
@@ -80,7 +87,9 @@ use tmux::{
     install_launch_keybindings, query_pane_session_id, run_tmux_output, run_tmux_quiet,
     set_pane_option,
 };
-use toggle::{PaneToggleMetadata, clear_pane_toggle_metadata, store_pane_toggle_metadata};
+use toggle::{
+    PaneToggleMetadata, clear_pane_toggle_metadata, store_pane_env_sync, store_pane_toggle_metadata,
+};
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
@@ -237,17 +246,13 @@ fn prepare_launch(opts: &LaunchOptions) -> Result<PreparedLaunch, String> {
     let inside_tmux = std::env::var("TMUX")
         .ok()
         .is_some_and(|v| !v.trim().is_empty());
-    let env_sync = if !inside_tmux || opts.new_window {
-        let caller_env: BTreeMap<String, String> = std::env::vars().collect();
-        let tmux_env = query_effective_tmux_env(&bins.tmux_bin, inside_tmux);
-        AgentEnvSync::compute(
-            &caller_env,
-            tmux_env.as_ref(),
-            &memory_injection.extra_agent_env,
-        )
-    } else {
-        AgentEnvSync::default()
-    };
+    let caller_env: BTreeMap<String, String> = std::env::vars().collect();
+    let tmux_env = query_effective_tmux_env(&bins.tmux_bin, inside_tmux);
+    let env_sync = AgentEnvSync::compute(
+        &caller_env,
+        tmux_env.as_ref(),
+        &memory_injection.extra_agent_env,
+    );
     let term_size = crossterm::terminal::size().unwrap_or((120, 40));
 
     Ok(PreparedLaunch {
@@ -399,7 +404,7 @@ fn print_dry_run_status_and_keys(
         println!("term_key: disabled");
     } else {
         let key = effective_term_key(opts);
-        let bind = build_term_bind_args(key);
+        let bind = build_term_bind_args(key, monitor_bin);
         println!(
             "term_key: prefix + {key} ({})",
             format_shell_preview(tmux_bin, &bind)
@@ -734,6 +739,9 @@ fn run_new_window(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Str
         run_tmux_quiet(ctx.tmux_bin, &["kill-window", "-t", window_id]);
         return Err(err);
     }
+    // Preserve the caller's profile delta on the agent pane (without mutating the shared
+    // tmux session) so `prefix + t` (`tmux-term`) opens with the same active profile.
+    store_pane_env_sync(ctx.tmux_bin, agent_pane, ctx.env_sync);
 
     Ok(0)
 }
@@ -829,6 +837,9 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
             vault_dir: ctx.vault_dir,
         },
     );
+    // Preserve the caller's profile delta on the agent pane (without mutating the shared
+    // tmux session) so `prefix + t` (`tmux-term`) inherits the active pane's profile.
+    store_pane_env_sync(ctx.tmux_bin, &current_pane, ctx.env_sync);
     if let Some(session_id) = query_pane_session_id(ctx.tmux_bin, &current_pane) {
         configure_session_status_bar(ctx.tmux_bin, &session_id, ctx.monitor_bin, ctx.opts, false);
     }

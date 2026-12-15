@@ -2,7 +2,7 @@ use super::correlation::{
     DEFAULT_LOGS_FOOTER_HEIGHT, adapt_monitor_args_for_popup, build_adhoc_monitor_args,
     build_adhoc_popup_monitor_args, clamp_footer_height,
 };
-use super::env::{ForwardedEnv, resolve_in_path};
+use super::env::{AgentEnvSync, ForwardedEnv, MAX_PANE_ENV_SYNC_BYTES, resolve_in_path};
 use super::tmux::{
     DisplayPopupSpec, build_display_popup_args, build_split_footer_args, query_pane_format,
     run_tmux_output, run_tmux_quiet, set_or_unset_pane_option, set_pane_option, unset_pane_option,
@@ -23,6 +23,7 @@ const OPT_WATCH_PID: &str = "@am_watch_pid";
 const OPT_SESSION_ID: &str = "@am_session_id";
 const OPT_MEMORY_ENABLED: &str = "@am_memory";
 const OPT_VAULT_DIR: &str = "@am_vault";
+const OPT_ENV_SYNC: &str = "@am_env_sync";
 
 pub(super) struct PaneToggleMetadata<'a> {
     pub agent_pane: &'a str,
@@ -64,6 +65,22 @@ pub(super) fn store_pane_toggle_metadata(tmux_bin: &Path, meta: &PaneToggleMetad
     set_pane_option(tmux_bin, meta.footer_pane, OPT_AGENT_PANE, meta.agent_pane);
 }
 
+pub(super) fn store_pane_env_sync(tmux_bin: &Path, pane_id: &str, sync: &AgentEnvSync) {
+    if sync.is_empty() {
+        unset_pane_option(tmux_bin, pane_id, OPT_ENV_SYNC);
+        return;
+    }
+    let bounded = sync.budgeted_for_storage(MAX_PANE_ENV_SYNC_BYTES);
+    if let Ok(json) = bounded.to_json_string() {
+        set_pane_option(tmux_bin, pane_id, OPT_ENV_SYNC, &json);
+    }
+}
+
+pub(super) fn query_pane_env_sync(tmux_bin: &Path, pane_id: &str) -> Option<AgentEnvSync> {
+    let raw = query_pane_format(tmux_bin, pane_id, "#{@am_env_sync}")?;
+    AgentEnvSync::from_json_str(&raw).filter(|sync| !sync.is_empty())
+}
+
 pub(super) fn clear_pane_toggle_metadata(tmux_bin: &Path, pane_id: &str) {
     for opt in [
         OPT_AGENT_PANE,
@@ -75,6 +92,7 @@ pub(super) fn clear_pane_toggle_metadata(tmux_bin: &Path, pane_id: &str) {
         OPT_SESSION_ID,
         OPT_MEMORY_ENABLED,
         OPT_VAULT_DIR,
+        OPT_ENV_SYNC,
     ] {
         unset_pane_option(tmux_bin, pane_id, opt);
     }

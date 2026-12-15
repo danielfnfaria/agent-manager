@@ -1,7 +1,10 @@
 use super::env::{
     AgentEnvSync, ForwardedEnv, build_env_exec_argv, build_env_exec_argv_with_unsets,
 };
-use crate::cli::{LaunchAgent, LaunchOptions};
+use crate::cli::{
+    DEFAULT_TERM_POPUP_HEIGHT as CLI_DEFAULT_TERM_POPUP_HEIGHT,
+    DEFAULT_TERM_POPUP_WIDTH as CLI_DEFAULT_TERM_POPUP_WIDTH, LaunchAgent, LaunchOptions,
+};
 use std::path::Path;
 use std::process::Command;
 
@@ -12,8 +15,8 @@ pub const DEFAULT_POPUP_KEY: &str = "A";
 /// Default tmux prefix key bound to open a floating shell terminal popup (`prefix + t`).
 pub const DEFAULT_TERM_KEY: &str = "t";
 /// Default dimensions for the floating shell terminal popup (`prefix + t`).
-pub const DEFAULT_TERM_POPUP_WIDTH: &str = "85%";
-pub const DEFAULT_TERM_POPUP_HEIGHT: &str = "80%";
+pub const DEFAULT_TERM_POPUP_WIDTH: &str = CLI_DEFAULT_TERM_POPUP_WIDTH;
+pub const DEFAULT_TERM_POPUP_HEIGHT: &str = CLI_DEFAULT_TERM_POPUP_HEIGHT;
 /// Default tmux prefix key bound to toggle the tmux status bar (`prefix + b`).
 pub const DEFAULT_STATUS_KEY: &str = "b";
 /// Default refresh interval (seconds) for the live `tmux-status` widget.
@@ -30,7 +33,7 @@ pub(super) const DEDICATED_WINDOW_STATUS_FORMAT: &str =
     "#[fg=colour245,bg=colour235]#{?#{>:#{session_windows},1}, #I:#W ,}";
 /// Safe byte budget for caller environment overrides added to a single tmux
 /// `new-session` / `new-window` command, staying well below tmux's `IMSG_MAXSIZE` (16 KiB).
-const MAX_TMUX_CREATE_ENV_BYTES: usize = 10_000;
+pub(super) const MAX_TMUX_CREATE_ENV_BYTES: usize = 10_000;
 
 /// Inputs for [`build_display_popup_args`].
 pub struct DisplayPopupSpec<'a> {
@@ -492,24 +495,22 @@ pub fn effective_term_key(opts: &LaunchOptions) -> &str {
     opts.term_key.as_deref().unwrap_or(DEFAULT_TERM_KEY)
 }
 
-/// Builds the tmux `bind-key` arguments to open a floating shell terminal popup in the
-/// active pane's working directory (`exit` or `Ctrl+d` closes the popup).
-pub fn build_term_bind_args(key: &str) -> Vec<String> {
+/// Builds the tmux `bind-key` arguments to toggle a persistent floating shell terminal popup
+/// inheriting the active pane/session profile (`prefix + t` or `prefix + d` hides while
+/// commands keep running; `exit` or `Ctrl+d` closes the shell).
+pub fn build_term_bind_args(key: &str, monitor_bin: &Path) -> Vec<String> {
+    let bin = sh_double_quote_token(&monitor_bin.to_string_lossy());
+    let shell_cmd = format!(
+        "{bin} tmux-term -c \"#{{client_name}}\" -W \"{DEFAULT_TERM_POPUP_WIDTH}\" -H \"{DEFAULT_TERM_POPUP_HEIGHT}\" \"#{{pane_id}}\""
+    );
     vec![
         "bind-key".to_owned(),
         "-T".to_owned(),
         "prefix".to_owned(),
         key.to_owned(),
-        "display-popup".to_owned(),
-        "-E".to_owned(),
-        "-w".to_owned(),
-        DEFAULT_TERM_POPUP_WIDTH.to_owned(),
-        "-h".to_owned(),
-        DEFAULT_TERM_POPUP_HEIGHT.to_owned(),
-        "-T".to_owned(),
-        " #{b:pane_current_path} ".to_owned(),
-        "-d".to_owned(),
-        "#{pane_current_path}".to_owned(),
+        "run-shell".to_owned(),
+        "-b".to_owned(),
+        shell_cmd,
     ]
 }
 
@@ -517,10 +518,12 @@ pub fn build_term_bind_args(key: &str) -> Vec<String> {
 /// clobbering a user's custom binding.
 ///
 /// Stock tmux binds `prefix + t` to `clock-mode`, so this allows binding when unbound,
-/// still pointing to stock `clock-mode`, or already pointing to our `display-popup`.
+/// still pointing to stock `clock-mode`, pointing to our `tmux-term`, or upgrading a
+/// previous `agent-manager` `display-popup` binding.
 pub fn should_bind_default_term_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
     !list_keys_ok
         || list_keys_stdout.contains("clock-mode")
+        || list_keys_stdout.contains("tmux-term")
         || list_keys_stdout.contains("display-popup")
 }
 
@@ -744,7 +747,7 @@ pub(super) fn install_launch_keybindings(
                 &alias,
                 true,
                 &should_bind_default_term_key,
-                &build_term_bind_args,
+                &|k| build_term_bind_args(k, monitor_bin),
             );
         }
     }

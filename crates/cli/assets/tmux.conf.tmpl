@@ -51,9 +51,10 @@ bind-key -n C-MouseDown1Pane run-shell -b '{{monitor_bin}} tmux-open -c "#{clien
 bind-key -T copy-mode-vi o run-shell -b '{{monitor_bin}} tmux-open -c "#{client_name}" --hyperlink "#{copy_cursor_hyperlink}" --word "#{copy_cursor_word}" --cwd "#{pane_current_path}" -W "{{md_popup_width}}" -H "{{md_popup_height}}"'
 # @endif
 
-# Open a floating shell terminal popup in the active pane directory (`exit` or Ctrl+d to close)
+# Toggle a persistent floating shell terminal popup inheriting the active pane/session profile
+# (`prefix + t` or `prefix + d` hides while commands keep running; `exit` or Ctrl+d closes)
 # @if bind_term_key
-bind-key -T prefix {{term_key}} display-popup -E -w "{{term_popup_width}}" -h "{{term_popup_height}}" -T " #{b:pane_current_path} " -d "#{pane_current_path}"
+bind-key -T prefix {{term_key}} run-shell -b '{{monitor_bin}} tmux-term -c "#{client_name}" -W "{{term_popup_width}}" -H "{{term_popup_height}}" "#{pane_id}"'
 # @endif
 
 # Dedicated dark status bar for standalone `agent-manager launch` sessions

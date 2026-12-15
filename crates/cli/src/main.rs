@@ -127,6 +127,10 @@ fn run() -> Result<u8, Failure> {
             print!("{}", cli::tmux_popup_help_text());
             Ok(0)
         }
+        Command::TmuxTermHelp => {
+            print!("{}", cli::tmux_term_help_text());
+            Ok(0)
+        }
         Command::TmuxOpenHelp => {
             print!("{}", cli::tmux_open_help_text());
             Ok(0)
@@ -152,6 +156,7 @@ fn run() -> Result<u8, Failure> {
             launch::run_tmux_toggle(pane_id.as_deref()).map_err(Failure::Execution)
         }
         Command::TmuxPopup(opts) => launch::run_tmux_popup(&opts).map_err(Failure::Execution),
+        Command::TmuxTerm(opts) => launch::run_tmux_term(&opts).map_err(Failure::Execution),
         Command::TmuxOpen(opts) => launch::run_tmux_open(&opts).map_err(Failure::Execution),
         Command::TmuxStatus(opts) => {
             let out = &mut io::stdout().lock();

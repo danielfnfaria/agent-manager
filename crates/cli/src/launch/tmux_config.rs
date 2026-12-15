@@ -167,8 +167,8 @@ pub fn render_tmux_conf_template(template: &str, ctx: &TmuxTemplateContext) -> S
     let md_popup_width = escape_tmux_single_quoted_token(&ctx.md_popup_width);
     let md_popup_height = escape_tmux_single_quoted_token(&ctx.md_popup_height);
     let term_key = escape_tmux_double_quoted(&ctx.term_key);
-    let term_popup_width = escape_tmux_double_quoted(&ctx.term_popup_width);
-    let term_popup_height = escape_tmux_double_quoted(&ctx.term_popup_height);
+    let term_popup_width = escape_tmux_single_quoted_token(&ctx.term_popup_width);
+    let term_popup_height = escape_tmux_single_quoted_token(&ctx.term_popup_height);
 
     let replacements: [(&str, &str); 17] = [
         ("{{session_id}}", &session_id),

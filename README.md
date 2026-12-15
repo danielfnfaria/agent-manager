@@ -221,7 +221,7 @@ Add to `~/.tmux.conf` to enable the floating popup, status bar widget, and statu
 
 ```tmux
 bind-key A run-shell -b 'agent-manager tmux-popup -c "#{client_name}" "#{pane_id}"'
-bind-key t display-popup -E -w "85%" -h "80%" -T " #{b:pane_current_path} " -d "#{pane_current_path}"
+bind-key t run-shell -b 'agent-manager tmux-term -c "#{client_name}" "#{pane_id}"'
 bind-key b if-shell -F '#{==:#{status},off}' 'set-option status on' 'set-option status off'
 set -g status-interval 2
 set -ag status-right ' #(agent-manager tmux-status --pane "#{pane_id}" --project "#{pane_current_path}") '
@@ -237,13 +237,13 @@ All shortcuts use your tmux **prefix** (`Ctrl+b` by default) and are only bound 
 | --- | --- | --- |
 | `prefix + a` (`Ctrl+b` then `a`) | Toggle the bottom footer monitor split on/off | `--toggle-key KEY` / `--no-toggle-key` |
 | `prefix + A` (`Ctrl+b` then `Shift+a`) | Open the **floating agent-flow popup** (`--boxes-only`; press `b` inside for logs, `q` or `Esc` to close) | `--popup-key KEY` / `--no-popup-key` |
-| `prefix + t` (`Ctrl+b` then `t`) | Open a **floating shell terminal popup** in the active pane's directory to run checks/commands outside the agent session (`exit` or `Ctrl+d` to close) | `--term-key KEY` / `--no-term-key` |
+| `prefix + t` (`Ctrl+b` then `t`) | Toggle a **persistent floating shell terminal popup** inheriting the active pane/session profile (`prefix + t` or `prefix + d` hides while long-running commands like `terraform apply` keep running; `exit` or `Ctrl+d` closes the shell) | `--term-key KEY` / `--no-term-key` |
 | `prefix + b` (`Ctrl+b` then `b`) | Toggle the **tmux status bar** on/off for the current session | `--status-key KEY` / `--no-status-key` |
 | `Ctrl+Click` (or `o` in `copy-mode-vi`) | Open a clicked/selected `.md` / `.markdown` link or path in a floating **`glow -p` popup** (requires `glow`, e.g. `brew install glow`; non-Markdown clicks are ignored) | Override via `tmux.conf` template |
 
 ### Customizable tmux config template (`tmux.conf`)
 
-`agent-manager launch` renders its tmux session configuration from the built-in template [`crates/cli/assets/tmux.conf.tmpl`](crates/cli/assets/tmux.conf.tmpl) (which enables OSC 8 hyperlinks, session mouse mode, `Ctrl+Click` / `copy-mode-vi o` Markdown popups via `agent-manager tmux-open`, `prefix + t` floating shell terminal popup, and the dedicated/embedded status bar).
+`agent-manager launch` renders its tmux session configuration from the built-in template [`crates/cli/assets/tmux.conf.tmpl`](crates/cli/assets/tmux.conf.tmpl) (which enables OSC 8 hyperlinks, session mouse mode, `Ctrl+Click` / `copy-mode-vi o` Markdown popups via `agent-manager tmux-open`, `prefix + t` persistent floating shell terminal popup via `agent-manager tmux-term`, and the dedicated/embedded status bar).
 
 To customize tmux options, popup dimensions, or bindings without recompiling, copy [`crates/cli/assets/tmux.conf.tmpl`](crates/cli/assets/tmux.conf.tmpl) to `$XDG_CONFIG_HOME/agent-manager/tmux.conf` (defaults to `~/.config/agent-manager/tmux.conf`). All `{{placeholder}}` tokens (`{{session_id}}`, `{{monitor_bin}}`, `{{status_left}}`, `{{status_right}}`, `{{md_popup_width}}`, `{{md_popup_height}}`, `{{term_key}}`, `{{term_popup_width}}`, `{{term_popup_height}}`, etc.) and `# @if <flag>` / `# @endif` guards are expanded automatically before `tmux source-file`.
 
@@ -299,6 +299,7 @@ usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|openco
        agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]
        agent-manager tmux-toggle [PANE_ID]
        agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
+       agent-manager tmux-term [-W|--width W] [-H|--height H] [-c|--client CLIENT] [--cwd DIR] [PANE_ID]
        agent-manager tmux-open [--hyperlink URL] [--word TEXT] [--cwd DIR] [-W|--width W] [-H|--height H] [-c|--client CLIENT]
        agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]
        agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode|codex] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]

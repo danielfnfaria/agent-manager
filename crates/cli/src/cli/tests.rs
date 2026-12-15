@@ -1253,3 +1253,47 @@ fn tmux_open_parses_options_and_validates() {
     assert!(parse_args(&["tmux-open", "-W", "101%"]).is_err());
     assert!(parse_args(&["tmux-open", "--unknown"]).is_err());
 }
+
+#[test]
+fn tmux_term_parses_options_and_validates() {
+    assert!(matches!(
+        parse_args(&["tmux-term", "--help"]),
+        Ok(Command::TmuxTermHelp)
+    ));
+    assert!(tmux_term_help_text().contains("terraform apply"));
+    assert!(help_text().contains("tmux-term"));
+
+    let Ok(Command::TmuxTerm(defaults)) = parse_args(&["tmux-term"]) else {
+        panic!("expected Command::TmuxTerm");
+    };
+    assert_eq!(defaults.pane_id, None);
+    assert_eq!(defaults.cwd, None);
+    assert_eq!(defaults.client, None);
+    assert_eq!(defaults.width, DEFAULT_TERM_POPUP_WIDTH);
+    assert_eq!(defaults.height, DEFAULT_TERM_POPUP_HEIGHT);
+
+    let Ok(Command::TmuxTerm(opts)) = parse_args(&[
+        "tmux-term",
+        "-c",
+        "/dev/ttys003",
+        "-W",
+        "90%",
+        "-H",
+        "75%",
+        "--cwd",
+        "/tmp/infra",
+        "%42",
+    ]) else {
+        panic!("expected Command::TmuxTerm");
+    };
+    assert_eq!(opts.client.as_deref(), Some("/dev/ttys003"));
+    assert_eq!(opts.width, "90%");
+    assert_eq!(opts.height, "75%");
+    assert_eq!(opts.cwd, Some(PathBuf::from("/tmp/infra")));
+    assert_eq!(opts.pane_id.as_deref(), Some("%42"));
+
+    assert!(parse_args(&["tmux-term", "-W", "0%"]).is_err());
+    assert!(parse_args(&["tmux-term", "-H", "120%"]).is_err());
+    assert!(parse_args(&["tmux-term", "%1", "%2"]).is_err());
+    assert!(parse_args(&["tmux-term", "--unknown"]).is_err());
+}

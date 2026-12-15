@@ -1627,7 +1627,7 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
     );
     assert!(
         rendered.contains(
-            "bind-key -T prefix t display-popup -E -w \"85%\" -h \"80%\" -T \" #{b:pane_current_path} \" -d \"#{pane_current_path}\""
+            "bind-key -T prefix t run-shell -b '/usr/local/bin/agent-manager tmux-term -c \"#{client_name}\" -W \"85%\" -H \"80%\" \"#{pane_id}\"'"
         ),
         "{rendered}"
     );
@@ -1728,7 +1728,7 @@ fn term_keybinding_and_guard_allow_clock_mode_without_clobbering_user_bindings()
     opts.term_key = Some("T".to_owned());
     assert_eq!(effective_term_key(&opts), "T");
 
-    let bind = build_term_bind_args("t");
+    let bind = build_term_bind_args("t", Path::new("/usr/local/bin/agent-manager"));
     assert_eq!(
         bind,
         vec![
@@ -1736,25 +1736,22 @@ fn term_keybinding_and_guard_allow_clock_mode_without_clobbering_user_bindings()
             "-T",
             "prefix",
             "t",
-            "display-popup",
-            "-E",
-            "-w",
-            "85%",
-            "-h",
-            "80%",
-            "-T",
-            " #{b:pane_current_path} ",
-            "-d",
-            "#{pane_current_path}",
+            "run-shell",
+            "-b",
+            "/usr/local/bin/agent-manager tmux-term -c \"#{client_name}\" -W \"85%\" -H \"80%\" \"#{pane_id}\"",
         ]
     );
 
-    // Guard allows unbound, stock tmux `clock-mode`, and repeated our `display-popup`,
-    // while preserving custom user bindings.
+    // Guard allows unbound, stock tmux `clock-mode`, our `tmux-term`, and upgrades
+    // from the previous `display-popup` binding while preserving custom user bindings.
     assert!(should_bind_default_term_key(false, ""));
     assert!(should_bind_default_term_key(
         true,
         "bind-key    -T prefix       t                      clock-mode"
+    ));
+    assert!(should_bind_default_term_key(
+        true,
+        "bind-key -T prefix t run-shell -b 'agent-manager tmux-term -c \"#{client_name}\" \"#{pane_id}\"'"
     ));
     assert!(should_bind_default_term_key(
         true,
@@ -1764,4 +1761,168 @@ fn term_keybinding_and_guard_allow_clock_mode_without_clobbering_user_bindings()
         true,
         "bind-key -T prefix t new-window"
     ));
+}
+
+#[test]
+fn tmux_term_scratch_session_env_merge_and_builders() {
+    assert!(is_term_scratch_session("am-term-s49-p107"));
+    assert!(!is_term_scratch_session("am-agy-agent-manager-4eb13682"));
+    assert_eq!(term_scratch_session_name("$49", "%107"), "am-term-s49-p107");
+    assert_eq!(
+        parse_tmux_socket_path(Some("/private/tmp/tmux-501/default,61509,49")),
+        Some("/private/tmp/tmux-501/default".to_owned())
+    );
+    assert_eq!(parse_tmux_socket_path(None), None);
+
+    assert_eq!(
+        format_term_popup_title(Path::new("/work/infra"), Some("pravaler"), "^b"),
+        " infra (pravaler) · ^b d hide "
+    );
+    assert_eq!(
+        format_term_popup_title(Path::new("/work/agent-manager"), None, "^a"),
+        " agent-manager · ^a d hide "
+    );
+
+    // Merge host session delta + pane overlay (`in-place` / `-w` launch profile).
+    let global = parse_tmux_show_environment(
+        "ACTIVE_PROFILE=issuerdirect\nKUBECONFIG=/kube/issuerdirect\nSTALE=1\n",
+    );
+    let host_session = parse_tmux_show_environment("SESSION_VAR=keep\n-STALE\n");
+    let pane_overlay = AgentEnvSync {
+        set_vars: vec![
+            ("ACTIVE_PROFILE".to_owned(), "pravaler".to_owned()),
+            ("KUBECONFIG".to_owned(), "/kube/pravaler".to_owned()),
+        ],
+        unset_vars: vec!["SESSION_VAR".to_owned()],
+    };
+    let merged = AgentEnvSync::merge_session_and_pane(&host_session, Some(&pane_overlay));
+    assert_eq!(
+        merged.set_vars,
+        vec![
+            ("ACTIVE_PROFILE".to_owned(), "pravaler".to_owned()),
+            ("KUBECONFIG".to_owned(), "/kube/pravaler".to_owned()),
+        ]
+    );
+    assert_eq!(
+        merged.unset_vars,
+        vec!["SESSION_VAR".to_owned(), "STALE".to_owned()]
+    );
+    assert_eq!(
+        AgentEnvSync::resolve_effective_var(
+            "ACTIVE_PROFILE",
+            &global,
+            &host_session,
+            Some(&pane_overlay)
+        ),
+        Some("pravaler".to_owned())
+    );
+
+    // Host session removing ACTIVE_PROFILE overrides global.
+    let stripped_session = parse_tmux_show_environment("-ACTIVE_PROFILE\n");
+    assert_eq!(
+        AgentEnvSync::resolve_effective_var("ACTIVE_PROFILE", &global, &stripped_session, None),
+        None
+    );
+
+    let create = build_term_scratch_create_args(&TermScratchCreateSpec {
+        scratch_name: "am-term-s9-p30",
+        cwd: Path::new("/work/infra"),
+        shell_bin: Path::new("/bin/zsh"),
+        env_sync: &merged,
+    });
+    assert!(
+        create.windows(2).any(|w| w == ["-s", "am-term-s9-p30"]),
+        "{create:?}"
+    );
+    assert!(
+        create
+            .windows(2)
+            .any(|w| w == ["-e", "ACTIVE_PROFILE=pravaler"]),
+        "{create:?}"
+    );
+    assert!(
+        create
+            .windows(2)
+            .any(|w| w == ["-e", "KUBECONFIG=/kube/pravaler"]),
+        "{create:?}"
+    );
+    assert!(
+        create
+            .windows(5)
+            .any(|w| w == ["/usr/bin/env", "-u", "SESSION_VAR", "-u", "STALE"]),
+        "{create:?}"
+    );
+    assert_eq!(create.last().map(String::as_str), Some("/bin/zsh"));
+
+    let opts_cmds = build_term_scratch_option_commands("$55");
+    assert_eq!(opts_cmds.len(), 4);
+    assert!(opts_cmds.contains(&vec![
+        "set-option".to_owned(),
+        "-t".to_owned(),
+        "$55".to_owned(),
+        "detach-on-destroy".to_owned(),
+        "on".to_owned(),
+    ]));
+    assert!(opts_cmds.contains(&vec![
+        "set-option".to_owned(),
+        "-t".to_owned(),
+        "$55".to_owned(),
+        "status".to_owned(),
+        "off".to_owned(),
+    ]));
+
+    let attach = build_term_popup_attach_args(&TermPopupAttachSpec {
+        width: "85%",
+        height: "80%",
+        client: Some("/dev/ttys005"),
+        title: " infra (pravaler) · ^b d hide ",
+        cwd: Path::new("/work/infra"),
+        tmux_bin: Path::new("/opt/homebrew/bin/tmux"),
+        socket_path: Some("/private/tmp/tmux-501/default"),
+        scratch_name: "am-term-s9-p30",
+    });
+    assert_eq!(
+        attach,
+        vec![
+            "display-popup",
+            "-E",
+            "-c",
+            "/dev/ttys005",
+            "-w",
+            "85%",
+            "-h",
+            "80%",
+            "-T",
+            " infra (pravaler) · ^b d hide ",
+            "-d",
+            "/work/infra",
+            "--",
+            "/usr/bin/env",
+            "-u",
+            "TMUX",
+            "/opt/homebrew/bin/tmux",
+            "-S",
+            "/private/tmp/tmux-501/default",
+            "attach-session",
+            "-t",
+            "=am-term-s9-p30",
+        ]
+    );
+
+    assert_eq!(
+        build_detach_client_args(Some("/dev/ttys009"), "$55"),
+        vec!["detach-client", "-t", "/dev/ttys009"]
+    );
+    assert_eq!(
+        build_detach_client_args(None, "$55"),
+        vec!["detach-client", "-s", "$55"]
+    );
+
+    let parsed =
+        parse_term_pane_context("$49|am-agy-agent-manager|%107|/work/repo|%107|36204|/work/repo")
+            .expect("expected parsed context");
+    assert_eq!(parsed.session_id, "$49");
+    assert_eq!(parsed.pane_id, "%107");
+    assert_eq!(parsed.watch_pid, Some(36204));
+    assert_eq!(parsed.stored_cwd, Some(PathBuf::from("/work/repo")));
 }

@@ -1,8 +1,9 @@
 use super::{
     ArgCursor, Command, DEFAULT_MD_POPUP_HEIGHT, DEFAULT_MD_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
-    DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS, StatusColorMode, TMUX_OPEN_USAGE,
-    TMUX_POPUP_USAGE, TMUX_STATUS_USAGE, TMUX_TOGGLE_USAGE, TmuxOpenOptions, TmuxPopupOptions,
-    TmuxStatusOptions,
+    DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS, DEFAULT_TERM_POPUP_HEIGHT,
+    DEFAULT_TERM_POPUP_WIDTH, StatusColorMode, TMUX_OPEN_USAGE, TMUX_POPUP_USAGE,
+    TMUX_STATUS_USAGE, TMUX_TERM_USAGE, TMUX_TOGGLE_USAGE, TmuxOpenOptions, TmuxPopupOptions,
+    TmuxStatusOptions, TmuxTermOptions,
 };
 use monitor::discovery::SourceChoice;
 use std::path::PathBuf;
@@ -71,6 +72,63 @@ pub(super) fn parse_tmux_popup(args: impl Iterator<Item = String>) -> Result<Com
 
     Ok(Command::TmuxPopup(TmuxPopupOptions {
         pane_id,
+        client,
+        width,
+        height,
+    }))
+}
+
+pub(super) fn parse_tmux_term(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut cursor = ArgCursor::new(args, TMUX_TERM_USAGE);
+    let mut pane_id: Option<String> = None;
+    let mut cwd: Option<PathBuf> = None;
+    let mut client: Option<String> = None;
+    let mut width = DEFAULT_TERM_POPUP_WIDTH.to_owned();
+    let mut height = DEFAULT_TERM_POPUP_HEIGHT.to_owned();
+
+    while let Some(token) = cursor.next_arg() {
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::TmuxTermHelp),
+            "-W" | "--width" => {
+                let raw = cursor.require_value(&token)?;
+                validate_popup_dimension("--width", &raw, TMUX_TERM_USAGE)?;
+                width = raw;
+            }
+            "-H" | "--height" => {
+                let raw = cursor.require_value(&token)?;
+                validate_popup_dimension("--height", &raw, TMUX_TERM_USAGE)?;
+                height = raw;
+            }
+            "-c" | "--client" => {
+                let raw = cursor.require_value(&token)?;
+                if !raw.trim().is_empty() {
+                    client = Some(raw);
+                }
+            }
+            "--cwd" => {
+                let raw = cursor.require_value(&token)?;
+                if !raw.trim().is_empty() {
+                    cwd = Some(PathBuf::from(raw));
+                }
+            }
+            other if other.starts_with('-') => {
+                return Err(cursor.err(format!("unknown tmux-term option: {other}")));
+            }
+            positional => {
+                if positional.trim().is_empty() {
+                    return Err(cursor.err("pane ID cannot be empty"));
+                }
+                if pane_id.is_some() {
+                    return Err(cursor.err(format!("unexpected argument: {positional}")));
+                }
+                pane_id = Some(positional.to_owned());
+            }
+        }
+    }
+
+    Ok(Command::TmuxTerm(TmuxTermOptions {
+        pane_id,
+        cwd,
         client,
         width,
         height,

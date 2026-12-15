@@ -206,7 +206,7 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("popup_key: prefix + A"), "{text}");
     assert!(text.contains("term_key: prefix + t"), "{text}");
     assert!(
-        text.contains("bind-key -T prefix t display-popup -E"),
+        text.contains("bind-key -T prefix t run-shell -b") && text.contains("tmux-term"),
         "{text}"
     );
     assert!(text.contains("status_key: prefix + b"), "{text}");
@@ -1217,10 +1217,8 @@ exit 0
         "{log}"
     );
     assert!(
-        log.contains(
-            "bind-key -T prefix t display-popup -E -w \"85%\" -h \"80%\" -T \" #{b:pane_current_path} \" -d \"#{pane_current_path}\""
-        ),
-        "expected prefix + t terminal popup to bind over stock clock-mode:\n{log}"
+        log.contains("bind-key -T prefix t run-shell -b '") && log.contains("tmux-term -c"),
+        "expected prefix + t persistent terminal popup to bind over stock clock-mode:\n{log}"
     );
 
     // 2. Inside tmux `-w` (`new-window`) when user already bound `prefix + a`:
@@ -1876,6 +1874,10 @@ exit 0
         !win_log.contains("set-environment"),
         "new-window must not mutate existing shared session env:\n{win_log}"
     );
+    assert!(
+        win_log.contains("set-option -p -t %31 @am_env_sync"),
+        "new-window must record per-pane @am_env_sync for tmux-term:\n{win_log}"
+    );
 }
 
 #[test]
@@ -2102,5 +2104,183 @@ fn launch_dry_run_reports_builtin_and_user_override_tmux_conf_template() {
             override_path.display()
         )),
         "{stdout}"
+    );
+}
+
+#[test]
+fn tmux_term_creates_persistent_profile_session_reattaches_and_detaches() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    let proj_dir = tmp.path().join("infra");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+    let log_file = tmp.path().join("tmux.log");
+
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        r##"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
+case "$1" in
+  display-message)
+    case "$*" in
+      *"#{session_id}|#{session_name}|#{pane_id}"*)
+        if [ "$FAKE_MODE" = "inside_scratch" ]; then
+          printf '$99|am-term-s4-p31|%%99|/tmp/infra|||\n'
+        elif [ "$FAKE_MODE" = "footer" ] && [ "$3" = "-t" ] && [ "$4" = "%32" ]; then
+          printf '$4|work|%%32|%s|%%31||\n' "$FAKE_PROJ"
+        else
+          printf '$4|work|%%31|%s|%%31||%s\n' "$FAKE_PROJ" "$FAKE_PROJ"
+        fi
+        ;;
+      *"#{@am_env_sync}"*)
+        printf '{"set_vars":[["ACTIVE_PROFILE","pravaler"],["KUBECONFIG","/kube/pravaler"]],"unset_vars":["STALE_GLOBAL"]}\n'
+        ;;
+      *"#{socket_path}"*)
+        printf '/tmp/tmux-501/custom\n'
+        ;;
+    esac
+    ;;
+  show-environment)
+    if [ "$2" = "-g" ]; then
+      printf 'ACTIVE_PROFILE=issuerdirect\nSTALE_GLOBAL=old\n'
+    else
+      printf 'SESSION_ONLY=yes\n'
+    fi
+    ;;
+  show-options)
+    case "$*" in
+      *"default-shell"*) printf '/bin/zsh\n' ;;
+      *"prefix"*) printf 'C-b\n' ;;
+    esac
+    ;;
+  has-session)
+    if [ "$FAKE_SCRATCH_EXISTS" = "1" ]; then
+      exit 0
+    fi
+    exit 1
+    ;;
+  new-session)
+    printf '$99\n'
+    ;;
+  display-popup|set-environment|set-option|detach-client)
+    exit 0
+    ;;
+esac
+exit 0
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. First press from footer pane (`%32`): resolves paired agent pane (`%31`),
+    //    creates persistent scratch session `am-term-s4-p31` inheriting host session +
+    //    `@am_env_sync` overlay (`pravaler` overriding global `issuerdirect`), configures
+    //    `status off` + `detach-on-destroy on`, and attaches inside `display-popup -E`.
+    let out = binary()
+        .args(["tmux-term", "-c", "/dev/ttys004", "%32"])
+        .env("PATH", &bin_dir)
+        .env("TMUX", "/tmp/tmux-501/custom,123,4")
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_PROJ", &proj_dir)
+        .env("FAKE_MODE", "footer")
+        .env("FAKE_SCRATCH_EXISTS", "0")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let log = fs::read_to_string(&log_file).unwrap();
+    let create_line = log
+        .lines()
+        .find(|l| l.starts_with("new-session "))
+        .unwrap_or_else(|| panic!("expected scratch new-session in:\n{log}"));
+    assert!(create_line.contains("-s am-term-s4-p31"), "{create_line}");
+    assert!(
+        create_line.contains("-e ACTIVE_PROFILE=pravaler"),
+        "{create_line}"
+    );
+    assert!(
+        create_line.contains("-e KUBECONFIG=/kube/pravaler"),
+        "{create_line}"
+    );
+    assert!(create_line.contains("-e SESSION_ONLY=yes"), "{create_line}");
+    assert!(
+        create_line.contains("/usr/bin/env -u STALE_GLOBAL /bin/zsh"),
+        "{create_line}"
+    );
+    assert!(
+        log.contains("set-environment -t $99 -- ACTIVE_PROFILE pravaler"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-environment -t $99 -r -- STALE_GLOBAL"),
+        "{log}"
+    );
+    assert!(log.contains("set-option -t $99 status off"), "{log}");
+    assert!(
+        log.contains("set-option -t $99 detach-on-destroy on"),
+        "{log}"
+    );
+    let popup_line = log
+        .lines()
+        .find(|l| l.starts_with("display-popup "))
+        .unwrap_or_else(|| panic!("expected display-popup attach in:\n{log}"));
+    assert!(
+        popup_line.contains("-T  infra (pravaler) · ^b d hide "),
+        "{popup_line}"
+    );
+    assert!(
+        popup_line.contains("-u TMUX")
+            && popup_line.contains("-S /tmp/tmux-501/custom attach-session -t =am-term-s4-p31"),
+        "{popup_line}"
+    );
+
+    // 2. Second press while scratch session already exists: reattaches directly without
+    //    creating a duplicate session (preserving running jobs like `terraform apply`).
+    let _ = fs::remove_file(&log_file);
+    let out = binary()
+        .args(["tmux-term", "-c", "/dev/ttys004", "%31"])
+        .env("PATH", &bin_dir)
+        .env("TMUX", "/tmp/tmux-501/custom,123,4")
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_PROJ", &proj_dir)
+        .env("FAKE_SCRATCH_EXISTS", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        !log.contains("new-session "),
+        "must reuse existing scratch session:\n{log}"
+    );
+    assert!(log.contains("attach-session -t =am-term-s4-p31"), "{log}");
+
+    // 3. Pressing `prefix + t` from inside the scratch popup detaches cleanly without killing it.
+    let _ = fs::remove_file(&log_file);
+    let out = binary()
+        .args(["tmux-term", "-c", "/dev/ttys009", "%99"])
+        .env("PATH", &bin_dir)
+        .env("TMUX", "/tmp/tmux-501/custom,123,99")
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_PROJ", &proj_dir)
+        .env("FAKE_MODE", "inside_scratch")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        log.contains("detach-client -t /dev/ttys009"),
+        "expected detach-client from inside scratch session:\n{log}"
+    );
+    assert!(
+        !log.contains("display-popup "),
+        "must not nest another popup when detaching:\n{log}"
     );
 }

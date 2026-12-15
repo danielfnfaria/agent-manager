@@ -1,8 +1,12 @@
 use super::tmux::{run_tmux_raw_output, run_tmux_vec_quiet};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+/// Safe byte budget for storing a serialized `AgentEnvSync` delta in a pane-scoped
+/// tmux user option (`@am_env_sync`), staying comfortably below tmux's `IMSG_MAXSIZE` (16 KiB).
+pub const MAX_PANE_ENV_SYNC_BYTES: usize = 8_000;
 
 /// Environment variables forwarded into new tmux panes (`-e KEY=VAL`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -286,6 +290,147 @@ impl AgentEnvSync {
 
         (chosen_sets, chosen_unsets)
     }
+
+    /// Returns a size-bounded copy suitable for persisting in a pane-scoped tmux option
+    /// (`@am_env_sync`), prioritizing smaller profile/auth variables over multi-kilobyte
+    /// values like `LS_COLORS` or `TERMCAP`.
+    pub fn budgeted_for_storage(&self, max_bytes: usize) -> Self {
+        let empty = ForwardedEnv::default();
+        let (sets, unsets) = self.budgeted_pane_overrides(&empty, max_bytes);
+        Self {
+            set_vars: sets
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            unset_vars: unsets,
+        }
+    }
+
+    /// Merges a host tmux session's environment delta (`show-environment -t <session>`)
+    /// with an optional per-pane overlay (`@am_env_sync` from `in-place` / `-w` launches)
+    /// into a single delta relative to the tmux server's global environment.
+    pub fn merge_session_and_pane(
+        host_session: &BTreeMap<String, TmuxEnvEntry>,
+        pane_overlay: Option<&Self>,
+    ) -> Self {
+        let mut sets: BTreeMap<String, String> = BTreeMap::new();
+        let mut unsets: BTreeSet<String> = BTreeSet::new();
+
+        for (k, entry) in host_session {
+            if !is_valid_env_key(k) || is_tmux_managed_env_key(k) {
+                continue;
+            }
+            match entry {
+                TmuxEnvEntry::Set(v) => {
+                    unsets.remove(k);
+                    sets.insert(k.clone(), v.clone());
+                }
+                TmuxEnvEntry::Removed => {
+                    sets.remove(k);
+                    unsets.insert(k.clone());
+                }
+            }
+        }
+
+        if let Some(overlay) = pane_overlay {
+            for (k, v) in &overlay.set_vars {
+                if !is_valid_env_key(k) || is_tmux_managed_env_key(k) {
+                    continue;
+                }
+                unsets.remove(k);
+                sets.insert(k.clone(), v.clone());
+            }
+            for k in &overlay.unset_vars {
+                if !is_valid_env_key(k) || is_tmux_managed_env_key(k) {
+                    continue;
+                }
+                sets.remove(k);
+                unsets.insert(k.clone());
+            }
+        }
+
+        Self {
+            set_vars: sets.into_iter().collect(),
+            unset_vars: unsets.into_iter().collect(),
+        }
+    }
+
+    /// Resolves the effective value of `key` across tmux global environment, host session
+    /// overrides, and optional per-pane overlay.
+    pub fn resolve_effective_var(
+        key: &str,
+        global: &BTreeMap<String, TmuxEnvEntry>,
+        host_session: &BTreeMap<String, TmuxEnvEntry>,
+        pane_overlay: Option<&Self>,
+    ) -> Option<String> {
+        if let Some(overlay) = pane_overlay {
+            if let Some((_, val)) = overlay.set_vars.iter().find(|(k, _)| k == key) {
+                return (!val.trim().is_empty()).then(|| val.clone());
+            }
+            if overlay.unset_vars.iter().any(|k| k == key) {
+                return None;
+            }
+        }
+        if let Some(entry) = host_session.get(key) {
+            return match entry {
+                TmuxEnvEntry::Set(v) if !v.trim().is_empty() => Some(v.clone()),
+                TmuxEnvEntry::Set(_) | TmuxEnvEntry::Removed => None,
+            };
+        }
+        match global.get(key) {
+            Some(TmuxEnvEntry::Set(v)) if !v.trim().is_empty() => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// Serializes this delta to a compact JSON object (`{"set_vars":[[k,v],...],"unset_vars":[k,...]}`)
+    /// for storage in a pane-scoped tmux option (`@am_env_sync`).
+    pub fn to_json_string(&self) -> Result<String, serde_json::Error> {
+        let sets: Vec<serde_json::Value> = self
+            .set_vars
+            .iter()
+            .map(|(k, v)| serde_json::json!([k, v]))
+            .collect();
+        let obj = serde_json::json!({
+            "set_vars": sets,
+            "unset_vars": self.unset_vars,
+        });
+        serde_json::to_string(&obj)
+    }
+
+    /// Parses a JSON delta produced by [`Self::to_json_string`].
+    pub fn from_json_str(raw: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let obj = value.as_object()?;
+        let set_vars = obj
+            .get("set_vars")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let pair = item.as_array()?;
+                        let k = pair.first()?.as_str()?;
+                        let v = pair.get(1)?.as_str()?;
+                        Some((k.to_owned(), v.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unset_vars = obj
+            .get("unset_vars")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            set_vars,
+            unset_vars,
+        })
+    }
 }
 
 /// Builds strictly session-scoped `tmux set-environment -t <session_id> ...` commands
@@ -411,13 +556,29 @@ pub fn format_redacted_tmux_preview(bin: &Path, args: &[String]) -> String {
     format_shell_preview(bin, &redacted)
 }
 
+pub(super) fn query_tmux_env_map(
+    tmux_bin: &Path,
+    session_id: Option<&str>,
+) -> BTreeMap<String, TmuxEnvEntry> {
+    let args = match session_id {
+        Some(sid) => vec![
+            "show-environment".to_owned(),
+            "-t".to_owned(),
+            sid.to_owned(),
+        ],
+        None => vec!["show-environment".to_owned(), "-g".to_owned()],
+    };
+    run_tmux_raw_output(tmux_bin, &args)
+        .ok()
+        .map(|raw| parse_tmux_show_environment(&raw))
+        .unwrap_or_default()
+}
+
 pub(super) fn query_effective_tmux_env(
     tmux_bin: &Path,
     inside_tmux: bool,
 ) -> Option<BTreeMap<String, String>> {
-    let raw_global =
-        run_tmux_raw_output(tmux_bin, &["show-environment".to_owned(), "-g".to_owned()]).ok()?;
-    let global = parse_tmux_show_environment(&raw_global);
+    let global = query_tmux_env_map(tmux_bin, None);
     if global.is_empty() {
         return None;
     }
