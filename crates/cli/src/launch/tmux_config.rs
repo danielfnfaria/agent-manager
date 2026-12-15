@@ -7,10 +7,11 @@
 
 use super::tmux::{
     DEDICATED_STATUS_LEFT_LENGTH, DEDICATED_STATUS_STYLE, DEDICATED_WINDOW_STATUS_CURRENT_FORMAT,
-    DEDICATED_WINDOW_STATUS_FORMAT, DEFAULT_STATUS_INTERVAL_SECS, MIN_STATUS_RIGHT_LENGTH,
-    build_dedicated_status_left, build_dedicated_status_right, build_embedded_status_widget,
+    DEDICATED_WINDOW_STATUS_FORMAT, DEFAULT_STATUS_INTERVAL_SECS, DEFAULT_TERM_POPUP_HEIGHT,
+    DEFAULT_TERM_POPUP_WIDTH, MIN_STATUS_RIGHT_LENGTH, build_dedicated_status_left,
+    build_dedicated_status_right, build_embedded_status_widget, effective_term_key,
     format_tmux_prefix_hint, merge_status_right, query_session_option, run_tmux_raw_output,
-    run_tmux_vec_quiet, sh_double_quote_token,
+    run_tmux_vec_quiet, sh_double_quote_token, should_bind_default_term_key,
 };
 use crate::cli::{DEFAULT_MD_POPUP_HEIGHT, DEFAULT_MD_POPUP_WIDTH, LaunchOptions};
 use std::path::{Path, PathBuf};
@@ -120,9 +121,13 @@ pub struct TmuxTemplateContext {
     pub window_status_format: String,
     pub md_popup_width: String,
     pub md_popup_height: String,
+    pub term_key: String,
+    pub term_popup_width: String,
+    pub term_popup_height: String,
     pub enable_hyperlinks: bool,
     pub bind_md_mouse: bool,
     pub bind_md_copy: bool,
+    pub bind_term_key: bool,
     pub standalone: bool,
     pub embedded_status: bool,
     pub embedded_status_right_changed: bool,
@@ -135,6 +140,7 @@ impl TmuxTemplateContext {
             "enable_hyperlinks" => self.enable_hyperlinks,
             "bind_md_mouse" => self.bind_md_mouse,
             "bind_md_copy" => self.bind_md_copy,
+            "bind_term_key" => self.bind_term_key,
             "standalone" => self.standalone,
             "embedded_status" => self.embedded_status,
             "embedded_status_right_changed" => self.embedded_status_right_changed,
@@ -160,8 +166,11 @@ pub fn render_tmux_conf_template(template: &str, ctx: &TmuxTemplateContext) -> S
     let window_inactive = escape_tmux_double_quoted(&ctx.window_status_format);
     let md_popup_width = escape_tmux_single_quoted_token(&ctx.md_popup_width);
     let md_popup_height = escape_tmux_single_quoted_token(&ctx.md_popup_height);
+    let term_key = escape_tmux_double_quoted(&ctx.term_key);
+    let term_popup_width = escape_tmux_double_quoted(&ctx.term_popup_width);
+    let term_popup_height = escape_tmux_double_quoted(&ctx.term_popup_height);
 
-    let replacements: [(&str, &str); 14] = [
+    let replacements: [(&str, &str); 17] = [
         ("{{session_id}}", &session_id),
         ("{{monitor_bin}}", &monitor_bin),
         ("{{status}}", &ctx.status),
@@ -176,6 +185,9 @@ pub fn render_tmux_conf_template(template: &str, ctx: &TmuxTemplateContext) -> S
         ("{{window_status_format}}", &window_inactive),
         ("{{md_popup_width}}", &md_popup_width),
         ("{{md_popup_height}}", &md_popup_height),
+        ("{{term_key}}", &term_key),
+        ("{{term_popup_width}}", &term_popup_width),
+        ("{{term_popup_height}}", &term_popup_height),
     ];
 
     let mut cond_stack: Vec<bool> = Vec::new();
@@ -242,6 +254,24 @@ fn query_should_bind_md_key(tmux_bin: &Path, table: &str, key: &str) -> bool {
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     should_bind_default_md_key(output.status.success(), &stdout)
+}
+
+fn query_should_bind_term_key(tmux_bin: &Path, opts: &LaunchOptions) -> bool {
+    if opts.no_term_key {
+        return false;
+    }
+    if opts.term_key.is_some() {
+        return true;
+    }
+    let key = effective_term_key(opts);
+    let Ok(output) = Command::new(tmux_bin)
+        .args(["list-keys", "-T", "prefix", key])
+        .output()
+    else {
+        return false;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    should_bind_default_term_key(output.status.success(), &stdout)
 }
 
 struct TempFileGuard(PathBuf);
@@ -323,9 +353,13 @@ pub(super) fn configure_session_from_template(
         window_status_format: DEDICATED_WINDOW_STATUS_FORMAT.to_owned(),
         md_popup_width: DEFAULT_MD_POPUP_WIDTH.to_owned(),
         md_popup_height: DEFAULT_MD_POPUP_HEIGHT.to_owned(),
+        term_key: effective_term_key(opts).to_owned(),
+        term_popup_width: DEFAULT_TERM_POPUP_WIDTH.to_owned(),
+        term_popup_height: DEFAULT_TERM_POPUP_HEIGHT.to_owned(),
         enable_hyperlinks: query_should_enable_hyperlinks(tmux_bin),
         bind_md_mouse: query_should_bind_md_key(tmux_bin, "root", "C-MouseDown1Pane"),
         bind_md_copy: query_should_bind_md_key(tmux_bin, "copy-mode-vi", "o"),
+        bind_term_key: query_should_bind_term_key(tmux_bin, opts),
         standalone,
         embedded_status,
         embedded_status_right_changed,

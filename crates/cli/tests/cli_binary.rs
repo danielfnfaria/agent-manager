@@ -204,6 +204,11 @@ fn launch_dry_run_plans_outside_and_inside_tmux_for_all_agents() {
     assert!(text.contains("toggle_key: prefix + a"), "{text}");
     assert!(text.contains("bind-key -T prefix a run-shell -b"), "{text}");
     assert!(text.contains("popup_key: prefix + A"), "{text}");
+    assert!(text.contains("term_key: prefix + t"), "{text}");
+    assert!(
+        text.contains("bind-key -T prefix t display-popup -E"),
+        "{text}"
+    );
     assert!(text.contains("status_key: prefix + b"), "{text}");
     assert!(
         text.contains("bind-key -T prefix b if-shell -F '#{==:#{status},off}' 'set-option status on' 'set-option status off'"),
@@ -1107,6 +1112,12 @@ case "$1" in
       printf 'bind-key -T prefix a send-prefix\n'
       exit 0
     fi
+    case "$*" in
+      *"-T prefix t"*)
+        printf 'bind-key    -T prefix       t                      clock-mode\n'
+        exit 0
+        ;;
+    esac
     exit 1
     ;;
   source-file)
@@ -1205,6 +1216,12 @@ exit 0
         log.contains("bind-key -T copy-mode-vi o run-shell -b"),
         "{log}"
     );
+    assert!(
+        log.contains(
+            "bind-key -T prefix t display-popup -E -w \"85%\" -h \"80%\" -T \" #{b:pane_current_path} \" -d \"#{pane_current_path}\""
+        ),
+        "expected prefix + t terminal popup to bind over stock clock-mode:\n{log}"
+    );
 
     // 2. Inside tmux `-w` (`new-window`) when user already bound `prefix + a`:
     //    never clobbers user's binding, and never installs `pane-exited` hooks (even with `-H 12`).
@@ -1243,6 +1260,10 @@ exit 0
     assert!(
         !log.contains("bind-key -T copy-mode-vi o"),
         "must not clobber existing user binding on copy-mode-vi o:\n{log}"
+    );
+    assert!(
+        !log.contains("bind-key -T prefix t"),
+        "must not clobber custom user binding on prefix + t:\n{log}"
     );
 }
 

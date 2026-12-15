@@ -508,12 +508,15 @@ fn status_bar_widget_merge_and_toggle_keybinding_are_idempotent_and_safe() {
     assert!(hints.contains("split"), "{hints}");
     assert!(hints.contains("^b A"), "{hints}");
     assert!(hints.contains("popup"), "{hints}");
+    assert!(hints.contains("^b t"), "{hints}");
+    assert!(hints.contains("term"), "{hints}");
     assert!(hints.contains("^b b"), "{hints}");
     assert!(hints.contains("bar"), "{hints}");
 
     let mut no_hints_opts = opts.clone();
     no_hints_opts.no_toggle_key = true;
     no_hints_opts.no_popup_key = true;
+    no_hints_opts.no_term_key = true;
     no_hints_opts.no_status_key = true;
     assert!(build_shortcut_hints(&no_hints_opts, "^b").is_empty());
 
@@ -1594,9 +1597,13 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
         window_status_format: "#I:#W".to_owned(),
         md_popup_width: "85%".to_owned(),
         md_popup_height: "85%".to_owned(),
+        term_key: "t".to_owned(),
+        term_popup_width: "85%".to_owned(),
+        term_popup_height: "80%".to_owned(),
         enable_hyperlinks: true,
         bind_md_mouse: true,
         bind_md_copy: false,
+        bind_term_key: true,
         standalone: true,
         embedded_status: false,
         embedded_status_right_changed: false,
@@ -1615,6 +1622,12 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
     assert!(
         rendered.contains(
             "bind-key -n C-MouseDown1Pane run-shell -b '/usr/local/bin/agent-manager tmux-open"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "bind-key -T prefix t display-popup -E -w \"85%\" -h \"80%\" -T \" #{b:pane_current_path} \" -d \"#{pane_current_path}\""
         ),
         "{rendered}"
     );
@@ -1706,4 +1719,49 @@ fn tmux_conf_loader_prefers_user_override_when_present() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn term_keybinding_and_guard_allow_clock_mode_without_clobbering_user_bindings() {
+    let mut opts = base_opts(LaunchAgent::Claude);
+    assert_eq!(effective_term_key(&opts), DEFAULT_TERM_KEY);
+    opts.term_key = Some("T".to_owned());
+    assert_eq!(effective_term_key(&opts), "T");
+
+    let bind = build_term_bind_args("t");
+    assert_eq!(
+        bind,
+        vec![
+            "bind-key",
+            "-T",
+            "prefix",
+            "t",
+            "display-popup",
+            "-E",
+            "-w",
+            "85%",
+            "-h",
+            "80%",
+            "-T",
+            " #{b:pane_current_path} ",
+            "-d",
+            "#{pane_current_path}",
+        ]
+    );
+
+    // Guard allows unbound, stock tmux `clock-mode`, and repeated our `display-popup`,
+    // while preserving custom user bindings.
+    assert!(should_bind_default_term_key(false, ""));
+    assert!(should_bind_default_term_key(
+        true,
+        "bind-key    -T prefix       t                      clock-mode"
+    ));
+    assert!(should_bind_default_term_key(
+        true,
+        "bind-key -T prefix t display-popup -E -d \"#{pane_current_path}\""
+    ));
+    assert!(!should_bind_default_term_key(
+        true,
+        "bind-key -T prefix t new-window"
+    ));
 }

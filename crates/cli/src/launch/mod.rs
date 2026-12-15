@@ -35,17 +35,19 @@ pub use open_md::{
     run_tmux_open,
 };
 pub use tmux::{
-    DEFAULT_POPUP_KEY, DEFAULT_STATUS_INTERVAL_SECS, DEFAULT_STATUS_KEY, DEFAULT_TOGGLE_KEY,
-    DisplayPopupSpec, NewSessionSpec, NewWindowSpec, build_dedicated_status_bar_commands,
+    DEFAULT_POPUP_KEY, DEFAULT_STATUS_INTERVAL_SECS, DEFAULT_STATUS_KEY, DEFAULT_TERM_KEY,
+    DEFAULT_TERM_POPUP_HEIGHT, DEFAULT_TERM_POPUP_WIDTH, DEFAULT_TOGGLE_KEY, DisplayPopupSpec,
+    NewSessionSpec, NewWindowSpec, build_dedicated_status_bar_commands,
     build_dedicated_status_left, build_dedicated_status_right, build_display_popup_args,
     build_embedded_status_widget, build_hide_status_args, build_new_session_args,
     build_new_window_args, build_popup_bind_args, build_session_option_args, build_set_status_args,
     build_shortcut_hints, build_split_footer_args, build_status_bind_args,
     build_status_interval_args, build_status_right_args, build_status_right_length_args,
-    build_status_widget, build_toggle_bind_args, effective_popup_key, effective_status_key,
-    effective_toggle_key, extended_shift_key_aliases, fixed_height_resize_hook,
-    format_tmux_prefix_hint, merge_status_right, sanitize_tmux_name, should_bind_default_key,
-    should_bind_default_popup_key, should_bind_default_status_key,
+    build_status_widget, build_term_bind_args, build_toggle_bind_args, effective_popup_key,
+    effective_status_key, effective_term_key, effective_toggle_key, extended_shift_key_aliases,
+    fixed_height_resize_hook, format_tmux_prefix_hint, merge_status_right, sanitize_tmux_name,
+    should_bind_default_key, should_bind_default_popup_key, should_bind_default_status_key,
+    should_bind_default_term_key,
 };
 pub use tmux_config::{
     DEFAULT_TMUX_CONF_TEMPLATE, TmuxConfigSource, TmuxTemplateContext, escape_tmux_double_quoted,
@@ -390,6 +392,16 @@ fn print_dry_run_status_and_keys(
         let bind = build_popup_bind_args(key, monitor_bin);
         println!(
             "popup_key: prefix + {key} ({})",
+            format_shell_preview(tmux_bin, &bind)
+        );
+    }
+    if opts.no_term_key {
+        println!("term_key: disabled");
+    } else {
+        let key = effective_term_key(opts);
+        let bind = build_term_bind_args(key);
+        println!(
+            "term_key: prefix + {key} ({})",
             format_shell_preview(tmux_bin, &bind)
         );
     }

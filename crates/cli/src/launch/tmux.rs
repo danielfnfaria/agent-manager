@@ -9,6 +9,11 @@ use std::process::Command;
 pub const DEFAULT_TOGGLE_KEY: &str = "a";
 /// Default tmux prefix key bound to open the floating agent-flow popup (`prefix + A`).
 pub const DEFAULT_POPUP_KEY: &str = "A";
+/// Default tmux prefix key bound to open a floating shell terminal popup (`prefix + t`).
+pub const DEFAULT_TERM_KEY: &str = "t";
+/// Default dimensions for the floating shell terminal popup (`prefix + t`).
+pub const DEFAULT_TERM_POPUP_WIDTH: &str = "85%";
+pub const DEFAULT_TERM_POPUP_HEIGHT: &str = "80%";
 /// Default tmux prefix key bound to toggle the tmux status bar (`prefix + b`).
 pub const DEFAULT_STATUS_KEY: &str = "b";
 /// Default refresh interval (seconds) for the live `tmux-status` widget.
@@ -273,7 +278,7 @@ pub fn build_dedicated_status_left(opts: &LaunchOptions) -> String {
 /// Builds the subtle right-side shortcut cheat-sheet reflecting only enabled launch keybindings.
 pub fn build_shortcut_hints(opts: &LaunchOptions, prefix_hint: &str) -> String {
     let prefix = escape_tmux_format_text(prefix_hint);
-    let mut items: Vec<String> = Vec::with_capacity(3);
+    let mut items: Vec<String> = Vec::with_capacity(4);
     if !opts.no_toggle_key {
         let key = escape_tmux_format_text(effective_toggle_key(opts));
         items.push(format!(
@@ -285,6 +290,10 @@ pub fn build_shortcut_hints(opts: &LaunchOptions, prefix_hint: &str) -> String {
         items.push(format!(
             "#[fg=colour248]{prefix} {key}#[fg=colour244] popup"
         ));
+    }
+    if !opts.no_term_key {
+        let key = escape_tmux_format_text(effective_term_key(opts));
+        items.push(format!("#[fg=colour248]{prefix} {key}#[fg=colour244] term"));
     }
     if !opts.no_status_key {
         let key = escape_tmux_format_text(effective_status_key(opts));
@@ -476,6 +485,43 @@ pub fn build_popup_bind_args(key: &str, monitor_bin: &Path) -> Vec<String> {
 /// already points to `tmux-popup`.
 pub fn should_bind_default_popup_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
     !list_keys_ok || list_keys_stdout.contains("tmux-popup")
+}
+
+/// Returns the effective tmux prefix key used to open a floating shell terminal popup.
+pub fn effective_term_key(opts: &LaunchOptions) -> &str {
+    opts.term_key.as_deref().unwrap_or(DEFAULT_TERM_KEY)
+}
+
+/// Builds the tmux `bind-key` arguments to open a floating shell terminal popup in the
+/// active pane's working directory (`exit` or `Ctrl+d` closes the popup).
+pub fn build_term_bind_args(key: &str) -> Vec<String> {
+    vec![
+        "bind-key".to_owned(),
+        "-T".to_owned(),
+        "prefix".to_owned(),
+        key.to_owned(),
+        "display-popup".to_owned(),
+        "-E".to_owned(),
+        "-w".to_owned(),
+        DEFAULT_TERM_POPUP_WIDTH.to_owned(),
+        "-h".to_owned(),
+        DEFAULT_TERM_POPUP_HEIGHT.to_owned(),
+        "-T".to_owned(),
+        " #{b:pane_current_path} ".to_owned(),
+        "-d".to_owned(),
+        "#{pane_current_path}".to_owned(),
+    ]
+}
+
+/// Decides whether the default terminal popup key (`prefix + t`) may be bound without
+/// clobbering a user's custom binding.
+///
+/// Stock tmux binds `prefix + t` to `clock-mode`, so this allows binding when unbound,
+/// still pointing to stock `clock-mode`, or already pointing to our `display-popup`.
+pub fn should_bind_default_term_key(list_keys_ok: bool, list_keys_stdout: &str) -> bool {
+    !list_keys_ok
+        || list_keys_stdout.contains("clock-mode")
+        || list_keys_stdout.contains("display-popup")
 }
 
 /// Returns the effective tmux prefix key used to toggle the tmux status bar.
@@ -689,6 +735,18 @@ pub(super) fn install_launch_keybindings(
             should_bind_default_popup_key,
             |k| build_popup_bind_args(k, monitor_bin),
         );
+    }
+    if !opts.no_term_key {
+        let key = effective_term_key(opts);
+        for alias in extended_shift_key_aliases(key) {
+            install_guarded_prefix_key(
+                tmux_bin,
+                &alias,
+                true,
+                &should_bind_default_term_key,
+                &build_term_bind_args,
+            );
+        }
     }
     if !opts.no_status_key {
         let key = effective_status_key(opts);

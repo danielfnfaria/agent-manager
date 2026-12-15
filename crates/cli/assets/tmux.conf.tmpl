@@ -18,11 +18,15 @@
 #   {{window_status_format}}         inactive window tab format
 #   {{md_popup_width}}               markdown popup width (default: 85%)
 #   {{md_popup_height}}              markdown popup height (default: 85%)
+#   {{term_key}}                     prefix key for floating shell popup (default: t)
+#   {{term_popup_width}}             floating shell popup width (default: 85%)
+#   {{term_popup_height}}            floating shell popup height (default: 80%)
 #
 # Conditional blocks (evaluated by agent-manager before sourcing):
 #   # @if enable_hyperlinks
 #   # @if bind_md_mouse
 #   # @if bind_md_copy
+#   # @if bind_term_key
 #   # @if standalone
 #   # @if embedded_status
 #   # @if embedded_status_right_changed
@@ -45,6 +49,11 @@ bind-key -n C-MouseDown1Pane run-shell -b '{{monitor_bin}} tmux-open -c "#{clien
 # Open .md / .markdown links under the cursor in copy-mode-vi with 'o'
 # @if bind_md_copy
 bind-key -T copy-mode-vi o run-shell -b '{{monitor_bin}} tmux-open -c "#{client_name}" --hyperlink "#{copy_cursor_hyperlink}" --word "#{copy_cursor_word}" --cwd "#{pane_current_path}" -W "{{md_popup_width}}" -H "{{md_popup_height}}"'
+# @endif
+
+# Open a floating shell terminal popup in the active pane directory (`exit` or Ctrl+d to close)
+# @if bind_term_key
+bind-key -T prefix {{term_key}} display-popup -E -w "{{term_popup_width}}" -h "{{term_popup_height}}" -T " #{b:pane_current_path} " -d "#{pane_current_path}"
 # @endif
 
 # Dedicated dark status bar for standalone `agent-manager launch` sessions
