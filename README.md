@@ -47,6 +47,8 @@ Working across **Claude Code**, **Antigravity CLI (`agy`)**, **OpenCode**, and *
 curl -fsSL https://raw.githubusercontent.com/danielfnfaria/agent-manager/main/install.sh | sh
 ```
 
+The installer also installs [`glow`](https://github.com/charmbracelet/glow) (if not already present) so `Ctrl+Click` on `.md` links in tmux opens rendered Markdown popups out of the box — using Homebrew on macOS (with GitHub Release fallback) and the official prebuilt binary on Linux. Set `INSTALL_GLOW=0` to skip installing `glow`, or `GLOW_VERSION=v2.1.1` to pin a version.
+
 **Or build from source with Cargo (Rust 1.85+):**
 
 ```sh
