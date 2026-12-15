@@ -4,8 +4,9 @@ use super::correlation::{
 };
 use super::env::{AgentEnvSync, ForwardedEnv, MAX_PANE_ENV_SYNC_BYTES, resolve_in_path};
 use super::tmux::{
-    DisplayPopupSpec, build_display_popup_args, build_split_footer_args, query_pane_format,
-    run_tmux_output, run_tmux_quiet, set_or_unset_pane_option, set_pane_option, unset_pane_option,
+    DisplayPopupSpec, MAX_TERMINAL_TITLE_CHARS, build_display_popup_args, build_split_footer_args,
+    query_pane_format, run_tmux_output, run_tmux_quiet, sanitize_terminal_title,
+    set_or_unset_pane_option, set_pane_option, unset_pane_option,
 };
 use crate::cli::TmuxPopupOptions;
 use monitor::tui::event_loop::is_pid_alive;
@@ -24,6 +25,7 @@ const OPT_SESSION_ID: &str = "@am_session_id";
 const OPT_MEMORY_ENABLED: &str = "@am_memory";
 const OPT_VAULT_DIR: &str = "@am_vault";
 const OPT_ENV_SYNC: &str = "@am_env_sync";
+const OPT_SESSION_TITLE: &str = "@am_session_title";
 
 pub(super) struct PaneToggleMetadata<'a> {
     pub agent_pane: &'a str,
@@ -525,6 +527,54 @@ pub fn pin_monitor_argv_to_session(argv: &[String], session_id: &str) -> Vec<Str
     out.push(session_id.to_owned());
     out.push("--wait".to_owned());
     out
+}
+
+/// Synchronizes the live agent session title into the tmux session option `@am_session_title`
+/// (driving `set-titles-string` for Ghostty/terminal tabs) when changed. Best-effort no-op
+/// outside tmux or when the stored title already matches.
+pub fn sync_pane_session_title(pane_id: &str, title: Option<&str>) {
+    let pane_id = pane_id.trim();
+    if pane_id.is_empty() {
+        return;
+    }
+    let path_env: Option<OsString> = std::env::var_os("PATH");
+    let Some(tmux_bin) = resolve_in_path("tmux", path_env.as_deref()) else {
+        return;
+    };
+    let desired = title.and_then(|t| sanitize_terminal_title(t, MAX_TERMINAL_TITLE_CHARS));
+    let Some(raw) = query_pane_format(&tmux_bin, pane_id, "#{session_id}|#{@am_session_title}")
+    else {
+        return;
+    };
+    let Some((session_id, current_raw)) = raw.split_once('|') else {
+        return;
+    };
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return;
+    }
+    let current = {
+        let trimmed = current_raw.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    };
+    if current == desired.as_deref() {
+        return;
+    }
+    match desired.as_deref() {
+        Some(clean) => {
+            run_tmux_quiet(
+                &tmux_bin,
+                &["set-option", "-t", session_id, OPT_SESSION_TITLE, clean],
+            );
+        }
+        None => {
+            run_tmux_quiet(
+                &tmux_bin,
+                &["set-option", "-u", "-t", session_id, OPT_SESSION_TITLE],
+            );
+        }
+    }
+    run_tmux_quiet(&tmux_bin, &["refresh-client", "-S"]);
 }
 
 /// Pins `agent_pane` in tmux to `session_id` by updating `@am_session_id` and rewriting

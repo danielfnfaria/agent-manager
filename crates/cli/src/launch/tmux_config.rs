@@ -9,10 +9,10 @@ use super::tmux::{
     DEDICATED_STATUS_LEFT_LENGTH, DEDICATED_STATUS_STYLE, DEDICATED_WINDOW_STATUS_CURRENT_FORMAT,
     DEDICATED_WINDOW_STATUS_FORMAT, DEFAULT_STATUS_INTERVAL_SECS, DEFAULT_TERM_POPUP_HEIGHT,
     DEFAULT_TERM_POPUP_WIDTH, MIN_STATUS_RIGHT_LENGTH, build_dedicated_status_left,
-    build_dedicated_status_right, build_embedded_status_widget, effective_term_key,
-    format_tmux_prefix_hint, merge_status_right, query_session_option, run_tmux_raw_output,
-    run_tmux_vec_quiet, sh_double_quote_token, should_bind_default_popup_escape,
-    should_bind_default_term_key,
+    build_dedicated_status_right, build_embedded_status_widget, build_terminal_title_string,
+    effective_term_key, format_tmux_prefix_hint, launch_fallback_title, merge_status_right,
+    query_session_option, run_tmux_raw_output, run_tmux_vec_quiet, sh_double_quote_token,
+    should_bind_default_popup_escape, should_bind_default_term_key,
 };
 use crate::cli::{DEFAULT_MD_POPUP_HEIGHT, DEFAULT_MD_POPUP_WIDTH, LaunchOptions};
 use std::path::{Path, PathBuf};
@@ -120,6 +120,7 @@ pub struct TmuxTemplateContext {
     pub embedded_status_right: String,
     pub window_status_current_format: String,
     pub window_status_format: String,
+    pub set_titles_string: String,
     pub md_popup_width: String,
     pub md_popup_height: String,
     pub term_key: String,
@@ -167,13 +168,14 @@ pub fn render_tmux_conf_template(template: &str, ctx: &TmuxTemplateContext) -> S
     let embedded_status_right = escape_tmux_double_quoted(&ctx.embedded_status_right);
     let window_current = escape_tmux_double_quoted(&ctx.window_status_current_format);
     let window_inactive = escape_tmux_double_quoted(&ctx.window_status_format);
+    let set_titles_string = escape_tmux_double_quoted(&ctx.set_titles_string);
     let md_popup_width = escape_tmux_single_quoted_token(&ctx.md_popup_width);
     let md_popup_height = escape_tmux_single_quoted_token(&ctx.md_popup_height);
     let term_key = escape_tmux_double_quoted(&ctx.term_key);
     let term_popup_width = escape_tmux_single_quoted_token(&ctx.term_popup_width);
     let term_popup_height = escape_tmux_single_quoted_token(&ctx.term_popup_height);
 
-    let replacements: [(&str, &str); 17] = [
+    let replacements: [(&str, &str); 18] = [
         ("{{session_id}}", &session_id),
         ("{{monitor_bin}}", &monitor_bin),
         ("{{status}}", &ctx.status),
@@ -186,6 +188,7 @@ pub fn render_tmux_conf_template(template: &str, ctx: &TmuxTemplateContext) -> S
         ("{{embedded_status_right}}", &embedded_status_right),
         ("{{window_status_current_format}}", &window_current),
         ("{{window_status_format}}", &window_inactive),
+        ("{{set_titles_string}}", &set_titles_string),
         ("{{md_popup_width}}", &md_popup_width),
         ("{{md_popup_height}}", &md_popup_height),
         ("{{term_key}}", &term_key),
@@ -330,6 +333,9 @@ pub(super) fn configure_session_from_template(
     let prefix_hint = format_tmux_prefix_hint(&prefix_raw);
     let status_left = build_dedicated_status_left(opts);
     let status_right = build_dedicated_status_right(monitor_bin, opts, &prefix_hint);
+    let active_profile = std::env::var("ACTIVE_PROFILE").ok();
+    let fallback_title = launch_fallback_title(opts);
+    let set_titles_string = build_terminal_title_string(active_profile.as_deref(), &fallback_title);
 
     let embedded_status = !standalone && opts.tmux_status;
     let (
@@ -365,6 +371,7 @@ pub(super) fn configure_session_from_template(
         embedded_status_right,
         window_status_current_format: DEDICATED_WINDOW_STATUS_CURRENT_FORMAT.to_owned(),
         window_status_format: DEDICATED_WINDOW_STATUS_FORMAT.to_owned(),
+        set_titles_string,
         md_popup_width: DEFAULT_MD_POPUP_WIDTH.to_owned(),
         md_popup_height: DEFAULT_MD_POPUP_HEIGHT.to_owned(),
         term_key: effective_term_key(opts).to_owned(),

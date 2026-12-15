@@ -260,6 +260,91 @@ const fn agent_badge_bg(agent: LaunchAgent) -> &'static str {
     }
 }
 
+/// Maximum character length for the dynamic session title embedded in tmux's
+/// `set-titles-string` (Ghostty/terminal tab title).
+pub const MAX_TERMINAL_TITLE_CHARS: usize = 60;
+
+/// Sanitizes a live agent session title for terminal/Ghostty window titles:
+/// strips control characters, collapses whitespace to single spaces, and truncates
+/// long titles cleanly with `…`.
+pub fn sanitize_terminal_title(raw: &str, max_chars: usize) -> Option<String> {
+    let mut cleaned = String::with_capacity(raw.len().min(max_chars + 4));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let char_count = trimmed.chars().count();
+    if max_chars == 0 || char_count <= max_chars {
+        return Some(trimmed.to_owned());
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = trimmed.chars().take(keep).collect();
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('…');
+    Some(out)
+}
+
+/// Builds the session-scoped tmux `set-titles-string` format for Ghostty/terminal tabs:
+/// - With `ACTIVE_PROFILE`: `<profile>:<live session title or fallback>`
+/// - Without `ACTIVE_PROFILE`: `<live session title or fallback>`
+///
+/// Reads the dynamic session option `#{@am_session_title}` updated live by `agent-manager`
+/// and falls back to `fallback_title` (custom `--session-name` or project directory basename)
+/// until the agent session produces a title.
+pub fn build_terminal_title_string(active_profile: Option<&str>, fallback_title: &str) -> String {
+    let fallback_clean = sanitize_terminal_title(fallback_title, MAX_TERMINAL_TITLE_CHARS)
+        .unwrap_or_else(|| "agent-manager".to_owned());
+    let fallback = escape_tmux_format_text(&fallback_clean);
+    let title_expr =
+        format!("#{{?#{{!=:#{{@am_session_title}},}},#{{@am_session_title}},{fallback}}}");
+    match active_profile
+        .and_then(|p| sanitize_terminal_title(p, 32))
+        .map(|p| escape_tmux_format_text(&p))
+    {
+        Some(profile) => format!("{profile}:{title_expr}"),
+        None => title_expr,
+    }
+}
+
+/// Resolves the fallback terminal title for a launched session (`--session-name` if given,
+/// otherwise the project directory basename).
+pub fn launch_fallback_title(opts: &LaunchOptions) -> String {
+    opts.session_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            opts.current_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("agent-manager")
+        .to_owned()
+}
+
 /// Builds the left project badge for a dedicated standalone `agent-manager launch` status bar.
 ///
 /// Highlights in warm yellow while tmux `client_prefix` is active for clear shortcut feedback.

@@ -894,6 +894,9 @@ pub fn run(opts: &TmuxStatusOptions, out: &mut impl Write) -> io::Result<u8> {
                 return Ok(0);
             };
             let platform = platform_from_source_kind(chosen.source);
+            if let Some(pane_id) = opts.pane_id.as_deref() {
+                launch::sync_pane_session_title(pane_id, observer.session_title());
+            }
             let session_mem_calls = observer.state().memory_calls();
             let mut snap = StatusSnapshot::from_observer(platform, &observer, now());
             if !opts.show_session {

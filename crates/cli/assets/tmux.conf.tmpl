@@ -16,6 +16,7 @@
 #   {{embedded_status_right}}        merged status-right for existing tmux sessions
 #   {{window_status_current_format}} active window tab format
 #   {{window_status_format}}         inactive window tab format
+#   {{set_titles_string}}            terminal/Ghostty window title (`PROFILE:Session Title`)
 #   {{md_popup_width}}               markdown popup width (default: 85%)
 #   {{md_popup_height}}              markdown popup height (default: 85%)
 #   {{term_key}}                     prefix key for floating shell popup (default: t)
@@ -64,8 +65,10 @@ bind-key -T prefix {{term_key}} run-shell -b '{{monitor_bin}} tmux-term -c "#{cl
 bind-key -n Escape if-shell -F '#{m:am-term-*,#{session_name}}' 'detach-client' "if-shell -F '#{m:am-md-*,#{session_name}}' 'kill-session' 'send-keys Escape'"
 # @endif
 
-# Dedicated dark status bar for standalone `agent-manager launch` sessions
+# Dedicated dark status bar and terminal title for standalone `agent-manager launch` sessions
 # @if standalone
+set-option -t '{{session_id}}' set-titles on
+set-option -t '{{session_id}}' set-titles-string "{{set_titles_string}}"
 set-option -t '{{session_id}}' status {{status}}
 set-option -t '{{session_id}}' status-interval {{status_interval}}
 set-option -t '{{session_id}}' status-style "{{status_style}}"

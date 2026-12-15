@@ -51,9 +51,10 @@ pub use tmux::{
     build_session_option_args, build_set_status_args, build_shortcut_hints,
     build_split_footer_args, build_status_bind_args, build_status_interval_args,
     build_status_right_args, build_status_right_length_args, build_status_widget,
-    build_term_bind_args, build_toggle_bind_args, effective_popup_key, effective_status_key,
-    effective_term_key, effective_toggle_key, extended_shift_key_aliases, fixed_height_resize_hook,
-    format_tmux_prefix_hint, merge_status_right, sanitize_tmux_name, should_bind_default_key,
+    build_term_bind_args, build_terminal_title_string, build_toggle_bind_args, effective_popup_key,
+    effective_status_key, effective_term_key, effective_toggle_key, extended_shift_key_aliases,
+    fixed_height_resize_hook, format_tmux_prefix_hint, launch_fallback_title, merge_status_right,
+    sanitize_terminal_title, sanitize_tmux_name, should_bind_default_key,
     should_bind_default_popup_escape, should_bind_default_popup_key,
     should_bind_default_status_key, should_bind_default_term_key,
 };
@@ -67,7 +68,7 @@ pub(crate) use toggle::parse_pane_memory_flag;
 pub(crate) use toggle::query_pane_status_context;
 pub use toggle::{
     SiblingPaneClaims, parse_sibling_pane_claims, pin_monitor_argv_to_session, pin_pane_session_id,
-    query_sibling_pane_claims, run_tmux_popup, run_tmux_toggle,
+    query_sibling_pane_claims, run_tmux_popup, run_tmux_toggle, sync_pane_session_title,
 };
 
 use crate::cli::{LaunchAgent, LaunchOptions};

@@ -27,6 +27,119 @@ pub const SHRINK_DEBOUNCE: Duration = Duration::from_millis(1200);
 /// TTL for matching a `SIGWINCH` back to our own `tmux resize-pane` call.
 pub const SELF_RESIZE_TTL: Duration = Duration::from_millis(500);
 
+/// Maximum characters for the dynamic session title written to `@am_session_title`.
+pub const MAX_TMUX_SESSION_TITLE_CHARS: usize = 60;
+
+/// Sanitizes a session title for tmux `@am_session_title` / terminal window titles.
+pub fn sanitize_tmux_session_title(raw: &str, max_chars: usize) -> Option<String> {
+    let mut cleaned = String::with_capacity(raw.len().min(max_chars + 4));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if max_chars == 0 || trimmed.chars().count() <= max_chars {
+        return Some(trimmed.to_owned());
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('…');
+    Some(out)
+}
+
+/// Opt-in live session title synchronizer for `agent-manager launch` footer panes.
+///
+/// Updates the enclosing tmux session's `@am_session_title` option whenever the observed
+/// agent session's title appears or changes (e.g. `/rename` or `/clear`), driving Ghostty
+/// and xterm window/tab titles via `set-titles-string`. Deduplicated in memory so steady
+/// state incurs zero subprocesses; completely inactive outside tmux or without `--tmux-agent-pane`.
+#[derive(Debug, Clone)]
+pub struct TmuxTitleSync {
+    agent_pane: String,
+    session_id: Option<String>,
+    last_synced: Option<Option<String>>,
+}
+
+impl TmuxTitleSync {
+    /// Activates title syncing only when `--tmux-agent-pane` is set and `$TMUX` is non-empty.
+    pub fn from_env(agent_pane: Option<&str>) -> Option<Self> {
+        let pane = agent_pane.map(str::trim).filter(|s| !s.is_empty())?;
+        let has_tmux = std::env::var("TMUX")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        if !has_tmux {
+            return None;
+        }
+        Some(Self {
+            agent_pane: pane.to_owned(),
+            session_id: None,
+            last_synced: None,
+        })
+    }
+
+    /// Synchronizes `raw_title` to `@am_session_title` only when the sanitized value changes.
+    pub fn sync(&mut self, raw_title: Option<&str>) {
+        let desired =
+            raw_title.and_then(|t| sanitize_tmux_session_title(t, MAX_TMUX_SESSION_TITLE_CHARS));
+        if self.last_synced.as_ref() == Some(&desired) {
+            return;
+        }
+        let session_id = match self.session_id.as_deref() {
+            Some(id) => id.to_owned(),
+            None => {
+                let Ok(out) = Command::new("tmux")
+                    .args([
+                        "display-message",
+                        "-p",
+                        "-t",
+                        &self.agent_pane,
+                        "#{session_id}",
+                    ])
+                    .output()
+                else {
+                    return;
+                };
+                if !out.status.success() {
+                    return;
+                }
+                let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if id.is_empty() {
+                    return;
+                }
+                self.session_id = Some(id.clone());
+                id
+            }
+        };
+        let ok = match desired.as_deref() {
+            Some(clean) => Command::new("tmux")
+                .args(["set-option", "-t", &session_id, "@am_session_title", clean])
+                .output()
+                .is_ok_and(|o| o.status.success()),
+            None => Command::new("tmux")
+                .args(["set-option", "-u", "-t", &session_id, "@am_session_title"])
+                .output()
+                .is_ok_and(|o| o.status.success()),
+        };
+        if ok {
+            let _ = Command::new("tmux").args(["refresh-client", "-S"]).output();
+            self.last_synced = Some(desired);
+        }
+    }
+}
+
 /// Single-call tmux format string queried before any resize decision.
 pub const GEOMETRY_FORMAT: &str = "#{window_height} #{pane_height} #{window_zoomed_flag} #{window_panes} #{pane_width} #{window_width} #{pane_at_bottom} #{window_id} #{pane_left} #{pane_top}";
 

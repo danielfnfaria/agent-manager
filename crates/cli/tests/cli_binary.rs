@@ -1721,6 +1721,11 @@ case "$1" in
   list-keys)
     exit 1
     ;;
+  source-file)
+    if [ -n "$2" ] && [ -f "$2" ]; then
+      /bin/cat "$2" >> "$FAKE_TMUX_LOG"
+    fi
+    ;;
   attach-session)
     exit 0
     ;;
@@ -1785,6 +1790,13 @@ exit 0
     assert!(
         log.contains("set-environment -t $9 -- ACTIVE_PROFILE personal"),
         "{log}"
+    );
+    assert!(
+        log.contains("set-option -t '$9' set-titles on")
+            && log.contains(
+                "set-option -t '$9' set-titles-string \"personal:#{?#{!=:#{@am_session_title},},#{@am_session_title},repo}\""
+            ),
+        "expected Ghostty/terminal title option with ACTIVE_PROFILE prefix:\n{log}"
     );
     assert!(
         log.contains("set-environment -t $9 -- GIT_AUTHOR_EMAIL me@personal.dev"),

@@ -27,7 +27,7 @@ use super::keys::{Action, Input as KeyInput, step};
 use super::layout::{DEFAULT_TARGET_LOG_LINES, LogAnchor, Snapshot, View, desired_height, layout};
 use super::term_gfx::GfxSession;
 use super::theme::Theme;
-use super::tmux_resize::{TmuxAutoResizer, TmuxBackend};
+use super::tmux_resize::{TmuxAutoResizer, TmuxBackend, TmuxTitleSync};
 use crate::observer::Observer;
 use crate::polling::Poller;
 use chrono::{DateTime, Utc};
@@ -845,6 +845,8 @@ struct LoopState {
     console: Console,
     /// Color chosen in the console: overrides the transcript's for this run only (D-f).
     color_override: Option<SessionColor>,
+    /// Opt-in tmux `@am_session_title` sync driving Ghostty/terminal tab titles.
+    title_sync: Option<TmuxTitleSync>,
 }
 
 impl LoopState {
@@ -886,6 +888,7 @@ impl LoopState {
             geometry: None,
             console: Console::default(),
             color_override: None,
+            title_sync: TmuxTitleSync::from_env(options.tmux_agent_pane.as_deref()),
         }
     }
 
@@ -1239,6 +1242,10 @@ where
                 drawn.sprite_placements.as_slice()
             };
             gfx_session.sync_with_style(drawn.viewport, drawn.frame_style, placements)?;
+        }
+        if let Some(title_sync) = self.state.title_sync.as_mut() {
+            let title = self.deps.session.observer().and_then(|o| o.session_title());
+            title_sync.sync(title);
         }
         if let Some(r) = self.deps.resizer.as_deref_mut() {
             let desired = desired_height(

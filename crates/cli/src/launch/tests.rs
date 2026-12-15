@@ -1595,6 +1595,8 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
         embedded_status_right: String::new(),
         window_status_current_format: "#[bold]#I:#W".to_owned(),
         window_status_format: "#I:#W".to_owned(),
+        set_titles_string: "pravaler:#{?#{!=:#{@am_session_title},},#{@am_session_title},my-repo}"
+            .to_owned(),
         md_popup_width: "85%".to_owned(),
         md_popup_height: "85%".to_owned(),
         term_key: "t".to_owned(),
@@ -1614,6 +1616,16 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
     let rendered = render_tmux_conf_template(DEFAULT_TMUX_CONF_TEMPLATE, &ctx);
     assert!(
         rendered.contains("set-option -as terminal-features ',*:hyperlinks'"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("set-option -t '$7' set-titles on"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "set-option -t '$7' set-titles-string \"pravaler:#{?#{!=:#{@am_session_title},},#{@am_session_title},my-repo}\""
+        ),
         "{rendered}"
     );
     assert!(
@@ -1969,4 +1981,37 @@ fn tmux_term_scratch_session_env_merge_and_builders() {
     assert_eq!(parsed.pane_id, "%107");
     assert_eq!(parsed.watch_pid, Some(36204));
     assert_eq!(parsed.stored_cwd, Some(PathBuf::from("/work/repo")));
+}
+
+#[test]
+fn terminal_title_string_formats_profile_prefix_and_sanitizes_titles() {
+    assert_eq!(
+        build_terminal_title_string(Some("pravaler"), "cubestack-financeiro"),
+        "pravaler:#{?#{!=:#{@am_session_title},},#{@am_session_title},cubestack-financeiro}"
+    );
+    assert_eq!(
+        build_terminal_title_string(None, "agent-manager"),
+        "#{?#{!=:#{@am_session_title},},#{@am_session_title},agent-manager}"
+    );
+    // `#` in profile or project name is escaped so tmux format parsing stays safe.
+    assert_eq!(
+        build_terminal_title_string(Some("team#1"), "repo#2"),
+        "team##1:#{?#{!=:#{@am_session_title},},#{@am_session_title},repo##2}"
+    );
+
+    assert_eq!(
+        sanitize_terminal_title("  Fix\n\tGhostty   Title  ", 60),
+        Some("Fix Ghostty Title".to_owned())
+    );
+    assert_eq!(sanitize_terminal_title("   \n\t ", 60), None);
+    let truncated =
+        sanitize_terminal_title("A very long session title that exceeds twenty chars", 20)
+            .expect("expected truncated title");
+    assert!(truncated.ends_with('…'), "{truncated}");
+    assert!(truncated.chars().count() <= 20, "{truncated}");
+
+    let mut opts = base_opts(LaunchAgent::Antigravity);
+    assert_eq!(launch_fallback_title(&opts), "my-project");
+    opts.session_name = Some("custom-name".to_owned());
+    assert_eq!(launch_fallback_title(&opts), "custom-name");
 }
