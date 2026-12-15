@@ -2035,10 +2035,10 @@ exit 0
     );
     let logged = fs::read_to_string(&log_file).unwrap();
     assert!(
-        logged.contains(
-            "bind-key -n Escape if-shell -F #{m:am-term-*,#{session_name}} detach-client"
-        ),
-        "expected Escape popup-close binding:\n{logged}"
+        logged.contains("bind-key -n Escape if-shell -F #{m:am-term-*,#{session_name}}")
+            && logged.contains("@am_term_esc_armed")
+            && logged.contains("tmux-term --disarm-escape"),
+        "expected double-Esc popup-close binding:\n{logged}"
     );
     assert!(
         logged.contains("new-session -d -P -F #{session_id} -s am-md-")
@@ -2266,8 +2266,12 @@ exit 0
         .find(|l| l.starts_with("display-popup "))
         .unwrap_or_else(|| panic!("expected display-popup attach in:\n{log}"));
     assert!(
-        popup_line.contains("-T  infra (pravaler) · Esc hide "),
+        popup_line.contains("-T  infra (pravaler) · Esc Esc hide "),
         "{popup_line}"
+    );
+    assert!(
+        log.contains("set-option -t =am-term-s4-p31: -u @am_term_esc_armed"),
+        "expected armed double-Esc reset before attach:\n{log}"
     );
     assert!(
         popup_line.contains("-u TMUX")
@@ -2309,11 +2313,149 @@ exit 0
     assert_eq!(out.status.code(), Some(0));
     let log = fs::read_to_string(&log_file).unwrap();
     assert!(
+        log.contains("set-option -t =am-term-s4-p31: -u @am_term_esc_armed"),
+        "expected armed double-Esc reset when detaching:\n{log}"
+    );
+    assert!(
         log.contains("detach-client -t /dev/ttys009"),
         "expected detach-client from inside scratch session:\n{log}"
     );
     assert!(
         !log.contains("display-popup "),
         "must not nest another popup when detaching:\n{log}"
+    );
+}
+
+#[test]
+fn tmux_term_disarm_escape_clears_only_matching_sequence_silently() {
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let log_file = dir.path().join("tmux.log");
+
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        r#"#!/bin/sh
+echo "$*" >> "$FAKE_TMUX_LOG"
+# Strip leading `-S <socket>` if present before matching the subcommand.
+if [ "$1" = "-S" ]; then
+  shift 2
+fi
+case "$1" in
+  show-option)
+    if [ "$FAKE_SESSION_GONE" = "1" ]; then
+      exit 1
+    fi
+    printf '%s\n' "$FAKE_ARMED_SEQ"
+    exit 0
+    ;;
+  set-option)
+    exit 0
+    ;;
+esac
+exit 0
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Matching sequence disarms `@am_term_esc_armed` on the exact scratch session & socket.
+    let out = binary()
+        .args([
+            "tmux-term",
+            "--disarm-escape",
+            "am-term-s4-p31",
+            "3",
+            "--socket",
+            "/tmp/tmux-501/custom",
+            "--delay-ms",
+            "0",
+        ])
+        .env("PATH", &bin_dir)
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_ARMED_SEQ", "3")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        log.contains(
+            "-S /tmp/tmux-501/custom show-option -t =am-term-s4-p31: -qv @am_term_esc_armed"
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            "-S /tmp/tmux-501/custom set-option -t =am-term-s4-p31: -u @am_term_esc_armed"
+        ),
+        "{log}"
+    );
+
+    // 2. Stale timer (newer Esc already incremented seq to 4) must NOT disarm.
+    let _ = fs::remove_file(&log_file);
+    let out = binary()
+        .args([
+            "tmux-term",
+            "--disarm-escape",
+            "am-term-s4-p31",
+            "3",
+            "--delay-ms",
+            "0",
+        ])
+        .env("PATH", &bin_dir)
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_ARMED_SEQ", "4")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        !log.contains("set-option "),
+        "stale timer must not clear newer armed sequence:\n{log}"
+    );
+
+    // 3. Closed/missing scratch session exits 0 silently (never triggers a tmux error banner).
+    let _ = fs::remove_file(&log_file);
+    let out = binary()
+        .args([
+            "tmux-term",
+            "--disarm-escape",
+            "am-term-s4-p31",
+            "3",
+            "--delay-ms",
+            "0",
+        ])
+        .env("PATH", &bin_dir)
+        .env("FAKE_TMUX_LOG", &log_file)
+        .env("FAKE_SESSION_GONE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+
+    // 4. Non-scratch session names are ignored without invoking tmux.
+    let _ = fs::remove_file(&log_file);
+    let out = binary()
+        .args([
+            "tmux-term",
+            "--disarm-escape",
+            "regular-session",
+            "1",
+            "--delay-ms",
+            "0",
+        ])
+        .env("PATH", &bin_dir)
+        .env("FAKE_TMUX_LOG", &log_file)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        !log_file.exists(),
+        "must not query or modify non-scratch tmux sessions"
     );
 }

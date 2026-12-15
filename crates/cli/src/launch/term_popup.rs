@@ -20,14 +20,18 @@ use super::tmux::{
     run_tmux_output, run_tmux_vec_quiet, sanitize_tmux_name,
 };
 use super::toggle::query_pane_env_sync;
-use crate::cli::TmuxTermOptions;
+use crate::cli::{TmuxTermDisarmEscape, TmuxTermOptions};
 use monitor::tui::event_loop::is_pid_alive;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// Name prefix shared by all persistent floating terminal scratch sessions.
 pub const TERM_SCRATCH_PREFIX: &str = "am-term-";
+
+/// Session option storing the armed double-Esc sequence token inside an `am-term-*` popup.
+pub const OPT_TERM_ESC_ARMED: &str = "@am_term_esc_armed";
 
 /// Returns `true` when `session_name` belongs to an `agent-manager tmux-term` scratch session.
 pub fn is_term_scratch_session(session_name: &str) -> bool {
@@ -54,7 +58,8 @@ pub fn parse_tmux_socket_path(tmux_env: Option<&str>) -> Option<String> {
 }
 
 /// Formats the popup border title showing the working directory basename, optional active
-/// profile badge, and `Esc` hide hint so users know closing preserves running commands.
+/// profile badge, and `Esc Esc` hide hint so users know single `Esc` stays in vim/TUI apps
+/// while double-`Esc` hides the popup without killing running commands.
 pub fn format_term_popup_title(cwd: &Path, active_profile: Option<&str>) -> String {
     let dir_name = cwd
         .file_name()
@@ -63,9 +68,44 @@ pub fn format_term_popup_title(cwd: &Path, active_profile: Option<&str>) -> Stri
         .filter(|s| !s.is_empty())
         .unwrap_or("term");
     match active_profile.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(profile) => format!(" {dir_name} ({profile}) · Esc hide "),
-        None => format!(" {dir_name} · Esc hide "),
+        Some(profile) => format!(" {dir_name} ({profile}) · Esc Esc hide "),
+        None => format!(" {dir_name} · Esc Esc hide "),
     }
+}
+
+/// Builds the tmux `show-option` arguments to read the armed double-Esc sequence token
+/// on `session_name` (exact session target `=<session_name>:`).
+pub fn build_term_esc_query_args(session_name: &str, socket_path: Option<&str>) -> Vec<String> {
+    let mut args = Vec::with_capacity(8);
+    if let Some(sock) = socket_path.filter(|s| !s.trim().is_empty()) {
+        args.push("-S".to_owned());
+        args.push(sock.to_owned());
+    }
+    args.extend([
+        "show-option".to_owned(),
+        "-t".to_owned(),
+        format!("={session_name}:"),
+        "-qv".to_owned(),
+        OPT_TERM_ESC_ARMED.to_owned(),
+    ]);
+    args
+}
+
+/// Builds the tmux `set-option -u` arguments to disarm the double-Esc state on `session_name`.
+pub fn build_term_esc_clear_args(session_name: &str, socket_path: Option<&str>) -> Vec<String> {
+    let mut args = Vec::with_capacity(8);
+    if let Some(sock) = socket_path.filter(|s| !s.trim().is_empty()) {
+        args.push("-S".to_owned());
+        args.push(sock.to_owned());
+    }
+    args.extend([
+        "set-option".to_owned(),
+        "-t".to_owned(),
+        format!("={session_name}:"),
+        "-u".to_owned(),
+        OPT_TERM_ESC_ARMED.to_owned(),
+    ]);
+    args
 }
 
 /// Inputs for [`build_term_scratch_create_args`].
@@ -329,7 +369,29 @@ fn ensure_scratch_session(
     Ok(())
 }
 
+fn run_term_disarm_escape(tmux_bin: &Path, disarm: &TmuxTermDisarmEscape) -> Result<u8, String> {
+    if !is_term_scratch_session(&disarm.session_name) {
+        return Ok(0);
+    }
+    if disarm.delay_ms > 0 {
+        std::thread::sleep(Duration::from_millis(disarm.delay_ms));
+    }
+    let query_args = build_term_esc_query_args(&disarm.session_name, disarm.socket_path.as_deref());
+    let Ok(current) = run_tmux_output(tmux_bin, &query_args) else {
+        // Scratch session may already have exited; stay silent so tmux never opens an error banner.
+        return Ok(0);
+    };
+    if current.trim() == disarm.seq.trim() {
+        let clear_args =
+            build_term_esc_clear_args(&disarm.session_name, disarm.socket_path.as_deref());
+        run_tmux_vec_quiet(tmux_bin, &clear_args);
+    }
+    Ok(0)
+}
+
 /// Executes `agent-manager tmux-term`:
+/// - With `--disarm-escape <SESSION> <SEQ>`, waits for the double-Esc window and disarms
+///   `@am_term_esc_armed` if no newer `Esc` arrived.
 /// - When invoked from inside an `am-term-*` scratch popup session, detaches the popup client
 ///   so running commands stay alive in the background.
 /// - Otherwise ensures a persistent scratch tmux session scoped to the active pane/session
@@ -341,11 +403,17 @@ pub fn run_tmux_term(opts: &TmuxTermOptions) -> Result<u8, String> {
         "tmux not found in PATH; `agent-manager tmux-term` requires tmux".to_owned()
     })?;
 
+    if let Some(ref disarm) = opts.disarm_escape {
+        return run_term_disarm_escape(&tmux_bin, disarm);
+    }
+
     let ctx = query_term_pane_context(&tmux_bin, opts.pane_id.as_deref())?;
 
     // Toggle off when triggered from inside the floating terminal popup itself:
-    // detach without terminating running commands inside the scratch session.
+    // clear any armed double-Esc state and detach without terminating running commands.
     if is_term_scratch_session(&ctx.session_name) {
+        let clear_args = build_term_esc_clear_args(&ctx.session_name, None);
+        run_tmux_vec_quiet(&tmux_bin, &clear_args);
         let detach_args = build_detach_client_args(opts.client.as_deref(), &ctx.session_id);
         run_tmux_output(&tmux_bin, &detach_args)?;
         return Ok(0);
@@ -391,7 +459,10 @@ pub fn run_tmux_term(opts: &TmuxTermOptions) -> Result<u8, String> {
         ensure_scratch_session(&tmux_bin, &scratch_name, &cwd, &merged_sync)?;
     }
 
-    ensure_popup_escape_binding(&tmux_bin);
+    let monitor_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-manager"));
+    ensure_popup_escape_binding(&tmux_bin, &monitor_bin);
+    let clear_args = build_term_esc_clear_args(&scratch_name, None);
+    run_tmux_vec_quiet(&tmux_bin, &clear_args);
 
     let active_profile = AgentEnvSync::resolve_effective_var(
         "ACTIVE_PROFILE",

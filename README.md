@@ -239,7 +239,7 @@ All shortcuts use your tmux **prefix** (`Ctrl+b` by default) and are only bound 
 | --- | --- | --- |
 | `prefix + a` (`Ctrl+b` then `a`) | Toggle the bottom footer monitor split on/off | `--toggle-key KEY` / `--no-toggle-key` |
 | `prefix + A` (`Ctrl+b` then `Shift+a`) | Open the **floating agent-flow popup** (`--boxes-only`; press `b` inside for logs, `q` or `Esc` to close) | `--popup-key KEY` / `--no-popup-key` |
-| `prefix + t` (`Ctrl+b` then `t`) | Toggle a **persistent floating shell terminal popup** inheriting the active pane/session profile (`Esc`, `prefix + t`, or `prefix + d` hides only the popup while long-running commands like `terraform apply` keep running; `exit` or `Ctrl+d` closes the shell) | `--term-key KEY` / `--no-term-key` |
+| `prefix + t` (`Ctrl+b` then `t`) | Toggle a **persistent floating shell terminal popup** inheriting the active pane/session profile (`Esc Esc` double-tap, `prefix + t`, or `prefix + d` hides only the popup while long-running commands like `terraform apply` keep running; single `Esc` forwards immediately to `vim` and TUI apps; `exit` or `Ctrl+d` closes the shell) | `--term-key KEY` / `--no-term-key` |
 | `prefix + b` (`Ctrl+b` then `b`) | Toggle the **tmux status bar** on/off for the current session | `--status-key KEY` / `--no-status-key` |
 | `Ctrl+Click` (or `o` in `copy-mode-vi`) | Open a clicked/selected `.md` / `.markdown` link or path in a floating **`glow -p` popup** (`Esc` or `q` to close; requires `glow`, e.g. `brew install glow`; non-Markdown clicks are ignored) | Override via `tmux.conf` template |
 

@@ -36,8 +36,9 @@ pub use open_md::{
     md_popup_session_name, percent_decode, resolve_glow_in, resolve_markdown_target, run_tmux_open,
 };
 pub use term_popup::{
-    TERM_SCRATCH_PREFIX, TermPaneContext, TermPopupAttachSpec, TermScratchCreateSpec,
-    build_detach_client_args, build_term_popup_attach_args, build_term_scratch_create_args,
+    OPT_TERM_ESC_ARMED, TERM_SCRATCH_PREFIX, TermPaneContext, TermPopupAttachSpec,
+    TermScratchCreateSpec, build_detach_client_args, build_term_esc_clear_args,
+    build_term_esc_query_args, build_term_popup_attach_args, build_term_scratch_create_args,
     build_term_scratch_option_commands, format_term_popup_title, is_term_scratch_session,
     parse_term_pane_context, parse_tmux_socket_path, run_tmux_term, term_scratch_session_name,
 };

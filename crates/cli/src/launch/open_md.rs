@@ -330,7 +330,8 @@ pub fn run_tmux_open(opts: &TmuxOpenOptions) -> Result<u8, String> {
         return Ok(0);
     };
 
-    ensure_popup_escape_binding(&tmux_bin);
+    let monitor_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-manager"));
+    ensure_popup_escape_binding(&tmux_bin, &monitor_bin);
 
     let title = format!(" {} · Esc close ", target.popup_title());
     let target_arg = target.as_glow_arg();

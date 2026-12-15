@@ -228,7 +228,7 @@ pub fn launch_help_text() -> String {
          Tmux shortcuts registered automatically by launch (default tmux prefix is Ctrl+b):\n\
          \x20 prefix + a           toggle the bottom footer pane on/off\n\
          \x20 prefix + A           open the floating agent-flow popup (Shift+a; press `b` inside for logs, `q`/`Esc` to close)\n\
-         \x20 prefix + t           toggle a persistent floating shell terminal popup inheriting the active profile (`Esc` / `prefix + t` / `prefix + d` hides while commands keep running; `exit` or `Ctrl+d` closes)\n\
+         \x20 prefix + t           toggle a persistent floating shell terminal popup inheriting the active profile (`Esc Esc` / `prefix + t` / `prefix + d` hides while commands keep running; single `Esc` stays in vim/TUI apps; `exit` or `Ctrl+d` closes)\n\
          \x20 prefix + b           toggle the tmux status bar on/off\n\
          \x20 Ctrl+Click           open clicked .md / .markdown link or path in a glow popup (`Esc` or `q` to close)\n\
          \x20 copy-mode-vi `o`     open .md / .markdown link or path under cursor in a glow popup (`Esc` or `q` to close)\n\
@@ -339,8 +339,9 @@ pub fn tmux_term_help_text() -> String {
     format!(
         "agent-manager tmux-term: toggle a persistent floating shell terminal popup scoped to\n\
          the active tmux pane/session and inheriting its shell profile environment.\n\
-         Pressing `Esc`, the shortcut again, or `prefix + d` hides the popup while long-running\n\
-         commands (such as `terraform apply`) continue running in the background; `exit` or\n\
+         Pressing `Esc` twice quickly (`Esc Esc`), the shortcut again, or `prefix + d` hides\n\
+         the popup while long-running commands (such as `terraform apply`) continue running in\n\
+         the background (single `Esc` forwards immediately to vim and TUI apps); `exit` or\n\
          `Ctrl+d` terminates the shell and closes the popup.\n\
          \n\
          {TMUX_TERM_USAGE}\n\

@@ -1,9 +1,9 @@
 use super::{
     ArgCursor, Command, DEFAULT_MD_POPUP_HEIGHT, DEFAULT_MD_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
-    DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS, DEFAULT_TERM_POPUP_HEIGHT,
-    DEFAULT_TERM_POPUP_WIDTH, StatusColorMode, TMUX_OPEN_USAGE, TMUX_POPUP_USAGE,
-    TMUX_STATUS_USAGE, TMUX_TERM_USAGE, TMUX_TOGGLE_USAGE, TmuxOpenOptions, TmuxPopupOptions,
-    TmuxStatusOptions, TmuxTermOptions,
+    DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS, DEFAULT_TERM_DOUBLE_ESC_MS,
+    DEFAULT_TERM_POPUP_HEIGHT, DEFAULT_TERM_POPUP_WIDTH, StatusColorMode, TMUX_OPEN_USAGE,
+    TMUX_POPUP_USAGE, TMUX_STATUS_USAGE, TMUX_TERM_USAGE, TMUX_TOGGLE_USAGE, TmuxOpenOptions,
+    TmuxPopupOptions, TmuxStatusOptions, TmuxTermDisarmEscape, TmuxTermOptions,
 };
 use monitor::discovery::SourceChoice;
 use std::path::PathBuf;
@@ -85,6 +85,9 @@ pub(super) fn parse_tmux_term(args: impl Iterator<Item = String>) -> Result<Comm
     let mut client: Option<String> = None;
     let mut width = DEFAULT_TERM_POPUP_WIDTH.to_owned();
     let mut height = DEFAULT_TERM_POPUP_HEIGHT.to_owned();
+    let mut disarm_target: Option<(String, String)> = None;
+    let mut socket_path: Option<String> = None;
+    let mut delay_ms: u64 = DEFAULT_TERM_DOUBLE_ESC_MS;
 
     while let Some(token) = cursor.next_arg() {
         match token.as_str() {
@@ -111,6 +114,33 @@ pub(super) fn parse_tmux_term(args: impl Iterator<Item = String>) -> Result<Comm
                     cwd = Some(PathBuf::from(raw));
                 }
             }
+            "--disarm-escape" => {
+                let session = cursor.require_value("--disarm-escape <SESSION>")?;
+                let seq = cursor.require_value("--disarm-escape <SESSION> <SEQ>")?;
+                if session.trim().is_empty() || seq.trim().is_empty() {
+                    return Err(cursor.err("--disarm-escape requires non-empty SESSION and SEQ"));
+                }
+                disarm_target = Some((session, seq));
+            }
+            "--socket" => {
+                let raw = cursor.require_value(&token)?;
+                if !raw.trim().is_empty() {
+                    socket_path = Some(raw);
+                }
+            }
+            "--delay-ms" => {
+                let raw = cursor.require_value(&token)?;
+                let parsed = raw
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|ms| *ms <= 10_000)
+                    .ok_or_else(|| {
+                        cursor.err(format!(
+                            "invalid --delay-ms: {raw} (expected integer 0..=10000)"
+                        ))
+                    })?;
+                delay_ms = parsed;
+            }
             other if other.starts_with('-') => {
                 return Err(cursor.err(format!("unknown tmux-term option: {other}")));
             }
@@ -126,12 +156,20 @@ pub(super) fn parse_tmux_term(args: impl Iterator<Item = String>) -> Result<Comm
         }
     }
 
+    let disarm_escape = disarm_target.map(|(session_name, seq)| TmuxTermDisarmEscape {
+        session_name,
+        seq,
+        socket_path,
+        delay_ms,
+    });
+
     Ok(Command::TmuxTerm(TmuxTermOptions {
         pane_id,
         cwd,
         client,
         width,
         height,
+        disarm_escape,
     }))
 }
 

@@ -1645,9 +1645,17 @@ fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
         "{rendered}"
     );
     assert!(
-        rendered.contains(
-            "bind-key -n Escape if-shell -F '#{m:am-term-*,#{session_name}}' 'detach-client'"
-        ),
+        rendered.contains("bind-key -n Escape if-shell -F '#{m:am-term-*,#{session_name}}' {")
+            && rendered.contains("if-shell -F '#{!=:#{@am_term_esc_armed},}' {")
+            && rendered.contains("set-option -u @am_term_esc_armed")
+            && rendered.contains("detach-client")
+            && rendered.contains("set-option -F @am_term_esc_seq '#{e|+:#{@am_term_esc_seq},1}'")
+            && rendered.contains(
+                "run-shell -b '/usr/local/bin/agent-manager tmux-term --disarm-escape \"#{session_name}\" \"#{@am_term_esc_seq}\" --socket \"#{socket_path}\"'"
+            )
+            && rendered.contains(
+                "if-shell -F '#{m:am-md-*,#{session_name}}' 'kill-session' 'send-keys Escape'"
+            ),
         "{rendered}"
     );
     assert!(
@@ -1795,20 +1803,51 @@ fn tmux_term_scratch_session_env_merge_and_builders() {
 
     assert_eq!(
         format_term_popup_title(Path::new("/work/infra"), Some("pravaler")),
-        " infra (pravaler) · Esc hide "
+        " infra (pravaler) · Esc Esc hide "
     );
     assert_eq!(
         format_term_popup_title(Path::new("/work/agent-manager"), None),
-        " agent-manager · Esc hide "
+        " agent-manager · Esc Esc hide "
+    );
+
+    assert_eq!(
+        build_term_esc_query_args("am-term-s49-p107", Some("/tmp/tmux-501/default")),
+        vec![
+            "-S",
+            "/tmp/tmux-501/default",
+            "show-option",
+            "-t",
+            "=am-term-s49-p107:",
+            "-qv",
+            OPT_TERM_ESC_ARMED,
+        ]
+    );
+    assert_eq!(
+        build_term_esc_clear_args("am-term-s49-p107", None),
+        vec![
+            "set-option",
+            "-t",
+            "=am-term-s49-p107:",
+            "-u",
+            OPT_TERM_ESC_ARMED,
+        ]
     );
 
     // Esc popup close binding & guard never clobber custom user Escape bindings.
-    let esc_bind = build_popup_escape_bind_args();
+    let esc_bind = build_popup_escape_bind_args(Path::new("/usr/local/bin/agent-manager"));
     assert_eq!(esc_bind[0], "bind-key");
     assert_eq!(esc_bind[1], "-n");
     assert_eq!(esc_bind[2], "Escape");
     assert!(esc_bind[5].contains("am-term-*"));
-    assert_eq!(esc_bind[6], "detach-client");
+    assert!(
+        esc_bind[6].contains("@am_term_esc_armed")
+            && esc_bind[6].contains("detach-client")
+            && esc_bind[6].contains("send-keys Escape")
+            && esc_bind[6].contains("#{e|+:#{@am_term_esc_seq},1}")
+            && esc_bind[6].contains("/usr/local/bin/agent-manager tmux-term --disarm-escape"),
+        "{}",
+        esc_bind[6]
+    );
     assert!(esc_bind[7].contains("am-md-*") && esc_bind[7].contains("kill-session"));
     assert!(should_bind_default_popup_escape(false, ""));
     assert!(should_bind_default_popup_escape(

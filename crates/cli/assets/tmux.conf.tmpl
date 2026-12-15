@@ -54,15 +54,30 @@ bind-key -T copy-mode-vi o run-shell -b '{{monitor_bin}} tmux-open -c "#{client_
 # @endif
 
 # Toggle a persistent floating shell terminal popup inheriting the active pane/session profile
-# (`Esc`, `prefix + t`, or `prefix + d` hides while commands keep running; `exit` or Ctrl+d closes)
+# (`Esc Esc`, `prefix + t`, or `prefix + d` hides while commands keep running; `exit` or Ctrl+d closes)
 # @if bind_term_key
 bind-key -T prefix {{term_key}} run-shell -b '{{monitor_bin}} tmux-term -c "#{client_name}" -W "{{term_popup_width}}" -H "{{term_popup_height}}" "#{pane_id}"'
 # @endif
 
-# Close floating agent-manager popups with Esc (detaches persistent terminal without killing jobs;
-# closes Markdown viewer; forwards Esc normally to all other panes)
+# Close floating agent-manager popups with Esc:
+# - Persistent terminal (`am-term-*`): double-Esc (within 400ms) detaches without killing jobs;
+#   single Esc forwards immediately so vim and TUI apps work with zero lag.
+# - Markdown viewer (`am-md-*`): single Esc closes immediately.
+# - All other panes: single Esc forwards normally.
 # @if bind_popup_escape
-bind-key -n Escape if-shell -F '#{m:am-term-*,#{session_name}}' 'detach-client' "if-shell -F '#{m:am-md-*,#{session_name}}' 'kill-session' 'send-keys Escape'"
+bind-key -n Escape if-shell -F '#{m:am-term-*,#{session_name}}' {
+  if-shell -F '#{!=:#{@am_term_esc_armed},}' {
+    set-option -u @am_term_esc_armed
+    detach-client
+  } {
+    send-keys Escape
+    set-option -F @am_term_esc_seq '#{e|+:#{@am_term_esc_seq},1}'
+    set-option -F @am_term_esc_armed '#{@am_term_esc_seq}'
+    run-shell -b '{{monitor_bin}} tmux-term --disarm-escape "#{session_name}" "#{@am_term_esc_seq}" --socket "#{socket_path}"'
+  }
+} {
+  if-shell -F '#{m:am-md-*,#{session_name}}' 'kill-session' 'send-keys Escape'
+}
 # @endif
 
 # Dedicated dark status bar and terminal title for standalone `agent-manager launch` sessions

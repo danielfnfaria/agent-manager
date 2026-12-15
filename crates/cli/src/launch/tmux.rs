@@ -612,12 +612,23 @@ pub fn should_bind_default_term_key(list_keys_ok: bool, list_keys_stdout: &str) 
         || list_keys_stdout.contains("display-popup")
 }
 
-/// Builds the tmux `bind-key -n Escape` arguments that close floating `agent-manager` popups
-/// on `Esc` without affecting normal panes:
-/// - Inside `am-term-*` (persistent shell popup): `detach-client` (keeps running jobs alive).
-/// - Inside `am-md-*` (Markdown `glow -p` popup): `kill-session` (closes viewer cleanly).
+/// Builds the tmux `bind-key -n Escape` arguments for floating `agent-manager` popups
+/// without affecting normal panes:
+/// - Inside `am-term-*` (persistent shell popup): single `Esc` forwards immediately to the
+///   pane (so `vim` and other TUI apps work with zero lag) and arms a short double-`Esc`
+///   window (`400ms`); a second `Esc` within that window detaches the popup while keeping
+///   running jobs alive.
+/// - Inside `am-md-*` (Markdown `glow -p` popup): single `Esc` runs `kill-session`.
 /// - Everywhere else: `send-keys Escape` (passes `Esc` through normally).
-pub fn build_popup_escape_bind_args() -> Vec<String> {
+pub fn build_popup_escape_bind_args(monitor_bin: &Path) -> Vec<String> {
+    let bin = super::tmux_config::escape_tmux_single_quoted_token(&sh_double_quote_token(
+        &monitor_bin.to_string_lossy(),
+    ));
+    let term_branch = format!(
+        "if-shell -F '#{{!=:#{{@am_term_esc_armed}},}}' \
+         {{ set-option -u @am_term_esc_armed ; detach-client }} \
+         {{ send-keys Escape ; set-option -F @am_term_esc_seq '#{{e|+:#{{@am_term_esc_seq}},1}}' ; set-option -F @am_term_esc_armed '#{{@am_term_esc_seq}}' ; run-shell -b '{bin} tmux-term --disarm-escape \"#{{session_name}}\" \"#{{@am_term_esc_seq}}\" --socket \"#{{socket_path}}\"' }}"
+    );
     vec![
         "bind-key".to_owned(),
         "-n".to_owned(),
@@ -625,9 +636,8 @@ pub fn build_popup_escape_bind_args() -> Vec<String> {
         "if-shell".to_owned(),
         "-F".to_owned(),
         "#{m:am-term-*,#{session_name}}".to_owned(),
-        "detach-client".to_owned(),
-        "if-shell -F \"#{m:am-md-*,#{session_name}}\" \"kill-session\" \"send-keys Escape\""
-            .to_owned(),
+        term_branch,
+        "if-shell -F '#{m:am-md-*,#{session_name}}' 'kill-session' 'send-keys Escape'".to_owned(),
     ]
 }
 
@@ -638,7 +648,7 @@ pub fn should_bind_default_popup_escape(list_keys_ok: bool, list_keys_stdout: &s
 
 /// Ensures `bind-key -n Escape` is wired for floating `agent-manager` popups when unbound
 /// or already pointing to our popup-escape handler (never clobbers custom user bindings).
-pub(super) fn ensure_popup_escape_binding(tmux_bin: &Path) {
+pub(super) fn ensure_popup_escape_binding(tmux_bin: &Path, monitor_bin: &Path) {
     let Ok(output) = Command::new(tmux_bin)
         .args(["list-keys", "-T", "root", "Escape"])
         .output()
@@ -647,7 +657,7 @@ pub(super) fn ensure_popup_escape_binding(tmux_bin: &Path) {
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     if should_bind_default_popup_escape(output.status.success(), &stdout) {
-        let bind_args = build_popup_escape_bind_args();
+        let bind_args = build_popup_escape_bind_args(monitor_bin);
         run_tmux_vec_quiet(tmux_bin, &bind_args);
     }
 }

@@ -1271,6 +1271,7 @@ fn tmux_term_parses_options_and_validates() {
     assert_eq!(defaults.client, None);
     assert_eq!(defaults.width, DEFAULT_TERM_POPUP_WIDTH);
     assert_eq!(defaults.height, DEFAULT_TERM_POPUP_HEIGHT);
+    assert_eq!(defaults.disarm_escape, None);
 
     let Ok(Command::TmuxTerm(opts)) = parse_args(&[
         "tmux-term",
@@ -1291,9 +1292,30 @@ fn tmux_term_parses_options_and_validates() {
     assert_eq!(opts.height, "75%");
     assert_eq!(opts.cwd, Some(PathBuf::from("/tmp/infra")));
     assert_eq!(opts.pane_id.as_deref(), Some("%42"));
+    assert_eq!(opts.disarm_escape, None);
+
+    let Ok(Command::TmuxTerm(disarm_opts)) = parse_args(&[
+        "tmux-term",
+        "--disarm-escape",
+        "am-term-s4-p31",
+        "7",
+        "--socket",
+        "/tmp/tmux-501/default",
+        "--delay-ms",
+        "250",
+    ]) else {
+        panic!("expected Command::TmuxTerm with disarm_escape");
+    };
+    let disarm = disarm_opts.disarm_escape.expect("disarm_escape");
+    assert_eq!(disarm.session_name, "am-term-s4-p31");
+    assert_eq!(disarm.seq, "7");
+    assert_eq!(disarm.socket_path.as_deref(), Some("/tmp/tmux-501/default"));
+    assert_eq!(disarm.delay_ms, 250);
 
     assert!(parse_args(&["tmux-term", "-W", "0%"]).is_err());
     assert!(parse_args(&["tmux-term", "-H", "120%"]).is_err());
     assert!(parse_args(&["tmux-term", "%1", "%2"]).is_err());
+    assert!(parse_args(&["tmux-term", "--disarm-escape", "am-term-s4-p31"]).is_err());
+    assert!(parse_args(&["tmux-term", "--delay-ms", "99999"]).is_err());
     assert!(parse_args(&["tmux-term", "--unknown"]).is_err());
 }

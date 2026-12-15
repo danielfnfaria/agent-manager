@@ -59,6 +59,8 @@ pub const DEFAULT_POPUP_HEIGHT: &str = "55%";
 /// Default floating popup dimensions for `agent-manager tmux-term`.
 pub const DEFAULT_TERM_POPUP_WIDTH: &str = "85%";
 pub const DEFAULT_TERM_POPUP_HEIGHT: &str = "80%";
+/// Default double-Esc detection window (in milliseconds) to hide `agent-manager tmux-term`.
+pub const DEFAULT_TERM_DOUBLE_ESC_MS: u64 = 400;
 /// Default floating popup dimensions for `agent-manager tmux-open`.
 pub const DEFAULT_MD_POPUP_WIDTH: &str = "85%";
 pub const DEFAULT_MD_POPUP_HEIGHT: &str = "85%";
@@ -163,6 +165,15 @@ pub struct TmuxPopupOptions {
     pub height: String,
 }
 
+/// Options for disarming a pending double-Esc press inside a floating `am-term-*` popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TmuxTermDisarmEscape {
+    pub session_name: String,
+    pub seq: String,
+    pub socket_path: Option<String>,
+    pub delay_ms: u64,
+}
+
 /// Options parsed for `agent-manager tmux-term`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TmuxTermOptions {
@@ -171,6 +182,7 @@ pub struct TmuxTermOptions {
     pub client: Option<String>,
     pub width: String,
     pub height: String,
+    pub disarm_escape: Option<TmuxTermDisarmEscape>,
 }
 
 /// Options parsed for `agent-manager tmux-open`.
