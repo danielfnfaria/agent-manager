@@ -1444,3 +1444,266 @@ fn forwarded_env_and_monitor_args_preserve_claude_config_dir_and_codex_home() {
         .expect("pin_monitor_argv_to_session must preserve --root");
     assert_eq!(pinned_args[pinned_root + 1], "/Users/dev/.claude-work");
 }
+
+#[test]
+fn markdown_target_resolution_covers_hyperlinks_paths_and_ignores_non_md() {
+    let cwd = Path::new("/Users/dev/project");
+    let home = Some(Path::new("/Users/dev"));
+
+    // OSC 8 file:// hyperlink with line anchor, spaces (%20), and uppercase .MD extension.
+    assert_eq!(
+        resolve_markdown_target(
+            Some("file:///Users/dev/My%20Docs/GUIDE.MD#L10-L20"),
+            Some("GUIDE.MD"),
+            cwd,
+            home,
+        ),
+        Some(MarkdownTarget::LocalFile(PathBuf::from(
+            "/Users/dev/My Docs/GUIDE.MD"
+        )))
+    );
+
+    // file://localhost/ form.
+    assert_eq!(
+        resolve_markdown_target(
+            Some("file://localhost/tmp/notes.markdown?raw=1"),
+            None,
+            cwd,
+            home,
+        ),
+        Some(MarkdownTarget::LocalFile(PathBuf::from(
+            "/tmp/notes.markdown"
+        )))
+    );
+
+    // Plain-text relative path with punctuation and :line:col suffix.
+    assert_eq!(
+        resolve_markdown_target(None, Some("(`docs/ARCHITECTURE.md:42:10`),"), cwd, home),
+        Some(MarkdownTarget::LocalFile(PathBuf::from(
+            "/Users/dev/project/docs/ARCHITECTURE.md"
+        )))
+    );
+
+    // Inline Markdown link syntax in plain text.
+    assert_eq!(
+        resolve_markdown_target(None, Some("[README](README.md#install)"), cwd, home),
+        Some(MarkdownTarget::LocalFile(PathBuf::from(
+            "/Users/dev/project/README.md"
+        )))
+    );
+
+    // Tilde expansion.
+    assert_eq!(
+        resolve_markdown_target(None, Some("~/notes/todo.MD"), cwd, home),
+        Some(MarkdownTarget::LocalFile(PathBuf::from(
+            "/Users/dev/notes/todo.MD"
+        )))
+    );
+
+    // Remote HTTPS Markdown URL (strips fragment, keeps query).
+    let remote = resolve_markdown_target(
+        Some("https://raw.githubusercontent.com/org/repo/main/README.MD?token=abc#top"),
+        None,
+        cwd,
+        home,
+    )
+    .expect("expected remote markdown target");
+    assert_eq!(
+        remote,
+        MarkdownTarget::RemoteUrl(
+            "https://raw.githubusercontent.com/org/repo/main/README.MD?token=abc".to_owned()
+        )
+    );
+    assert_eq!(remote.popup_title(), "README.MD");
+
+    // Non-Markdown targets are ignored silently, including when hyperlink overrides word.
+    assert_eq!(
+        resolve_markdown_target(
+            Some("https://example.com/docs/intro"),
+            Some("README.md"),
+            cwd,
+            home,
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_markdown_target(None, Some("crates/cli/src/main.rs:12"), cwd, home),
+        None
+    );
+    assert_eq!(resolve_markdown_target(None, Some(".md"), cwd, home), None);
+    assert_eq!(
+        resolve_markdown_target(Some(""), Some("  "), cwd, home),
+        None
+    );
+}
+
+#[test]
+fn md_popup_and_missing_glow_builders() {
+    let args = build_md_popup_args(&MdPopupSpec {
+        width: "85%",
+        height: "85%",
+        client: Some("/dev/ttys002"),
+        title: "README.MD",
+        cwd: Path::new("/tmp/repo"),
+        glow_bin: Path::new("/opt/homebrew/bin/glow"),
+        target_arg: "/tmp/repo/README.MD",
+    });
+    assert_eq!(
+        args,
+        vec![
+            "display-popup",
+            "-E",
+            "-c",
+            "/dev/ttys002",
+            "-w",
+            "85%",
+            "-h",
+            "85%",
+            "-T",
+            " README.MD ",
+            "-d",
+            "/tmp/repo",
+            "--",
+            "/opt/homebrew/bin/glow",
+            "-p",
+            "/tmp/repo/README.MD",
+        ]
+    );
+
+    let msg = build_missing_glow_message_args(Some("/dev/ttys002"));
+    assert_eq!(msg[0], "display-message");
+    assert_eq!(msg[1], "-c");
+    assert_eq!(msg[2], "/dev/ttys002");
+    assert!(msg[3].contains("glow not found"), "{msg:?}");
+}
+
+#[test]
+fn tmux_conf_template_renders_placeholders_escaping_and_conditionals() {
+    let ctx = TmuxTemplateContext {
+        session_id: "$7".to_owned(),
+        monitor_bin: "/usr/local/bin/agent-manager".to_owned(),
+        status: "on".to_owned(),
+        status_interval: 2,
+        status_style: "bg=colour235,fg=colour252".to_owned(),
+        status_left_length: 48,
+        status_left: "◆ $project \"quoted\"".to_owned(),
+        status_right_length: 160,
+        status_right: " #(agent-manager tmux-status --pane \"#{pane_id}\") ".to_owned(),
+        embedded_status_right: String::new(),
+        window_status_current_format: "#[bold]#I:#W".to_owned(),
+        window_status_format: "#I:#W".to_owned(),
+        md_popup_width: "85%".to_owned(),
+        md_popup_height: "85%".to_owned(),
+        enable_hyperlinks: true,
+        bind_md_mouse: true,
+        bind_md_copy: false,
+        standalone: true,
+        embedded_status: false,
+        embedded_status_right_changed: false,
+        embedded_status_right_length_changed: false,
+    };
+
+    let rendered = render_tmux_conf_template(DEFAULT_TMUX_CONF_TEMPLATE, &ctx);
+    assert!(
+        rendered.contains("set-option -as terminal-features ',*:hyperlinks'"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("set-option -t '$7' mouse on"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "bind-key -n C-MouseDown1Pane run-shell -b '/usr/local/bin/agent-manager tmux-open"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("bind-key -T copy-mode-vi o"),
+        "bind_md_copy=false should omit copy-mode binding:\n{rendered}"
+    );
+    // Double-quoted values escape `$` and `"` so tmux source-file preserves literals.
+    assert!(
+        rendered.contains(r#"set-option -t '$7' status-left "◆ \$project \"quoted\"""#),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            r##"set-option -t '$7' status-right " #(agent-manager tmux-status --pane \"#{pane_id}\") ""##
+        ),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("{{") && !rendered.contains("# @if") && !rendered.contains("# @endif"),
+        "no unexpanded placeholders or directives should remain:\n{rendered}"
+    );
+
+    // Embedded mode omits standalone options and conditionally emits merged status-right.
+    let mut embedded_ctx = ctx.clone();
+    embedded_ctx.standalone = false;
+    embedded_ctx.embedded_status = true;
+    embedded_ctx.embedded_status_right = "WIDGET | existing".to_owned();
+    embedded_ctx.embedded_status_right_changed = true;
+    embedded_ctx.embedded_status_right_length_changed = false;
+    embedded_ctx.enable_hyperlinks = false;
+    let embedded = render_tmux_conf_template(DEFAULT_TMUX_CONF_TEMPLATE, &embedded_ctx);
+    assert!(!embedded.contains("terminal-features"), "{embedded}");
+    assert!(!embedded.contains("status-style"), "{embedded}");
+    assert!(
+        embedded.contains("set-option -t '$7' status-right \"WIDGET | existing\""),
+        "{embedded}"
+    );
+    assert!(!embedded.contains("status-right-length"), "{embedded}");
+
+    // Guards for hyperlinks and default markdown keybindings.
+    assert!(should_enable_hyperlinks(""));
+    assert!(should_enable_hyperlinks("terminal-features[0] xterm*:RGB"));
+    assert!(!should_enable_hyperlinks(
+        "terminal-features[1] ,*:hyperlinks"
+    ));
+    assert!(should_bind_default_md_key(false, ""));
+    assert!(should_bind_default_md_key(
+        true,
+        "bind-key -T root C-MouseDown1Pane run-shell -b 'agent-manager tmux-open'"
+    ));
+    assert!(!should_bind_default_md_key(
+        true,
+        "bind-key -T root C-MouseDown1Pane display-popup"
+    ));
+    assert_eq!(
+        escape_tmux_double_quoted("~/$a\\b\"c"),
+        "\\~/\\$a\\\\b\\\"c"
+    );
+    assert_eq!(escape_tmux_single_quoted_token("a'b"), "a'\"'\"'b");
+}
+
+#[test]
+fn tmux_conf_loader_prefers_user_override_when_present() {
+    let dir = std::env::temp_dir().join(format!(
+        "agent-manager-tmux-tmpl-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg_dir = dir.join("agent-manager");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    // Without override file -> built-in template.
+    let (src, content) = load_tmux_conf_template(Some(dir.to_str().unwrap()), None);
+    assert_eq!(src, TmuxConfigSource::BuiltIn);
+    assert_eq!(content, DEFAULT_TMUX_CONF_TEMPLATE);
+
+    // With override file -> user override template.
+    let override_path = cfg_dir.join("tmux.conf");
+    std::fs::write(&override_path, "set-option -t '{{session_id}}' mouse on\n").unwrap();
+    let (src, content) = load_tmux_conf_template(Some(dir.to_str().unwrap()), None);
+    assert_eq!(src, TmuxConfigSource::UserOverride(override_path.clone()));
+    assert_eq!(content, "set-option -t '{{session_id}}' mouse on\n");
+
+    // Path resolution falls back to HOME/.config when XDG_CONFIG_HOME is unset.
+    assert_eq!(
+        resolve_user_tmux_conf_path(None, Some("/home/alice")),
+        Some(PathBuf::from("/home/alice/.config/agent-manager/tmux.conf"))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

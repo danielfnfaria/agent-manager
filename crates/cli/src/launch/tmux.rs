@@ -14,14 +14,14 @@ pub const DEFAULT_STATUS_KEY: &str = "b";
 /// Default refresh interval (seconds) for the live `tmux-status` widget.
 pub const DEFAULT_STATUS_INTERVAL_SECS: u16 = 2;
 /// Minimum `status-right-length` ensured when wiring the `tmux-status` widget so it isn't truncated.
-const MIN_STATUS_RIGHT_LENGTH: u16 = 160;
+pub(super) const MIN_STATUS_RIGHT_LENGTH: u16 = 160;
 /// `status-left-length` for the dedicated standalone `launch` status bar.
-const DEDICATED_STATUS_LEFT_LENGTH: u16 = 48;
+pub(super) const DEDICATED_STATUS_LEFT_LENGTH: u16 = 48;
 /// Base dark charcoal bar style for dedicated standalone `launch` sessions.
 pub(super) const DEDICATED_STATUS_STYLE: &str = "bg=colour235,fg=colour252";
 /// Minimal window tab format shown only when a standalone session has >1 window.
-const DEDICATED_WINDOW_STATUS_CURRENT_FORMAT: &str = "#[fg=colour255,bg=colour238,bold]#{?#{>:#{session_windows},1}, #I:#W ,}#[fg=colour252,bg=colour235,nobold]";
-const DEDICATED_WINDOW_STATUS_FORMAT: &str =
+pub(super) const DEDICATED_WINDOW_STATUS_CURRENT_FORMAT: &str = "#[fg=colour255,bg=colour238,bold]#{?#{>:#{session_windows},1}, #I:#W ,}#[fg=colour252,bg=colour235,nobold]";
+pub(super) const DEDICATED_WINDOW_STATUS_FORMAT: &str =
     "#[fg=colour245,bg=colour235]#{?#{>:#{session_windows},1}, #I:#W ,}";
 /// Safe byte budget for caller environment overrides added to a single tmux
 /// `new-session` / `new-window` command, staying well below tmux's `IMSG_MAXSIZE` (16 KiB).
@@ -401,7 +401,7 @@ pub fn fixed_height_resize_hook(footer_pane: &str, height: u16) -> String {
 
 /// Escapes a token for `/bin/sh` using double quotes only when needed so it can
 /// be safely embedded inside a tmux `run-shell -b` command string.
-fn sh_double_quote_token(s: &str) -> String {
+pub(super) fn sh_double_quote_token(s: &str) -> String {
     if !s.is_empty()
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':' | b'=' | b'%')
@@ -762,17 +762,9 @@ pub(super) fn query_pane_format(tmux_bin: &Path, pane_id: &str, format: &str) ->
     .filter(|s| !s.is_empty())
 }
 
-/// Configures the tmux status bar on `session_id` (strictly session-scoped, never `-g`).
-///
-/// - **Standalone sessions** (`standalone == true`): applies a dedicated, clean dark status bar
-///   with the project badge on the left, Fluxo B live widget + subtle shortcut hints on the right,
-///   and minimal window tabs (shown only when >1 window exists), overriding global themes such as
-///   Dracula for this session only. When `--no-tmux-status` is passed, sets `status off` while still
-///   applying the dedicated layout so toggling on with `prefix + b` reveals it immediately.
-/// - **Existing tmux sessions** (`standalone == false`): when enabled (default), preserves the
-///   user's existing status bar and prepends the Fluxo B widget inside its own high-contrast dark
-///   segment before `status-right` (idempotently) with `status-right-length >= 160`. When
-///   `--no-tmux-status` is passed, leaves the existing session status bar untouched.
+/// Configures `session_id` by rendering and sourcing the tmux configuration template
+/// (`$XDG_CONFIG_HOME/agent-manager/tmux.conf` / `~/.config/agent-manager/tmux.conf`
+/// when present, otherwise the built-in `crates/cli/assets/tmux.conf.tmpl`).
 pub(super) fn configure_session_status_bar(
     tmux_bin: &Path,
     session_id: &str,
@@ -780,37 +772,11 @@ pub(super) fn configure_session_status_bar(
     opts: &LaunchOptions,
     standalone: bool,
 ) {
-    if standalone {
-        let prefix_raw = query_session_option(tmux_bin, session_id, "prefix").unwrap_or_default();
-        let prefix_hint = format_tmux_prefix_hint(&prefix_raw);
-        for cmd in build_dedicated_status_bar_commands(session_id, monitor_bin, opts, &prefix_hint)
-        {
-            run_tmux_vec_quiet(tmux_bin, &cmd);
-        }
-        return;
-    }
-
-    if !opts.tmux_status {
-        return;
-    }
-    let status_args = build_set_status_args(session_id, true);
-    run_tmux_vec_quiet(tmux_bin, &status_args);
-
-    let interval_args = build_status_interval_args(session_id, DEFAULT_STATUS_INTERVAL_SECS);
-    run_tmux_vec_quiet(tmux_bin, &interval_args);
-
-    let current_right =
-        query_session_option(tmux_bin, session_id, "status-right").unwrap_or_default();
-    let widget = build_embedded_status_widget(monitor_bin);
-    if let Some(merged) = merge_status_right(&current_right, &widget) {
-        let right_args = build_status_right_args(session_id, &merged);
-        run_tmux_vec_quiet(tmux_bin, &right_args);
-    }
-
-    let current_len = query_session_option(tmux_bin, session_id, "status-right-length")
-        .and_then(|s| s.trim().parse::<u16>().ok());
-    if current_len.is_none_or(|n| n < MIN_STATUS_RIGHT_LENGTH) {
-        let len_args = build_status_right_length_args(session_id, MIN_STATUS_RIGHT_LENGTH);
-        run_tmux_vec_quiet(tmux_bin, &len_args);
-    }
+    super::tmux_config::configure_session_from_template(
+        tmux_bin,
+        session_id,
+        monitor_bin,
+        opts,
+        standalone,
+    );
 }

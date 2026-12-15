@@ -1197,3 +1197,59 @@ fn install_and_uninstall_memory_cli_parsing() {
         }))) if event == "pre-compact"
     ));
 }
+
+#[test]
+fn tmux_open_parses_options_and_validates() {
+    assert!(matches!(
+        parse_args(&["tmux-open", "--help"]),
+        Ok(Command::TmuxOpenHelp)
+    ));
+    assert!(tmux_open_help_text().contains("glow"));
+    assert!(help_text().contains("tmux-open"));
+
+    let Ok(Command::TmuxOpen(opts)) = parse_args(&[
+        "tmux-open",
+        "-c",
+        "/dev/ttys001",
+        "--hyperlink",
+        "file:///tmp/README.MD#L10-L20",
+        "--word",
+        "README.MD",
+        "--cwd",
+        "/tmp/project",
+        "-W",
+        "90%",
+        "-H",
+        "80%",
+    ]) else {
+        panic!("expected Command::TmuxOpen");
+    };
+    assert_eq!(opts.client.as_deref(), Some("/dev/ttys001"));
+    assert_eq!(
+        opts.hyperlink.as_deref(),
+        Some("file:///tmp/README.MD#L10-L20")
+    );
+    assert_eq!(opts.word.as_deref(), Some("README.MD"));
+    assert_eq!(opts.cwd, Some(PathBuf::from("/tmp/project")));
+    assert_eq!(opts.width, "90%");
+    assert_eq!(opts.height, "80%");
+
+    let Ok(Command::TmuxOpen(pos)) = parse_args(&["tmux-open", "docs/PLAN.md"]) else {
+        panic!("expected positional Command::TmuxOpen");
+    };
+    assert_eq!(pos.word.as_deref(), Some("docs/PLAN.md"));
+    assert_eq!(pos.width, DEFAULT_MD_POPUP_WIDTH);
+    assert_eq!(pos.height, DEFAULT_MD_POPUP_HEIGHT);
+
+    // Empty hyperlink/word values from tmux format expansions are accepted as None.
+    let Ok(Command::TmuxOpen(empty)) =
+        parse_args(&["tmux-open", "--hyperlink", "", "--word", "   "])
+    else {
+        panic!("expected Command::TmuxOpen for empty values");
+    };
+    assert_eq!(empty.hyperlink, None);
+    assert_eq!(empty.word, None);
+
+    assert!(parse_args(&["tmux-open", "-W", "101%"]).is_err());
+    assert!(parse_args(&["tmux-open", "--unknown"]).is_err());
+}

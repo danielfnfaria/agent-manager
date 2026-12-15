@@ -1109,6 +1109,9 @@ case "$1" in
     fi
     exit 1
     ;;
+  source-file)
+    /bin/cat "$2" >> "$FAKE_TMUX_LOG"
+    ;;
 esac
 exit 0
 "##,
@@ -1173,17 +1176,33 @@ exit 0
         log.contains("bind-key -T prefix b if-shell -F #{==:#{status},off} set-option status on set-option status off"),
         "{log}"
     );
-    assert!(log.contains("set-option -t $4 status on"), "{log}");
-    assert!(log.contains("set-option -t $4 status-interval 2"), "{log}");
+    assert!(log.contains("set-option -t '$4' status on"), "{log}");
     assert!(
-        log.contains("set-option -t $4 status-right #[fg=colour252,bg=colour235] #("),
+        log.contains("set-option -t '$4' status-interval 2"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -t '$4' status-right \"#[fg=colour252,bg=colour235] #("),
         "{log}"
     );
     assert!(log.contains("tmux-status --pane"), "{log}");
     assert!(log.contains("#[default] %H:%M"), "{log}");
     assert!(log.contains("set-option -p -t %7 @am_memory off"), "{log}");
     assert!(
-        log.contains("set-option -t $4 status-right-length 160"),
+        log.contains("set-option -t '$4' status-right-length 160"),
+        "{log}"
+    );
+    assert!(
+        log.contains("set-option -as terminal-features ',*:hyperlinks'"),
+        "{log}"
+    );
+    assert!(log.contains("set-option -t '$4' mouse on"), "{log}");
+    assert!(
+        log.contains("bind-key -n C-MouseDown1Pane run-shell -b"),
+        "{log}"
+    );
+    assert!(
+        log.contains("bind-key -T copy-mode-vi o run-shell -b"),
         "{log}"
     );
 
@@ -1216,6 +1235,14 @@ exit 0
     assert!(
         !log.contains("bind-key -T prefix a"),
         "must not clobber existing user binding on default key:\n{log}"
+    );
+    assert!(
+        !log.contains("bind-key -n C-MouseDown1Pane"),
+        "must not clobber existing user binding on C-MouseDown1Pane:\n{log}"
+    );
+    assert!(
+        !log.contains("bind-key -T copy-mode-vi o"),
+        "must not clobber existing user binding on copy-mode-vi o:\n{log}"
     );
 }
 
@@ -1877,5 +1904,182 @@ fn launch_claude_dry_run_forwards_and_pins_claude_config_dir() {
     assert!(
         footer_line.contains(&format!("--root {profile_str}")),
         "expected --root pinned to CLAUDE_CONFIG_DIR in footer monitor args:\n{footer_line}"
+    );
+}
+
+#[test]
+fn tmux_open_launches_glow_popup_handles_missing_glow_and_ignores_non_md() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    let proj_dir = tmp.path().join("repo");
+    let log_file = tmp.path().join("tmux.log");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let md_file = proj_dir.join("NOTES.MD");
+    fs::write(&md_file, "# Hello Markdown\n").unwrap();
+
+    // Fake tmux records its argv into tmux.log.
+    let fake_tmux = bin_dir.join("tmux");
+    fs::write(
+        &fake_tmux,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n",
+            log_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Without `glow` in PATH: notifies the tmux status line via `display-message` and exits 0.
+    let out = binary()
+        .args([
+            "tmux-open",
+            "-c",
+            "/dev/ttys009",
+            "--hyperlink",
+            &format!("file://{}#L1-L5", md_file.display()),
+            "--cwd",
+            &proj_dir.to_string_lossy(),
+        ])
+        .env("PATH", &bin_dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let logged = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        logged.contains("display-message -c /dev/ttys009") && logged.contains("glow not found"),
+        "expected display-message notice when glow is missing:\n{logged}"
+    );
+    fs::write(&log_file, "").unwrap();
+
+    // 2. With `glow` in PATH: opens `display-popup -E ... -- <glow> -p <file>`.
+    let fake_glow = bin_dir.join("glow");
+    fs::write(&fake_glow, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_glow, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = binary()
+        .args([
+            "tmux-open",
+            "-c",
+            "/dev/ttys009",
+            "--word",
+            "NOTES.MD:12",
+            "--cwd",
+            &proj_dir.to_string_lossy(),
+            "-W",
+            "90%",
+            "-H",
+            "80%",
+        ])
+        .env("PATH", &bin_dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let logged = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        logged.contains("display-popup -E -c /dev/ttys009 -w 90% -h 80% -T  NOTES.MD "),
+        "unexpected display-popup invocation:\n{logged}"
+    );
+    assert!(
+        logged.contains(&format!(
+            "-- {} -p {}",
+            fake_glow.display(),
+            md_file.display()
+        )),
+        "expected glow -p with resolved path:\n{logged}"
+    );
+    fs::write(&log_file, "").unwrap();
+
+    // 3. Non-Markdown link is ignored silently without invoking tmux at all.
+    let out = binary()
+        .args([
+            "tmux-open",
+            "--hyperlink",
+            "https://example.com/index.html",
+            "--cwd",
+            &proj_dir.to_string_lossy(),
+        ])
+        .env("PATH", &bin_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let logged = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        logged.is_empty(),
+        "expected non-markdown click to be ignored, got:\n{logged}"
+    );
+}
+
+#[test]
+fn launch_dry_run_reports_builtin_and_user_override_tmux_conf_template() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    let proj_dir = tmp.path().join("repo");
+    let xdg_dir = tmp.path().join("xdg");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+    fs::create_dir_all(&xdg_dir).unwrap();
+
+    for name in ["tmux", "claude"] {
+        let p = bin_dir.join(name);
+        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let out = binary()
+        .args(["launch", "--dry-run", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", &xdg_dir)
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("tmux config: built-in template"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("md_open: Ctrl+Click"), "{stdout}");
+
+    let override_path = xdg_dir.join("agent-manager").join("tmux.conf");
+    fs::create_dir_all(override_path.parent().unwrap()).unwrap();
+    fs::write(&override_path, "set-option -t '{{session_id}}' mouse on\n").unwrap();
+
+    let out = binary()
+        .args(["launch", "--dry-run", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", &xdg_dir)
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "tmux config: user override ({})",
+            override_path.display()
+        )),
+        "{stdout}"
     );
 }

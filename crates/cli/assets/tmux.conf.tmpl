@@ -1,0 +1,74 @@
+# agent-manager tmux session configuration template
+#
+# To customize tmux sessions launched by `agent-manager launch`, copy this file to:
+#   $XDG_CONFIG_HOME/agent-manager/tmux.conf (or ~/.config/agent-manager/tmux.conf)
+#
+# Available placeholders:
+#   {{session_id}}                   target tmux session ID (e.g. $3)
+#   {{monitor_bin}}                  shell-quoted path to the agent-manager binary
+#   {{status}}                       on | off
+#   {{status_interval}}              refresh interval in seconds (default: 2)
+#   {{status_style}}                 status bar base style
+#   {{status_left_length}}           status-left max length
+#   {{status_left}}                  status-left format string
+#   {{status_right_length}}          status-right max length
+#   {{status_right}}                 standalone status-right format string
+#   {{embedded_status_right}}        merged status-right for existing tmux sessions
+#   {{window_status_current_format}} active window tab format
+#   {{window_status_format}}         inactive window tab format
+#   {{md_popup_width}}               markdown popup width (default: 85%)
+#   {{md_popup_height}}              markdown popup height (default: 85%)
+#
+# Conditional blocks (evaluated by agent-manager before sourcing):
+#   # @if enable_hyperlinks
+#   # @if bind_md_mouse
+#   # @if bind_md_copy
+#   # @if standalone
+#   # @if embedded_status
+#   # @if embedded_status_right_changed
+#   # @if embedded_status_right_length_changed
+#   # @endif
+
+# Enable OSC 8 hyperlinks (e.g. clickable file:///.../README.md links from CLI agents)
+# @if enable_hyperlinks
+set-option -as terminal-features ',*:hyperlinks'
+# @endif
+
+# Enable mouse interaction on this session so Ctrl+Click works on .md links
+set-option -t '{{session_id}}' mouse on
+
+# Open clicked .md / .markdown links (OSC 8 hyperlinks or plain paths) in a glow popup
+# @if bind_md_mouse
+bind-key -n C-MouseDown1Pane run-shell -b '{{monitor_bin}} tmux-open -c "#{client_name}" --hyperlink "#{mouse_hyperlink}" --word "#{mouse_word}" --cwd "#{pane_current_path}" -W "{{md_popup_width}}" -H "{{md_popup_height}}"'
+# @endif
+
+# Open .md / .markdown links under the cursor in copy-mode-vi with 'o'
+# @if bind_md_copy
+bind-key -T copy-mode-vi o run-shell -b '{{monitor_bin}} tmux-open -c "#{client_name}" --hyperlink "#{copy_cursor_hyperlink}" --word "#{copy_cursor_word}" --cwd "#{pane_current_path}" -W "{{md_popup_width}}" -H "{{md_popup_height}}"'
+# @endif
+
+# Dedicated dark status bar for standalone `agent-manager launch` sessions
+# @if standalone
+set-option -t '{{session_id}}' status {{status}}
+set-option -t '{{session_id}}' status-interval {{status_interval}}
+set-option -t '{{session_id}}' status-style "{{status_style}}"
+set-option -t '{{session_id}}' status-left-length {{status_left_length}}
+set-option -t '{{session_id}}' status-left "{{status_left}}"
+set-option -t '{{session_id}}' window-status-separator ""
+set-option -t '{{session_id}}' window-status-current-format "{{window_status_current_format}}"
+set-option -t '{{session_id}}' window-status-format "{{window_status_format}}"
+set-option -t '{{session_id}}' status-right-length {{status_right_length}}
+set-option -t '{{session_id}}' status-right "{{status_right}}"
+# @endif
+
+# Non-destructive status bar widget injection for existing tmux sessions
+# @if embedded_status
+set-option -t '{{session_id}}' status on
+set-option -t '{{session_id}}' status-interval {{status_interval}}
+# @if embedded_status_right_changed
+set-option -t '{{session_id}}' status-right "{{embedded_status_right}}"
+# @endif
+# @if embedded_status_right_length_changed
+set-option -t '{{session_id}}' status-right-length {{status_right_length}}
+# @endif
+# @endif

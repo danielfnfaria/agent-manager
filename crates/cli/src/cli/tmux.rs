@@ -1,6 +1,7 @@
 use super::{
-    ArgCursor, Command, DEFAULT_POPUP_HEIGHT, DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS,
-    StatusColorMode, TMUX_POPUP_USAGE, TMUX_STATUS_USAGE, TMUX_TOGGLE_USAGE, TmuxPopupOptions,
+    ArgCursor, Command, DEFAULT_MD_POPUP_HEIGHT, DEFAULT_MD_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
+    DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS, StatusColorMode, TMUX_OPEN_USAGE,
+    TMUX_POPUP_USAGE, TMUX_STATUS_USAGE, TMUX_TOGGLE_USAGE, TmuxOpenOptions, TmuxPopupOptions,
     TmuxStatusOptions,
 };
 use monitor::discovery::SourceChoice;
@@ -39,12 +40,12 @@ pub(super) fn parse_tmux_popup(args: impl Iterator<Item = String>) -> Result<Com
             "-h" | "--help" => return Ok(Command::TmuxPopupHelp),
             "-W" | "--width" => {
                 let raw = cursor.require_value(&token)?;
-                validate_popup_dimension("--width", &raw)?;
+                validate_popup_dimension("--width", &raw, TMUX_POPUP_USAGE)?;
                 width = raw;
             }
             "-H" | "--height" => {
                 let raw = cursor.require_value(&token)?;
-                validate_popup_dimension("--height", &raw)?;
+                validate_popup_dimension("--height", &raw, TMUX_POPUP_USAGE)?;
                 height = raw;
             }
             "-c" | "--client" => {
@@ -76,7 +77,7 @@ pub(super) fn parse_tmux_popup(args: impl Iterator<Item = String>) -> Result<Com
     }))
 }
 
-fn validate_popup_dimension(flag: &str, text: &str) -> Result<(), String> {
+fn validate_popup_dimension(flag: &str, text: &str, usage: &str) -> Result<(), String> {
     let digits = text.strip_suffix('%').unwrap_or(text);
     let parsed = digits.parse::<u16>().ok().filter(|n| *n > 0);
     let valid = match (parsed, text.ends_with('%')) {
@@ -88,9 +89,78 @@ fn validate_popup_dimension(flag: &str, text: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "invalid {flag}: {text} (expected positive integer or 1%..100%)\n{TMUX_POPUP_USAGE}"
+            "invalid {flag}: {text} (expected positive integer or 1%..100%)\n{usage}"
         ))
     }
+}
+
+pub(super) fn parse_tmux_open(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut cursor = ArgCursor::new(args, TMUX_OPEN_USAGE);
+    let mut hyperlink: Option<String> = None;
+    let mut word: Option<String> = None;
+    let mut cwd: Option<PathBuf> = None;
+    let mut client: Option<String> = None;
+    let mut width = DEFAULT_MD_POPUP_WIDTH.to_owned();
+    let mut height = DEFAULT_MD_POPUP_HEIGHT.to_owned();
+
+    while let Some(token) = cursor.next_arg() {
+        match token.as_str() {
+            "-h" | "--help" => return Ok(Command::TmuxOpenHelp),
+            "--hyperlink" => {
+                let raw = cursor.require_value(&token)?;
+                if !raw.trim().is_empty() {
+                    hyperlink = Some(raw);
+                }
+            }
+            "--word" => {
+                let raw = cursor.require_value(&token)?;
+                if !raw.trim().is_empty() {
+                    word = Some(raw);
+                }
+            }
+            "--cwd" => {
+                let raw = cursor.require_value(&token)?;
+                if !raw.trim().is_empty() {
+                    cwd = Some(PathBuf::from(raw));
+                }
+            }
+            "-W" | "--width" => {
+                let raw = cursor.require_value(&token)?;
+                validate_popup_dimension("--width", &raw, TMUX_OPEN_USAGE)?;
+                width = raw;
+            }
+            "-H" | "--height" => {
+                let raw = cursor.require_value(&token)?;
+                validate_popup_dimension("--height", &raw, TMUX_OPEN_USAGE)?;
+                height = raw;
+            }
+            "-c" | "--client" => {
+                let raw = cursor.require_value(&token)?;
+                if !raw.trim().is_empty() {
+                    client = Some(raw);
+                }
+            }
+            other if other.starts_with('-') => {
+                return Err(cursor.err(format!("unknown tmux-open option: {other}")));
+            }
+            positional => {
+                if !positional.trim().is_empty() && word.is_none() {
+                    word = Some(positional.to_owned());
+                } else {
+                    return Err(cursor.err(format!("unexpected argument: {positional}")));
+                }
+            }
+        }
+    }
+
+    Ok(Command::TmuxOpen(TmuxOpenOptions {
+        hyperlink,
+        word,
+        cwd,
+        client,
+        width,
+        height,
+    }))
 }
 
 pub(super) fn parse_tmux_status(

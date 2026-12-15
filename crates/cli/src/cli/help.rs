@@ -1,7 +1,8 @@
 use super::{
-    DEFAULT_LAUNCH_LOG_LINES, DEFAULT_MEMORY_SEARCH_LIMIT, DEFAULT_POPUP_HEIGHT,
-    DEFAULT_POPUP_WIDTH, DEFAULT_STATUS_MAX_DOTS, INSTALL_USAGE, LAUNCH_USAGE, MCP_USAGE,
-    MEMORY_USAGE, NAME, TMUX_POPUP_USAGE, TMUX_STATUS_USAGE, UNINSTALL_USAGE, USAGE,
+    DEFAULT_LAUNCH_LOG_LINES, DEFAULT_MD_POPUP_HEIGHT, DEFAULT_MD_POPUP_WIDTH,
+    DEFAULT_MEMORY_SEARCH_LIMIT, DEFAULT_POPUP_HEIGHT, DEFAULT_POPUP_WIDTH,
+    DEFAULT_STATUS_MAX_DOTS, INSTALL_USAGE, LAUNCH_USAGE, MCP_USAGE, MEMORY_USAGE, NAME,
+    TMUX_OPEN_USAGE, TMUX_POPUP_USAGE, TMUX_STATUS_USAGE, UNINSTALL_USAGE, USAGE,
 };
 use memory::{DEFAULT_BRIEF_MAX_CHARS, DEFAULT_CHECKPOINT_MAX_AGE_DAYS};
 use memory_web::DEFAULT_WEB_PORT;
@@ -25,6 +26,8 @@ Subcommands:\n\
 \x20                        (defaults to the active tmux pane; bound to prefix + a by launch)\n\
 \x20 tmux-popup [OPTIONS]   open a floating tmux popup in boxes-only agent flow mode\n\
 \x20                        (press `b` inside to toggle logs; bound to prefix + A / Ctrl+b Shift+a by launch)\n\
+\x20 tmux-open [OPTIONS]    open a clicked or cursor-selected .md/.markdown link in a glow popup\n\
+\x20                        (bound to Ctrl+Click and copy-mode-vi `o` by launch)\n\
 \x20 tmux-status [OPTIONS]  print a compact Fluxo B agent flow widget for tmux status-right\n\
 \x20                        (enabled automatically by launch; toggle status bar with prefix + b)\n\
 \n\
@@ -224,6 +227,11 @@ pub fn launch_help_text() -> String {
          \x20 prefix + A           open the floating agent-flow popup (Shift+a; press `b` inside for logs, `q`/`Esc` to close)\n\
          \x20 prefix + t           open a floating shell terminal popup in the pane directory (`exit` or `Ctrl+d` to close)\n\
          \x20 prefix + b           toggle the tmux status bar on/off\n\
+         \x20 Ctrl+Click           open clicked .md / .markdown link or path in a glow popup\n\
+         \x20 copy-mode-vi `o`     open .md / .markdown link or path under cursor in a glow popup\n\
+         \n\
+         Tmux config template (optional user override):\n\
+         \x20 $XDG_CONFIG_HOME/agent-manager/tmux.conf (or ~/.config/agent-manager/tmux.conf)\n\
          \n\
          Examples:\n\
          \x20 agent-manager launch claude\n\
@@ -321,6 +329,30 @@ pub fn tmux_popup_help_text() -> String {
          \n\
          ~/.tmux.conf example:\n\
          \x20 bind-key A run-shell -b 'agent-manager tmux-popup -c \"#{{client_name}}\" \"#{{pane_id}}\"'\n"
+    )
+}
+
+pub fn tmux_open_help_text() -> String {
+    format!(
+        "agent-manager tmux-open: open a Markdown (`.md` / `.markdown`) OSC 8 hyperlink\n\
+         or plain-text path/URL in a floating tmux popup rendered with `glow -p`.\n\
+         Non-Markdown targets are ignored silently; a status-line notice is shown if `glow`\n\
+         is not installed in PATH.\n\
+         \n\
+         {TMUX_OPEN_USAGE}\n\
+         \n\
+         Options:\n\
+         \x20 --hyperlink URL      OSC 8 hyperlink under mouse/cursor (e.g. `#{{mouse_hyperlink}}`)\n\
+         \x20 --word TEXT          plain-text word under mouse/cursor (e.g. `#{{mouse_word}}`)\n\
+         \x20 --cwd DIR            pane working directory for relative paths (e.g. `#{{pane_current_path}}`)\n\
+         \x20 -W, --width W        popup width in columns or percent (default {DEFAULT_MD_POPUP_WIDTH})\n\
+         \x20 -H, --height H       popup height in rows or percent (default {DEFAULT_MD_POPUP_HEIGHT})\n\
+         \x20 -c, --client CLIENT  target tmux client (e.g. `#{{client_name}}`)\n\
+         \x20 -h, --help           show this help\n\
+         \n\
+         ~/.tmux.conf example:\n\
+         \x20 set-option -as terminal-features ',*:hyperlinks'\n\
+         \x20 bind-key -n C-MouseDown1Pane run-shell -b 'agent-manager tmux-open -c \"#{{client_name}}\" --hyperlink \"#{{mouse_hyperlink}}\" --word \"#{{mouse_word}}\" --cwd \"#{{pane_current_path}}\"'\n"
     )
 }
 

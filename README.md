@@ -235,6 +235,13 @@ All shortcuts use your tmux **prefix** (`Ctrl+b` by default) and are only bound 
 | `prefix + a` (`Ctrl+b` then `a`) | Toggle the bottom footer monitor split on/off | `--toggle-key KEY` / `--no-toggle-key` |
 | `prefix + A` (`Ctrl+b` then `Shift+a`) | Open the **floating agent-flow popup** (`--boxes-only`; press `b` inside for logs, `q` or `Esc` to close) | `--popup-key KEY` / `--no-popup-key` |
 | `prefix + b` (`Ctrl+b` then `b`) | Toggle the **tmux status bar** on/off for the current session | `--status-key KEY` / `--no-status-key` |
+| `Ctrl+Click` (or `o` in `copy-mode-vi`) | Open a clicked/selected `.md` / `.markdown` link or path in a floating **`glow -p` popup** (requires `glow`, e.g. `brew install glow`; non-Markdown clicks are ignored) | Override via `tmux.conf` template |
+
+### Customizable tmux config template (`tmux.conf`)
+
+`agent-manager launch` renders its tmux session configuration from the built-in template [`crates/cli/assets/tmux.conf.tmpl`](crates/cli/assets/tmux.conf.tmpl) (which enables OSC 8 hyperlinks, session mouse mode, `Ctrl+Click` / `copy-mode-vi o` Markdown popups via `agent-manager tmux-open`, and the dedicated/embedded status bar).
+
+To customize tmux options, popup dimensions, or bindings without recompiling, copy [`crates/cli/assets/tmux.conf.tmpl`](crates/cli/assets/tmux.conf.tmpl) to `$XDG_CONFIG_HOME/agent-manager/tmux.conf` (defaults to `~/.config/agent-manager/tmux.conf`). All `{{placeholder}}` tokens (`{{session_id}}`, `{{monitor_bin}}`, `{{status_left}}`, `{{status_right}}`, `{{md_popup_width}}`, `{{md_popup_height}}`, etc.) and `# @if <flag>` / `# @endif` guards are expanded automatically before `tmux source-file`.
 
 ---
 
@@ -288,6 +295,7 @@ usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|openco
        agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|path|web|handoff|hook> [OPTIONS]
        agent-manager tmux-toggle [PANE_ID]
        agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]
+       agent-manager tmux-open [--hyperlink URL] [--word TEXT] [--cwd DIR] [-W|--width W] [-H|--height H] [-c|--client CLIENT]
        agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]
        agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode|codex] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]
        agent-manager --help | --version
@@ -328,7 +336,7 @@ Run `agent-manager --help` to see all available `[themes.<name>]` color keys (na
 | **Memory Search & Telemetry** | **Markdown + YAML frontmatter** · **System `libsqlite3` via direct `libc` FFI** (WAL + **FTS5 BM25** + **RRF `k = 60`**) | Human-readable vault with sub-millisecond hybrid search and zero external database crates. |
 | **Agent Integration** | **MCP over stdio (JSON-RPC 2.0)** · **Passive CLI Hooks** (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`) | Works natively across Claude Code, Antigravity CLI (`agy`), OpenCode, and Codex CLI with zero background daemon. |
 | **Loopback Web UI** | **Stdlib `std::net::TcpListener` HTTP/1.1** · **Embedded offline SPA** (vanilla HTML/CSS/SVG/JS) | Zero HTTP/web crates, zero external CDNs, strictly read-only (`GET`/`HEAD`) on `127.0.0.1`. |
-| **Terminal Multiplexer** | **`tmux`** (`launch`, `tmux-toggle`, `tmux-popup`, `tmux-status`) | Clean profile-preserving splits, floating overlays, and 1-line status bar telemetry. |
+| **Terminal Multiplexer** | **`tmux`** (`launch`, `tmux-toggle`, `tmux-popup`, `tmux-open`, `tmux-status`) | Clean profile-preserving splits, floating overlays, `glow` Markdown link popups, customizable tmux template, and 1-line status bar telemetry. |
 | **Serialization & Config** | **Serde** · **`serde_json`** · **`toml`** · **`chrono`** | Safe JSON config merging for agent settings, strict TOML themes, and ISO-8601 timestamps. |
 | **Quality & Security Gates** | **Clippy (`-D warnings` + `clippy.toml`)** · **Proptest** · **Static source audits** · **`sandbox-exec`** | Enforces pure domain crate boundaries, read-only transcript safety, and zero outbound network access. |
 

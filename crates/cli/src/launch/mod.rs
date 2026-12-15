@@ -7,7 +7,9 @@
 
 mod correlation;
 mod env;
+mod open_md;
 mod tmux;
+mod tmux_config;
 mod toggle;
 
 #[cfg(test)]
@@ -27,6 +29,11 @@ pub use env::{
     is_tmux_managed_env_key, parse_tmux_show_environment, resolve_effective_tmux_env,
     resolve_in_path,
 };
+pub use open_md::{
+    MarkdownTarget, MdPopupSpec, build_md_popup_args, build_missing_glow_message_args,
+    has_markdown_extension, percent_decode, resolve_glow_in, resolve_markdown_target,
+    run_tmux_open,
+};
 pub use tmux::{
     DEFAULT_POPUP_KEY, DEFAULT_STATUS_INTERVAL_SECS, DEFAULT_STATUS_KEY, DEFAULT_TOGGLE_KEY,
     DisplayPopupSpec, NewSessionSpec, NewWindowSpec, build_dedicated_status_bar_commands,
@@ -39,6 +46,11 @@ pub use tmux::{
     effective_toggle_key, extended_shift_key_aliases, fixed_height_resize_hook,
     format_tmux_prefix_hint, merge_status_right, sanitize_tmux_name, should_bind_default_key,
     should_bind_default_popup_key, should_bind_default_status_key,
+};
+pub use tmux_config::{
+    DEFAULT_TMUX_CONF_TEMPLATE, TmuxConfigSource, TmuxTemplateContext, escape_tmux_double_quoted,
+    escape_tmux_single_quoted_token, load_tmux_conf_template, render_tmux_conf_template,
+    resolve_user_tmux_conf_path, should_bind_default_md_key, should_enable_hyperlinks,
 };
 #[cfg(test)]
 pub(crate) use toggle::parse_pane_memory_flag;
@@ -391,6 +403,14 @@ fn print_dry_run_status_and_keys(
             format_shell_preview(tmux_bin, &bind)
         );
     }
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let (cfg_source, _) = load_tmux_conf_template(xdg.as_deref(), home.as_deref());
+    println!("tmux config: {}", cfg_source.display_label());
+    println!(
+        "md_open: Ctrl+Click / copy-mode-vi o ({} tmux-open)",
+        monitor_bin.display()
+    );
 }
 
 fn print_dry_run_plan(opts: &LaunchOptions, prep: &PreparedLaunch) {

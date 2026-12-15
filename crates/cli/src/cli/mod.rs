@@ -12,7 +12,8 @@ mod tests;
 
 pub use help::{
     help_text, install_help_text, launch_help_text, mcp_help_text, memory_help_text,
-    tmux_popup_help_text, tmux_status_help_text, uninstall_help_text, version_text,
+    tmux_open_help_text, tmux_popup_help_text, tmux_status_help_text, uninstall_help_text,
+    version_text,
 };
 
 use crate::memory_cli::{
@@ -26,7 +27,7 @@ use std::time::Duration;
 pub const NAME: &str = "agent-manager";
 
 /// Usage summary: goes to `stderr` along with the argument error (code 2).
-pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode|codex] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode|codex] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode|codex] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode|codex> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|feedback|prune|path|web|handoff|hook> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode|codex] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
+pub const USAGE: &str = "usage: agent-manager [monitor] [--auto] [--source auto|claude|antigravity|opencode|codex] [--file PATH | --session ID | --project DIR] [--root DIR] [--logs | --boxes-only] [--wait | --wait-new] [--follow] [--stats] [TARGET]\n       agent-manager install memory [--agent all|claude|agy|antigravity|opencode|codex] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager uninstall memory [--agent all|claude|agy|antigravity|opencode|codex] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]\n       agent-manager launch [OPTIONS] <claude|agy|antigravity|opencode|codex> [--] [AGENT_ARGS...]\n       agent-manager mcp [--project DIR] [--vault DIR] [--require-env VAR] [--agent NAME]\n       agent-manager memory <mcp|brief|search|read|write|delete|list|reindex|feedback|prune|path|web|handoff|hook> [OPTIONS]\n       agent-manager tmux-toggle [PANE_ID]\n       agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]\n       agent-manager tmux-open [--hyperlink URL] [--word TEXT] [--cwd DIR] [-W|--width W] [-H|--height H] [-c|--client CLIENT]\n       agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]\n       agent-manager --headless [--auto] [--source auto|claude|antigravity|opencode|codex] [--duration S] [--interval MS] [--no-recompute] [--quiet] [TARGET]\n       agent-manager --help | --version";
 
 pub const INSTALL_USAGE: &str = "usage: agent-manager install memory [--agent all|claude|agy|antigravity|opencode|codex] [--vault DIR] [--bin PATH] [--no-rules] [--no-permissions] [--no-hooks] [--dry-run]";
 
@@ -44,6 +45,8 @@ pub const TMUX_TOGGLE_USAGE: &str = "usage: agent-manager tmux-toggle [PANE_ID]"
 pub const TMUX_POPUP_USAGE: &str =
     "usage: agent-manager tmux-popup [-W|--width W] [-H|--height H] [-c|--client CLIENT] [PANE_ID]";
 
+pub const TMUX_OPEN_USAGE: &str = "usage: agent-manager tmux-open [--hyperlink URL] [--word TEXT] [--cwd DIR] [-W|--width W] [-H|--height H] [-c|--client CLIENT]";
+
 pub const TMUX_STATUS_USAGE: &str = "usage: agent-manager tmux-status [--pane PANE_ID] [--project DIR] [--source auto|claude|antigravity|opencode|codex] [--root DIR] [--vault DIR] [--color state|model|none] [--max-dots N] [--no-session] [--no-memory]";
 
 /// Default number of visible log lines in the tmux footer.
@@ -51,6 +54,9 @@ pub const DEFAULT_LAUNCH_LOG_LINES: u16 = 5;
 /// Default floating popup dimensions for `agent-manager tmux-popup`.
 pub const DEFAULT_POPUP_WIDTH: &str = "85%";
 pub const DEFAULT_POPUP_HEIGHT: &str = "55%";
+/// Default floating popup dimensions for `agent-manager tmux-open`.
+pub const DEFAULT_MD_POPUP_WIDTH: &str = "85%";
+pub const DEFAULT_MD_POPUP_HEIGHT: &str = "85%";
 /// Default maximum sub-agent dots rendered by `agent-manager tmux-status`.
 pub const DEFAULT_STATUS_MAX_DOTS: usize = 8;
 /// Default maximum hits returned by `agent-manager memory search`.
@@ -152,6 +158,17 @@ pub struct TmuxPopupOptions {
     pub height: String,
 }
 
+/// Options parsed for `agent-manager tmux-open`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TmuxOpenOptions {
+    pub hyperlink: Option<String>,
+    pub word: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub client: Option<String>,
+    pub width: String,
+    pub height: String,
+}
+
 /// Color mode for `agent-manager tmux-status` (Fluxo B).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StatusColorMode {
@@ -207,6 +224,7 @@ pub enum Command {
     McpHelp,
     MemoryHelp,
     TmuxPopupHelp,
+    TmuxOpenHelp,
     TmuxStatusHelp,
     Version,
     /// Installs global stdio MCP memory config and routing rules into agent config files.
@@ -227,6 +245,8 @@ pub enum Command {
     TmuxToggle(Option<String>),
     /// Opens a floating tmux popup showing only the agent flow (`--boxes-only`; press `b` for logs).
     TmuxPopup(TmuxPopupOptions),
+    /// Opens a Markdown (`.md` / `.markdown`) hyperlink or path in a floating `glow -p` tmux popup.
+    TmuxOpen(TmuxOpenOptions),
     /// Prints a compact one-line Fluxo B agent flow widget for the tmux status bar.
     TmuxStatus(TmuxStatusOptions),
 }
@@ -525,6 +545,10 @@ pub fn parse(
         Some("tmux-popup") => {
             let _ = args.next();
             return tmux::parse_tmux_popup(args);
+        }
+        Some("tmux-open") => {
+            let _ = args.next();
+            return tmux::parse_tmux_open(args);
         }
         Some("tmux-status") => {
             let _ = args.next();
