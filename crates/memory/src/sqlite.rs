@@ -24,8 +24,10 @@ const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 const SQLITE_NULL: c_int = 5;
 
+const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
 const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
 const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
+const SQLITE_OPEN_URI: c_int = 0x0000_0040;
 const SQLITE_OPEN_NOMUTEX: c_int = 0x0000_8000;
 
 /// Special destructor instructing SQLite to copy bound strings immediately.
@@ -76,6 +78,7 @@ unsafe extern "C" {
     fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, i_col: c_int) -> *const u8;
     fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, i_col: c_int) -> c_int;
     fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, i_col: c_int) -> i64;
+    fn sqlite3_column_double(stmt: *mut Sqlite3Stmt, i_col: c_int) -> f64;
 }
 
 /// Owned read-write SQLite database connection handle.
@@ -126,6 +129,59 @@ impl Conn {
             let _ = sqlite3_busy_timeout(raw, 5000);
         }
 
+        Ok(Self { raw })
+    }
+
+    /// Opens an existing SQLite database strictly read-only (`mode=ro`, falling
+    /// back to `mode=ro&immutable=1` when the directory is read-only).
+    pub(crate) fn open_readonly(path: &Path) -> Result<Self, String> {
+        // Ensure file exists and is readable without creating anything on disk.
+        fs::File::open(path).map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
+
+        let uri_ro = build_readonly_uri(path, false);
+        match Self::open_uri_readonly(&uri_ro) {
+            Ok(db) => {
+                if db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").is_ok() {
+                    return Ok(db);
+                }
+                drop(db);
+                let uri_imm = build_readonly_uri(path, true);
+                Self::open_uri_readonly(&uri_imm)
+            }
+            Err(_) => {
+                let uri_imm = build_readonly_uri(path, true);
+                Self::open_uri_readonly(&uri_imm)
+            }
+        }
+    }
+
+    fn open_uri_readonly(uri: &str) -> Result<Self, String> {
+        let c_uri = CString::new(uri).map_err(|_| "sqlite URI contains NUL byte".to_owned())?;
+        let mut raw: *mut Sqlite3 = ptr::null_mut();
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX;
+        let rc = unsafe { sqlite3_open_v2(c_uri.as_ptr(), &mut raw, flags, ptr::null()) };
+        if rc != SQLITE_OK || raw.is_null() {
+            let msg = if raw.is_null() {
+                format!("sqlite readonly open failed ({rc})")
+            } else {
+                let err = unsafe {
+                    let p = sqlite3_errmsg(raw);
+                    if p.is_null() {
+                        format!("sqlite readonly open failed ({rc})")
+                    } else {
+                        CStr::from_ptr(p).to_string_lossy().into_owned()
+                    }
+                };
+                unsafe {
+                    let _ = sqlite3_close_v2(raw);
+                }
+                err
+            };
+            return Err(msg);
+        }
+        unsafe {
+            let _ = sqlite3_busy_timeout(raw, 2000);
+        }
         Ok(Self { raw })
     }
 
@@ -304,6 +360,10 @@ impl Stmt<'_> {
         unsafe { sqlite3_column_int64(self.raw, col as c_int) }
     }
 
+    pub(crate) fn f64(&self, col: usize) -> f64 {
+        unsafe { sqlite3_column_double(self.raw, col as c_int) }
+    }
+
     pub(crate) fn opt_i64(&self, col: usize) -> Option<i64> {
         let c = col as c_int;
         let ty = unsafe { sqlite3_column_type(self.raw, c) };
@@ -324,4 +384,24 @@ impl Drop for Stmt<'_> {
             self.raw = ptr::null_mut();
         }
     }
+}
+
+fn build_readonly_uri(path: &Path, immutable: bool) -> String {
+    let raw = path.to_string_lossy();
+    let mut encoded = String::with_capacity(raw.len() + 32);
+    encoded.push_str("file:");
+    for b in raw.bytes() {
+        match b {
+            b'%' => encoded.push_str("%25"),
+            b'?' => encoded.push_str("%3F"),
+            b'#' => encoded.push_str("%23"),
+            other => encoded.push(other as char),
+        }
+    }
+    if immutable {
+        encoded.push_str("?mode=ro&immutable=1");
+    } else {
+        encoded.push_str("?mode=ro");
+    }
+    encoded
 }

@@ -4,7 +4,7 @@
 //! index into a strict character budget (`1_500..=20_000`, default `6_000`).
 
 use crate::MemoryStore;
-use crate::hooks::{BRIEF_MAX_CHECKPOINTS, SessionCheckpoint, list_checkpoints};
+use crate::hooks::{BRIEF_MAX_CHECKPOINTS, SessionCheckpoint, list_checkpoints, redact_sensitive};
 use crate::model::{
     Handoff, Kind, Page, SearchScope, excerpt_l0, excerpt_l1, is_expired, truncate_chars,
 };
@@ -181,35 +181,56 @@ pub fn build_brief_excluding_session(
 }
 
 fn format_recent_checkpoints(checkpoints: &[SessionCheckpoint]) -> String {
-    let mut out = String::new();
+    let mut out = String::from(
+        "_Tip: call `memory_session_read` with a `session_id` (or `latest: true`) for full multi-turn context, or `memory_sessions` to list more._\n\n",
+    );
     for cp in checkpoints {
         let branch_part = cp
             .branch
             .as_deref()
             .map(|b| format!(" · branch `{b}`"))
             .unwrap_or_default();
+        let turns = cp.turn_count();
+        let turns_label = if turns == 1 {
+            "1 turn".to_owned()
+        } else {
+            format!("{turns} turns")
+        };
         out.push_str(&format!(
-            "### {} ({}, {}{})\n",
-            cp.agent, cp.event, cp.updated_at, branch_part
+            "### {} · `{}` ({}, {}, {}{})\n",
+            cp.agent,
+            cp.session_id,
+            cp.effective_status(),
+            turns_label,
+            cp.updated_at,
+            branch_part
         ));
         if let Some(goal) = &cp.last_user_prompt {
-            out.push_str(&format!("- Last goal: {}\n", truncate_chars(goal, 220)));
+            out.push_str(&format!(
+                "- Last goal: {}\n",
+                truncate_chars(&redact_sensitive(goal), 220)
+            ));
         }
         if let Some(summary) = &cp.last_assistant_summary {
             out.push_str(&format!(
                 "- Last output: {}\n",
-                truncate_chars(summary, 280)
+                truncate_chars(&redact_sensitive(summary), 280)
             ));
         }
         if !cp.touched_files.is_empty() {
-            out.push_str(&format!("- Files: {}\n", cp.touched_files.join(", ")));
+            let files: Vec<String> = cp
+                .touched_files
+                .iter()
+                .map(|f| redact_sensitive(f))
+                .collect();
+            out.push_str(&format!("- Files: {}\n", files.join(", ")));
         }
         if !cp.detected_preferences.is_empty() {
             let joined = cp
                 .detected_preferences
                 .iter()
                 .take(3)
-                .map(|p| truncate_chars(p, 120))
+                .map(|p| truncate_chars(&redact_sensitive(p), 120))
                 .collect::<Vec<_>>()
                 .join(" ; ");
             out.push_str(&format!("- Detected preferences: {joined}\n"));
@@ -224,7 +245,12 @@ fn format_recent_checkpoints(checkpoints: &[SessionCheckpoint]) -> String {
                 .map(|t| {
                     let status = if t.is_error { "!" } else { "" };
                     match t.input.as_deref() {
-                        Some(inp) => format!("{}{}({})", t.tool, status, truncate_chars(inp, 48)),
+                        Some(inp) => format!(
+                            "{}{}({})",
+                            t.tool,
+                            status,
+                            truncate_chars(&redact_sensitive(inp), 48)
+                        ),
                         None => format!("{}{}", t.tool, status),
                     }
                 })

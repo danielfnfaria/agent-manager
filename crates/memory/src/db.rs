@@ -4,14 +4,19 @@
 //! at `<vault>/index.sqlite` is a derived cache rebuilt incrementally from
 //! curated Markdown files on disk.
 
+use crate::hooks::{
+    CheckpointDiskFile, SessionCheckpoint, parse_checkpoint_markdown, redact_sensitive,
+    scan_checkpoint_files,
+};
 use crate::model::{
     Kind, Page, PageMeta, PageUsageSignals, Scope, SearchScope, canonical_page_ref,
-    compute_retention_multiplier, excerpt_l0, excerpt_l1, rrf_fuse,
+    compute_retention_multiplier, excerpt_l0, excerpt_l1, rrf_fuse, truncate_chars,
 };
 use crate::sqlite::Conn;
 use crate::vault::{DiskFile, Vault, current_utc_ymd};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
 use std::path::Path;
 
 /// Summary statistics from an index sync or full reindex operation.
@@ -33,6 +38,39 @@ pub struct SearchHit {
     pub snippet: String,
     pub tags: Vec<String>,
     pub updated_at: String,
+}
+
+/// Ranked session checkpoint search hit returned by `IndexDb::search_sessions`
+/// and `memory_search` when `include_sessions: true`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSearchHit {
+    pub session_id: String,
+    pub project_id: String,
+    pub agent: String,
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub status: String,
+    pub updated_at: String,
+    pub turn_count: usize,
+    pub score: f64,
+    pub snippet: String,
+}
+
+/// Indexed metadata record for a session checkpoint stored in `sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexedSession {
+    pub session_id: String,
+    pub project_id: String,
+    pub agent: String,
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub status: String,
+    pub started_at: String,
+    pub updated_at: String,
+    pub turn_count: usize,
+    pub first_goal: Option<String>,
+    pub last_goal: Option<String>,
+    pub touched_files: Vec<String>,
 }
 
 /// Read-write handle to `<vault>/index.sqlite`.
@@ -102,9 +140,79 @@ impl IndexDb {
 
             CREATE INDEX IF NOT EXISTS idx_pages_scope_project ON pages(scope, project_id);
             CREATE INDEX IF NOT EXISTS idx_page_tags_tag ON page_tags(tag);
-            CREATE INDEX IF NOT EXISTS idx_page_links_to_ref ON page_links(to_ref);",
+            CREATE INDEX IF NOT EXISTS idx_page_links_to_ref ON page_links(to_ref);
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_key TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                agent TEXT NOT NULL,
+                cwd TEXT,
+                branch TEXT,
+                status TEXT NOT NULL,
+                event TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                turn_count INTEGER NOT NULL DEFAULT 0,
+                first_goal TEXT,
+                last_goal TEXT,
+                last_output TEXT,
+                touched_files_json TEXT NOT NULL,
+                body TEXT NOT NULL,
+                mtime_ns INTEGER NOT NULL,
+                size_bytes INTEGER NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+                session_key UNINDEXED,
+                session_id UNINDEXED,
+                project_id UNINDEXED,
+                agent UNINDEXED,
+                first_goal,
+                last_goal,
+                body,
+                touched_files,
+                tokenize=\"unicode61 tokenchars '/'\"
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
+                ON sessions(project_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated
+                ON sessions(updated_at DESC);",
         )?;
-        self.ensure_pages_pinned_column()
+        self.ensure_pages_pinned_column()?;
+        self.ensure_sessions_columns()
+    }
+
+    fn ensure_sessions_columns(&self) -> Result<(), String> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(sessions)")?;
+        let mut cols = HashSet::new();
+        while stmt.step()? {
+            if let Some(name) = stmt.text(1) {
+                cols.insert(name);
+            }
+        }
+        drop(stmt);
+        // Safe forward-compatible migrations if an earlier schema omitted optional columns.
+        if !cols.contains("cwd") {
+            self.conn
+                .exec_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;")?;
+        }
+        if !cols.contains("started_at") {
+            self.conn.exec_batch(
+                "ALTER TABLE sessions ADD COLUMN started_at TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        if !cols.contains("turn_count") {
+            self.conn.exec_batch(
+                "ALTER TABLE sessions ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        if !cols.contains("first_goal") {
+            self.conn
+                .exec_batch("ALTER TABLE sessions ADD COLUMN first_goal TEXT;")?;
+        }
+        Ok(())
     }
 
     fn ensure_pages_pinned_column(&self) -> Result<(), String> {
@@ -226,11 +334,248 @@ impl IndexDb {
             Ok(())
         })?;
 
+        // Keep sessions index in sync with on-disk checkpoints as well.
+        let _ = self.sync_sessions(vault, project_id);
+
         Ok(SyncStats {
             indexed: files.len(),
             removed,
             unchanged: 0,
         })
+    }
+
+    /// Incrementally synchronizes on-disk `_checkpoints/*.md` files into the
+    /// `sessions` and `sessions_fts` tables.
+    ///
+    /// When `project_id` is `Some(pid)`, syncs only that project's checkpoints.
+    /// When `None`, syncs checkpoints across every project in the vault.
+    pub fn sync_sessions(
+        &self,
+        vault: &Vault,
+        project_id: Option<&str>,
+    ) -> Result<SyncStats, String> {
+        let disk_files = scan_checkpoint_files(vault.root(), project_id);
+        let disk_map: HashMap<&str, &CheckpointDiskFile> = disk_files
+            .iter()
+            .map(|f| (f.session_key.as_str(), f))
+            .collect();
+
+        let existing = self.load_session_fingerprints(project_id)?;
+
+        let mut removed = Vec::new();
+        for key in existing.keys() {
+            if !disk_map.contains_key(key.as_str()) {
+                removed.push(key.clone());
+            }
+        }
+
+        let mut changed = Vec::new();
+        let mut unchanged = 0usize;
+        for file in &disk_files {
+            match existing.get(&file.session_key) {
+                Some(&(mtime_ns, size_bytes))
+                    if mtime_ns == file.mtime_ns && size_bytes == file.size_bytes =>
+                {
+                    unchanged += 1;
+                }
+                _ => changed.push(file),
+            }
+        }
+
+        if removed.is_empty() && changed.is_empty() {
+            return Ok(SyncStats {
+                indexed: 0,
+                removed: 0,
+                unchanged,
+            });
+        }
+
+        self.conn.in_transaction(|| {
+            for key in &removed {
+                self.delete_session_key(key)?;
+            }
+            for file in &changed {
+                if let Ok(raw) = fs::read_to_string(&file.path) {
+                    let mut cp = parse_checkpoint_markdown(&raw, &file.stem);
+                    if cp.project_id.is_none() {
+                        cp.project_id = Some(file.project_id.clone());
+                    }
+                    self.upsert_session(
+                        &file.session_key,
+                        &file.project_id,
+                        &cp,
+                        file.mtime_ns,
+                        file.size_bytes,
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
+
+        Ok(SyncStats {
+            indexed: changed.len(),
+            removed: removed.len(),
+            unchanged,
+        })
+    }
+
+    /// Lists indexed session checkpoints matching optional `project_ids` / `cwd_predicate`
+    /// and optional `agent_filter`, sorted newest `updated_at` first.
+    pub fn list_indexed_sessions<F>(
+        &self,
+        vault: &Vault,
+        sync_project: Option<&str>,
+        project_ids: Option<&HashSet<String>>,
+        cwd_matches: F,
+        agent_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<IndexedSession>, String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        self.sync_sessions(vault, sync_project)?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, project_id, agent, cwd, branch, status, started_at,
+                    updated_at, turn_count, first_goal, last_goal, touched_files_json
+             FROM sessions
+             ORDER BY updated_at DESC, session_id ASC",
+        )?;
+
+        let mut out = Vec::new();
+        while stmt.step()? {
+            let Some(session_id) = stmt.text(0) else {
+                continue;
+            };
+            let project_id = stmt.text(1).unwrap_or_default();
+            let agent = stmt.text(2).unwrap_or_default();
+            let cwd = stmt.text(3).filter(|s| !s.trim().is_empty());
+
+            if let Some(expected_agent) = agent_filter {
+                if !agent.eq_ignore_ascii_case(expected_agent) {
+                    continue;
+                }
+            }
+
+            if let Some(allowed_pids) = project_ids {
+                let in_project = allowed_pids.contains(&project_id);
+                let in_cwd = cwd.as_deref().is_some_and(&cwd_matches);
+                if !in_project && !in_cwd {
+                    continue;
+                }
+            }
+
+            let branch = stmt.text(4).filter(|s| !s.trim().is_empty());
+            let status = stmt.text(5).unwrap_or_else(|| "completed".to_owned());
+            let started_at = stmt.text(6).unwrap_or_default();
+            let updated_at = stmt.text(7).unwrap_or_default();
+            let turn_count = stmt.i64(8).max(0) as usize;
+            let first_goal = stmt
+                .text(9)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| redact_sensitive(&s));
+            let last_goal = stmt
+                .text(10)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| redact_sensitive(&s));
+            let files_json = stmt.text(11).unwrap_or_else(|| "[]".to_owned());
+            let touched_files: Vec<String> = serde_json::from_str::<Vec<String>>(&files_json)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| redact_sensitive(&f))
+                .collect();
+
+            out.push(IndexedSession {
+                session_id,
+                project_id,
+                agent,
+                cwd,
+                branch,
+                status,
+                started_at: if started_at.is_empty() {
+                    updated_at.clone()
+                } else {
+                    started_at
+                },
+                updated_at,
+                turn_count,
+                first_goal,
+                last_goal,
+                touched_files,
+            });
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Searches session checkpoints via FTS5 BM25 across turns, goals, and touched files.
+    pub fn search_sessions<F>(
+        &self,
+        vault: &Vault,
+        sync_project: Option<&str>,
+        project_ids: Option<&HashSet<String>>,
+        cwd_matches: F,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SessionSearchHit>, String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        self.sync_sessions(vault, sync_project)?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let tokens = extract_fts5_tokens(trimmed);
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let fetch_limit = (limit * 4).max(20);
+        let mut raw_hits = if tokens.len() > 1 {
+            let and_expr = tokens.join(" AND ");
+            self.run_sessions_fts_query(&and_expr, fetch_limit)?
+        } else {
+            Vec::new()
+        };
+        if raw_hits.is_empty() {
+            let or_expr = tokens.join(" OR ");
+            raw_hits = self.run_sessions_fts_query(&or_expr, fetch_limit)?;
+        }
+
+        let terms = extract_lexical_terms(trimmed);
+        let mut out = Vec::new();
+        for row in raw_hits {
+            if let Some(allowed_pids) = project_ids {
+                let in_project = allowed_pids.contains(&row.project_id);
+                let in_cwd = row.cwd.as_deref().is_some_and(&cwd_matches);
+                if !in_project && !in_cwd {
+                    continue;
+                }
+            }
+            let snippet = build_session_search_snippet(&row.body, &terms);
+            out.push(SessionSearchHit {
+                session_id: row.session_id,
+                project_id: row.project_id,
+                agent: row.agent,
+                cwd: row.cwd,
+                branch: row.branch,
+                status: row.status,
+                updated_at: row.updated_at,
+                turn_count: row.turn_count,
+                score: row.score,
+                snippet: redact_sensitive(&snippet),
+            });
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Hybrid search combining FTS5 BM25, lexical tag/entity matching, and
@@ -852,6 +1197,270 @@ impl IndexDb {
 
         Ok(())
     }
+
+    fn load_session_fingerprints(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<HashMap<String, (i64, i64)>, String> {
+        let mut map = HashMap::new();
+        let mut stmt = match project_id {
+            Some(pid) => {
+                let mut s = self.conn.prepare(
+                    "SELECT session_key, mtime_ns, size_bytes FROM sessions WHERE project_id = ?1",
+                )?;
+                s.bind_str(1, pid)?;
+                s
+            }
+            None => self
+                .conn
+                .prepare("SELECT session_key, mtime_ns, size_bytes FROM sessions")?,
+        };
+        while stmt.step()? {
+            if let Some(key) = stmt.text(0) {
+                map.insert(key, (stmt.i64(1), stmt.i64(2)));
+            }
+        }
+        Ok(map)
+    }
+
+    fn delete_session_key(&self, session_key: &str) -> Result<(), String> {
+        let mut fts_del = self
+            .conn
+            .prepare("DELETE FROM sessions_fts WHERE session_key = ?1")?;
+        fts_del.bind_str(1, session_key)?;
+        let _ = fts_del.step()?;
+
+        let mut row_del = self
+            .conn
+            .prepare("DELETE FROM sessions WHERE session_key = ?1")?;
+        row_del.bind_str(1, session_key)?;
+        let _ = row_del.step()?;
+        Ok(())
+    }
+
+    fn upsert_session(
+        &self,
+        session_key: &str,
+        project_id: &str,
+        cp: &SessionCheckpoint,
+        mtime_ns: i64,
+        size_bytes: i64,
+    ) -> Result<(), String> {
+        self.delete_session_key(session_key)?;
+
+        let first_goal = cp
+            .first_goal()
+            .map(|g| truncate_chars(&redact_sensitive(g), 220));
+        let last_goal = cp
+            .last_goal()
+            .map(|g| truncate_chars(&redact_sensitive(g), 220));
+        let last_output = cp
+            .last_assistant_summary
+            .as_deref()
+            .map(|s| truncate_chars(&redact_sensitive(s), 400));
+        let redacted_files: Vec<String> = cp
+            .touched_files
+            .iter()
+            .map(|f| redact_sensitive(f))
+            .collect();
+        let touched_files_json =
+            serde_json::to_string(&redacted_files).unwrap_or_else(|_| "[]".to_owned());
+        let touched_files_text = redacted_files.join(" ");
+        let body = build_session_index_body(cp);
+        let status = cp.effective_status().to_owned();
+        let started_at = cp.effective_started_at().to_owned();
+        let turn_count = cp.turn_count() as i64;
+
+        let mut ins = self.conn.prepare(
+            "INSERT INTO sessions (
+                session_key, session_id, project_id, agent, cwd, branch, status, event,
+                started_at, updated_at, turn_count, first_goal, last_goal, last_output,
+                touched_files_json, body, mtime_ns, size_bytes
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                ?9, ?10, ?11, ?12, ?13, ?14,
+                ?15, ?16, ?17, ?18
+             )",
+        )?;
+        ins.bind_str(1, session_key)?;
+        ins.bind_str(2, &cp.session_id)?;
+        ins.bind_str(3, project_id)?;
+        ins.bind_str(4, &cp.agent)?;
+        ins.bind_opt_str(5, cp.cwd.as_deref())?;
+        ins.bind_opt_str(6, cp.branch.as_deref())?;
+        ins.bind_str(7, &status)?;
+        ins.bind_str(8, &cp.event)?;
+        ins.bind_str(9, &started_at)?;
+        ins.bind_str(10, &cp.updated_at)?;
+        ins.bind_i64(11, turn_count)?;
+        ins.bind_opt_str(12, first_goal.as_deref())?;
+        ins.bind_opt_str(13, last_goal.as_deref())?;
+        ins.bind_opt_str(14, last_output.as_deref())?;
+        ins.bind_str(15, &touched_files_json)?;
+        ins.bind_str(16, &body)?;
+        ins.bind_i64(17, mtime_ns)?;
+        ins.bind_i64(18, size_bytes)?;
+        let _ = ins.step()?;
+
+        let mut ins_fts = self.conn.prepare(
+            "INSERT INTO sessions_fts (
+                session_key, session_id, project_id, agent, first_goal, last_goal, body, touched_files
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        ins_fts.bind_str(1, session_key)?;
+        ins_fts.bind_str(2, &cp.session_id)?;
+        ins_fts.bind_str(3, project_id)?;
+        ins_fts.bind_str(4, &cp.agent)?;
+        ins_fts.bind_str(5, first_goal.as_deref().unwrap_or(""))?;
+        ins_fts.bind_str(6, last_goal.as_deref().unwrap_or(""))?;
+        ins_fts.bind_str(7, &body)?;
+        ins_fts.bind_str(8, &touched_files_text)?;
+        let _ = ins_fts.step()?;
+
+        Ok(())
+    }
+
+    fn run_sessions_fts_query(
+        &self,
+        fts_expr: &str,
+        limit: usize,
+    ) -> Result<Vec<RawSessionHit>, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.session_id, s.project_id, s.agent, s.cwd, s.branch, s.status,
+                    s.updated_at, s.turn_count, s.body,
+                    bm25(sessions_fts, 0.0, 0.0, 0.0, 0.0, 3.0, 4.0, 1.0, 3.0) AS rank
+             FROM sessions_fts
+             JOIN sessions s ON s.session_key = sessions_fts.session_key
+             WHERE sessions_fts MATCH ?1
+             ORDER BY rank ASC, s.updated_at DESC, s.session_id ASC
+             LIMIT ?2",
+        )?;
+        stmt.bind_str(1, fts_expr)?;
+        stmt.bind_i64(2, limit as i64)?;
+
+        let mut out = Vec::new();
+        while stmt.step()? {
+            let Some(session_id) = stmt.text(0) else {
+                continue;
+            };
+            let bm25_rank = stmt.f64(9);
+            // Convert SQLite's negative BM25 rank (lower = better) into a clean positive score.
+            let score = 1.0 / (1.0 + bm25_rank.abs());
+            out.push(RawSessionHit {
+                session_id,
+                project_id: stmt.text(1).unwrap_or_default(),
+                agent: stmt.text(2).unwrap_or_default(),
+                cwd: stmt.text(3).filter(|s| !s.trim().is_empty()),
+                branch: stmt.text(4).filter(|s| !s.trim().is_empty()),
+                status: stmt.text(5).unwrap_or_else(|| "completed".to_owned()),
+                updated_at: stmt.text(6).unwrap_or_default(),
+                turn_count: stmt.i64(7).max(0) as usize,
+                body: stmt.text(8).unwrap_or_default(),
+                score,
+            });
+        }
+        Ok(out)
+    }
+}
+
+struct RawSessionHit {
+    session_id: String,
+    project_id: String,
+    agent: String,
+    cwd: Option<String>,
+    branch: Option<String>,
+    status: String,
+    updated_at: String,
+    turn_count: usize,
+    body: String,
+    score: f64,
+}
+
+fn build_session_index_body(cp: &SessionCheckpoint) -> String {
+    let mut parts = Vec::new();
+    let turns = cp.effective_turns();
+    for turn in &turns {
+        if let Some(p) = turn
+            .user_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("User: {}", redact_sensitive(p)));
+        }
+        if let Some(a) = turn
+            .assistant_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("Assistant: {}", redact_sensitive(a)));
+        }
+        if !turn.touched_files.is_empty() {
+            let files: Vec<String> = turn
+                .touched_files
+                .iter()
+                .map(|f| redact_sensitive(f))
+                .collect();
+            parts.push(format!("Files: {}", files.join(", ")));
+        }
+        if !turn.tools.is_empty() {
+            let tools: Vec<String> = turn.tools.iter().map(|t| redact_sensitive(t)).collect();
+            parts.push(format!("Tools: {}", tools.join(", ")));
+        }
+    }
+    if parts.is_empty() {
+        if let Some(g) = cp.last_user_prompt.as_deref() {
+            parts.push(redact_sensitive(g));
+        }
+        if let Some(o) = cp.last_assistant_summary.as_deref() {
+            parts.push(redact_sensitive(o));
+        }
+    }
+    if !cp.detected_preferences.is_empty() {
+        let prefs: Vec<String> = cp
+            .detected_preferences
+            .iter()
+            .map(|p| redact_sensitive(p))
+            .collect();
+        parts.push(format!("Preferences: {}", prefs.join(" ; ")));
+    }
+    parts.join("\n")
+}
+
+fn build_session_search_snippet(body: &str, terms: &[String]) -> String {
+    let single_line = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.is_empty() {
+        return String::new();
+    }
+    const SNIPPET_LEN: usize = 300;
+    if single_line.chars().count() <= SNIPPET_LEN {
+        return single_line;
+    }
+
+    let lower = single_line.to_ascii_lowercase();
+    let best_byte = terms
+        .iter()
+        .filter(|t| t.len() >= 2)
+        .filter_map(|t| lower.find(t.as_str()))
+        .min();
+
+    let Some(match_byte) = best_byte else {
+        return truncate_chars(&single_line, SNIPPET_LEN);
+    };
+
+    let char_pos = single_line[..match_byte].chars().count();
+    let start_char = char_pos.saturating_sub(80);
+    let chars: Vec<char> = single_line.chars().collect();
+    let end_char = (start_char + SNIPPET_LEN).min(chars.len());
+    let mut snippet: String = chars[start_char..end_char].iter().collect();
+    if start_char > 0 {
+        snippet = format!("...{}", snippet.trim_start());
+    }
+    if end_char < chars.len() {
+        snippet = format!("{}...", snippet.trim_end());
+    }
+    snippet
 }
 
 struct CatalogEntry {

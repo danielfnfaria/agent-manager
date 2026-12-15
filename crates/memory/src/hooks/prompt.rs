@@ -3,12 +3,14 @@
 //! did not deliver, and explicit `reload context` recap injection.
 
 use super::checkpoint::{
-    MAX_DETECTED_PREFERENCES, SessionCheckpoint, read_session_checkpoint, write_checkpoint,
+    MAX_DETECTED_PREFERENCES, MAX_SESSION_TURNS, MAX_TURN_PROMPT_CHARS, SessionCheckpoint,
+    SessionTurn, read_session_checkpoint, write_checkpoint,
 };
 use super::redact::redact_sensitive;
 use super::{
-    clean_snippet, clean_snippet_280, extract_project_dir, extract_session_id,
-    extract_user_request_tag_or_plain, new_empty_checkpoint, push_unique_bounded, read_git_branch,
+    clean_snippet, clean_snippet_280, clean_turn_text, extract_project_dir, extract_session_id,
+    extract_transcript_path, extract_user_request_tag_or_plain, new_empty_checkpoint,
+    prompts_match, push_unique_bounded, read_git_branch,
 };
 use crate::MemoryStore;
 use crate::brief::{DEFAULT_BRIEF_MAX_CHARS, build_brief_excluding_session};
@@ -112,6 +114,7 @@ pub fn run_hook_prompt(
     let existing_cp = session_id
         .as_deref()
         .and_then(|sid| read_session_checkpoint(vault_dir, &project_id, sid));
+    let transcript_path = extract_transcript_path(&payload);
     if !reload_requested {
         if let Some(sid) = session_id.as_deref() {
             capture_prompt_checkpoint(
@@ -122,6 +125,7 @@ pub fn run_hook_prompt(
                 sid,
                 &prompt,
                 detected_pref.as_deref(),
+                transcript_path.as_deref(),
             );
         }
     }
@@ -176,6 +180,7 @@ pub fn is_reload_context_trigger(raw: &str) -> bool {
 
 /// Silently records the user prompt (and any detected durable preference) into
 /// the session's isolated checkpoint file (`_checkpoints/<session_id>.md`).
+#[allow(clippy::too_many_arguments)]
 fn capture_prompt_checkpoint(
     vault_dir: &Path,
     project_id: &str,
@@ -184,17 +189,70 @@ fn capture_prompt_checkpoint(
     session_id: &str,
     prompt: &str,
     detected_pref: Option<&str>,
+    transcript_path: Option<&Path>,
 ) {
     let now = current_utc_rfc3339();
     let mut cp = read_session_checkpoint(vault_dir, project_id, session_id).unwrap_or_else(|| {
-        new_empty_checkpoint(session_id.to_owned(), agent, "prompt", project_dir, &now)
+        new_empty_checkpoint(
+            session_id.to_owned(),
+            agent,
+            "prompt",
+            project_id,
+            project_dir,
+            &now,
+        )
     });
-    cp.updated_at = now;
+    // Upgrade legacy single-turn checkpoints into multi-turn before appending a new turn
+    // so the prior turn's goal/output/files are never overwritten.
+    if cp.turns.is_empty() && (cp.last_user_prompt.is_some() || cp.last_assistant_summary.is_some())
+    {
+        cp.turns = cp.effective_turns();
+    }
+    cp.updated_at = now.clone();
+    cp.event = "prompt".to_owned();
+    cp.status = "active".to_owned();
+    cp.project_id = Some(project_id.to_owned());
+    cp.cwd = Some(project_dir.to_string_lossy().into_owned());
+    if cp.started_at.is_empty() {
+        cp.started_at = now.clone();
+    }
     if cp.branch.is_none() {
         cp.branch = read_git_branch(project_dir);
     }
+    if cp.transcript_path.is_none() {
+        cp.transcript_path = transcript_path.map(|p| p.to_string_lossy().into_owned());
+    }
     if let Some(goal) = clean_snippet_280(prompt) {
         cp.last_user_prompt = Some(redact_sensitive(&goal));
+    }
+    if let Some(full_prompt) = clean_turn_text(prompt, MAX_TURN_PROMPT_CHARS) {
+        let redacted = redact_sensitive(&full_prompt);
+        let same_open_turn = cp.turns.last().is_some_and(|last| {
+            last.effective_status() == "open"
+                && last
+                    .user_prompt
+                    .as_deref()
+                    .is_some_and(|p| prompts_match(p, &redacted))
+        });
+        if same_open_turn {
+            if let Some(last) = cp.turns.last_mut() {
+                last.ts = now;
+                last.user_prompt = Some(redacted);
+            }
+        } else {
+            cp.turns.push(SessionTurn {
+                ts: now,
+                status: "open".to_owned(),
+                user_prompt: Some(redacted),
+                assistant_summary: None,
+                touched_files: Vec::new(),
+                tools: Vec::new(),
+            });
+            if cp.turns.len() > MAX_SESSION_TURNS {
+                let start = cp.turns.len() - MAX_SESSION_TURNS;
+                cp.turns = cp.turns.split_off(start);
+            }
+        }
     }
     if let Some(pref) = detected_pref {
         push_unique_bounded(

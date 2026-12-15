@@ -258,7 +258,7 @@ pub fn mcp_help_text() -> String {
          \x20 --agent NAME         agent label recorded in usage telemetry (claude, agy, opencode, codex, etc.)\n\
          \x20 -h, --help           show this help\n\
          \n\
-         Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff, memory_feedback.\n\
+         Exposed tools: memory_brief, memory_search, memory_read, memory_write, memory_handoff, memory_feedback, memory_sessions, memory_session_read.\n\
          Alias: `agent-manager memory mcp [OPTIONS]`.\n"
     )
 }

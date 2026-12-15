@@ -827,10 +827,7 @@ fn prune_removes_expired_and_cold_checkpoints_while_protecting_pinned_and_report
             branch: Some("main".to_owned()),
             updated_at: "2024-01-01T12:00:00Z".to_owned(),
             last_user_prompt: Some("Old task".to_owned()),
-            last_assistant_summary: None,
-            touched_files: vec![],
-            detected_preferences: vec![],
-            recent_tools: vec![],
+            ..SessionCheckpoint::default()
         },
     )
     .unwrap();
@@ -844,10 +841,7 @@ fn prune_removes_expired_and_cold_checkpoints_while_protecting_pinned_and_report
             branch: Some("main".to_owned()),
             updated_at: "2099-01-01T12:00:00Z".to_owned(),
             last_user_prompt: Some("Current task".to_owned()),
-            last_assistant_summary: None,
-            touched_files: vec![],
-            detected_preferences: vec![],
-            recent_tools: vec![],
+            ..SessionCheckpoint::default()
         },
     )
     .unwrap();

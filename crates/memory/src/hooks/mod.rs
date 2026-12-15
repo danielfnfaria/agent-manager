@@ -31,10 +31,13 @@ mod redact;
 mod transcript;
 
 pub use checkpoint::{
-    BRIEF_MAX_CHECKPOINTS, DEFAULT_CHECKPOINT_MAX_AGE_DAYS, MAX_DETECTED_PREFERENCES,
-    MAX_PROJECT_CHECKPOINTS, MAX_TOOL_EVENTS, SessionCheckpoint, ToolActivityEntry,
+    BRIEF_MAX_CHECKPOINTS, CheckpointDiskFile, DEFAULT_CHECKPOINT_MAX_AGE_DAYS,
+    MAX_DETECTED_PREFERENCES, MAX_PROJECT_CHECKPOINTS, MAX_SESSION_TURNS, MAX_TOOL_EVENTS,
+    MAX_TURN_ASSISTANT_CHARS, MAX_TURN_FILES, MAX_TURN_PROMPT_CHARS, MAX_TURN_TOOLS,
+    SessionCheckpoint, SessionTurn, ToolActivityEntry, find_session_checkpoint_any_project,
     list_checkpoints, parse_checkpoint_markdown, prune_checkpoints_older_than,
-    read_session_checkpoint, render_checkpoint_markdown, sanitize_session_key, write_checkpoint,
+    read_session_checkpoint, render_checkpoint_markdown, sanitize_session_key,
+    scan_checkpoint_files, write_checkpoint,
 };
 pub use prompt::{
     DEFAULT_PROMPT_MAX_CHARS, MAX_PROMPT_MAX_CHARS, MIN_PROMPT_MAX_CHARS,
@@ -50,16 +53,14 @@ use crate::model::truncate_chars;
 use crate::project::resolve_project_id;
 use crate::telemetry::{UsageEventInput, UsageSource};
 use crate::vault::{current_utc_rfc3339, current_utc_ymd};
-use checkpoint::MAX_TOUCHED_FILES;
+use checkpoint::{MAX_TOUCHED_FILES, format_tool_activity_compact, status_from_event};
 use prompt::fold_ascii_lower;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use transcript::{
-    ExtractedTurnContext, extract_path_from_args_value, extract_turn_context_from_transcript,
-    is_edit_tool_name,
-};
+pub(crate) use transcript::{ExtractedTurnContext, extract_turn_context_from_transcript};
+use transcript::{extract_path_from_args_value, is_edit_tool_name};
 
 /// Maximum character length of a recorded tool input snippet.
 const MAX_TOOL_INPUT_CHARS: usize = 220;
@@ -191,28 +192,51 @@ pub fn run_hook_tool_use(
     let now = current_utc_rfc3339();
     let mut cp =
         read_session_checkpoint(vault_dir, &project_id, &session_id).unwrap_or_else(|| {
-            new_empty_checkpoint(session_id.clone(), agent, "tool_use", &project_dir, &now)
+            new_empty_checkpoint(
+                session_id.clone(),
+                agent,
+                "tool_use",
+                &project_id,
+                &project_dir,
+                &now,
+            )
         });
 
     cp.updated_at = now.clone();
+    cp.event = "tool_use".to_owned();
+    cp.status = "active".to_owned();
+    cp.project_id = Some(project_id.clone());
+    cp.cwd = Some(project_dir.to_string_lossy().into_owned());
+    if cp.started_at.is_empty() {
+        cp.started_at = now.clone();
+    }
     if cp.branch.is_none() {
         cp.branch = read_git_branch(&project_dir);
     }
+    if cp.transcript_path.is_none() {
+        cp.transcript_path = transcript_path
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned());
+    }
 
-    merge_prompt_from_payload(&payload, &mut cp);
-    merge_edited_file_from_tool(&extracted, &project_dir, &mut cp);
+    merge_prompt_from_payload(&payload, &mut cp, &now);
+    let newly_edited = merge_edited_file_from_tool(&extracted, &project_dir, &mut cp);
 
-    cp.recent_tools.push(ToolActivityEntry {
-        ts: now,
+    let entry = ToolActivityEntry {
+        ts: now.clone(),
         tool: truncate_chars(&extracted.tool_name, 48),
         input: extracted.input_summary,
         output: extracted.output_summary,
         is_error: extracted.is_error,
-    });
+    };
+    let compact_tool = format_tool_activity_compact(&entry);
+    cp.recent_tools.push(entry);
     if cp.recent_tools.len() > MAX_TOOL_EVENTS {
         let start = cp.recent_tools.len() - MAX_TOOL_EVENTS;
         cp.recent_tools = cp.recent_tools.split_off(start);
     }
+
+    attach_tool_to_active_turn(&mut cp, &now, compact_tool, &newly_edited);
 
     let _ = write_checkpoint(vault_dir, &project_id, &cp);
     "{}\n".to_owned()
@@ -245,15 +269,20 @@ pub fn run_hook_capture(
         .map(|p| extract_turn_context_from_transcript(p, &project_dir))
         .unwrap_or_default();
 
-    apply_direct_capture_fallbacks(&payload, &mut extracted);
+    let (direct_turn_prompt, direct_turn_assistant) =
+        apply_direct_capture_fallbacks(&payload, &mut extracted);
 
     if let Some(checkpoint) = build_merged_capture_checkpoint(
         existing.as_ref(),
         extracted,
+        direct_turn_prompt,
+        direct_turn_assistant,
         session_id,
         agent,
         event,
+        &project_id,
         &project_dir,
+        transcript_path.as_deref(),
     ) {
         let _ = write_checkpoint(vault_dir, &project_id, &checkpoint);
     }
@@ -278,6 +307,7 @@ pub(crate) fn new_empty_checkpoint(
     session_id: String,
     agent: InstallAgent,
     event: &str,
+    project_id: &str,
     project_dir: &Path,
     updated_at: &str,
 ) -> SessionCheckpoint {
@@ -285,17 +315,23 @@ pub(crate) fn new_empty_checkpoint(
         session_id,
         agent: agent.as_str().to_owned(),
         event: event.to_owned(),
+        project_id: Some(project_id.to_owned()),
+        cwd: Some(project_dir.to_string_lossy().into_owned()),
         branch: read_git_branch(project_dir),
+        status: status_from_event(event).to_owned(),
+        started_at: updated_at.to_owned(),
         updated_at: updated_at.to_owned(),
+        transcript_path: None,
         last_user_prompt: None,
         last_assistant_summary: None,
         touched_files: Vec::new(),
         detected_preferences: Vec::new(),
         recent_tools: Vec::new(),
+        turns: Vec::new(),
     }
 }
 
-fn merge_prompt_from_payload(payload: &Value, cp: &mut SessionCheckpoint) {
+fn merge_prompt_from_payload(payload: &Value, cp: &mut SessionCheckpoint, now: &str) {
     if let Some(prompt) = payload
         .get("lastUserInput")
         .or_else(|| payload.get("prompt"))
@@ -305,6 +341,18 @@ fn merge_prompt_from_payload(payload: &Value, cp: &mut SessionCheckpoint) {
         if cp.last_user_prompt.is_none() {
             if let Some(clean) = clean_snippet_280(&prompt) {
                 cp.last_user_prompt = Some(redact_sensitive(&clean));
+            }
+        }
+        if cp.turns.is_empty() {
+            if let Some(full) = clean_turn_text(&prompt, MAX_TURN_PROMPT_CHARS) {
+                cp.turns.push(SessionTurn {
+                    ts: now.to_owned(),
+                    status: "open".to_owned(),
+                    user_prompt: Some(redact_sensitive(&full)),
+                    assistant_summary: None,
+                    touched_files: Vec::new(),
+                    tools: Vec::new(),
+                });
             }
         }
         if let Some(pref) = detect_durable_preference(&prompt) {
@@ -321,22 +369,81 @@ fn merge_edited_file_from_tool(
     extracted: &ExtractedPostToolUse,
     project_dir: &Path,
     cp: &mut SessionCheckpoint,
-) {
+) -> Vec<String> {
     if !is_any_edit_tool_name(&extracted.tool_name) {
-        return;
+        return Vec::new();
     }
     let Some(raw_input) = extracted.raw_input.as_ref() else {
-        return;
+        return Vec::new();
     };
+    let mut newly_added = Vec::new();
+    let mut local_seen = HashSet::new();
+    extract_path_from_args_value(raw_input, project_dir, &mut local_seen, &mut newly_added);
+
     let mut seen: HashSet<String> = cp.touched_files.iter().cloned().collect();
-    extract_path_from_args_value(raw_input, project_dir, &mut seen, &mut cp.touched_files);
+    for path in &newly_added {
+        if seen.insert(path.clone()) {
+            cp.touched_files.push(path.clone());
+        }
+    }
     if cp.touched_files.len() > MAX_TOUCHED_FILES {
         let start = cp.touched_files.len() - MAX_TOUCHED_FILES;
         cp.touched_files = cp.touched_files.split_off(start);
     }
+    newly_added
 }
 
-fn apply_direct_capture_fallbacks(payload: &Value, extracted: &mut ExtractedTurnContext) {
+fn attach_tool_to_active_turn(
+    cp: &mut SessionCheckpoint,
+    now: &str,
+    compact_tool: String,
+    edited_files: &[String],
+) {
+    let needs_new = cp
+        .turns
+        .last()
+        .is_none_or(|t| t.effective_status() == "completed");
+    if needs_new {
+        cp.turns.push(SessionTurn {
+            ts: now.to_owned(),
+            status: "open".to_owned(),
+            user_prompt: None,
+            assistant_summary: None,
+            touched_files: Vec::new(),
+            tools: Vec::new(),
+        });
+        if cp.turns.len() > MAX_SESSION_TURNS {
+            let start = cp.turns.len() - MAX_SESSION_TURNS;
+            cp.turns = cp.turns.split_off(start);
+        }
+    }
+    if let Some(turn) = cp.turns.last_mut() {
+        let redacted_tool = redact_sensitive(&compact_tool);
+        if let Some(bounded) = clean_snippet(&redacted_tool, 140) {
+            if turn.tools.last().map(String::as_str) != Some(bounded.as_str()) {
+                turn.tools.push(bounded);
+                if turn.tools.len() > MAX_TURN_TOOLS {
+                    let start = turn.tools.len() - MAX_TURN_TOOLS;
+                    turn.tools = turn.tools.split_off(start);
+                }
+            }
+        }
+        for file in edited_files {
+            if !turn.touched_files.iter().any(|existing| existing == file) {
+                turn.touched_files.push(file.clone());
+                if turn.touched_files.len() > MAX_TURN_FILES {
+                    let start = turn.touched_files.len() - MAX_TURN_FILES;
+                    turn.touched_files = turn.touched_files.split_off(start);
+                }
+            }
+        }
+    }
+}
+
+fn apply_direct_capture_fallbacks(
+    payload: &Value,
+    extracted: &mut ExtractedTurnContext,
+) -> (Option<String>, Option<String>) {
     let direct_prompt = payload
         .get("lastUserInput")
         .or_else(|| payload.get("prompt"))
@@ -357,31 +464,46 @@ fn apply_direct_capture_fallbacks(payload: &Value, extracted: &mut ExtractedTurn
             .and_then(clean_snippet_280)
             .map(|s| redact_sensitive(&s));
     }
+    let direct_assistant_raw = payload
+        .get("last_assistant_message")
+        .or_else(|| payload.get("lastAssistantMessage"))
+        .and_then(Value::as_str);
     if extracted.last_assistant_summary.is_none() {
-        extracted.last_assistant_summary = payload
-            .get("last_assistant_message")
-            .or_else(|| payload.get("lastAssistantMessage"))
-            .and_then(Value::as_str)
+        extracted.last_assistant_summary = direct_assistant_raw
             .and_then(clean_snippet_400)
             .map(|s| redact_sensitive(&s));
     }
+    let full_prompt = direct_prompt
+        .as_deref()
+        .and_then(|p| clean_turn_text(p, MAX_TURN_PROMPT_CHARS))
+        .map(|s| redact_sensitive(&s));
+    let full_assistant = direct_assistant_raw
+        .and_then(|a| clean_turn_text(a, MAX_TURN_ASSISTANT_CHARS))
+        .map(|s| redact_sensitive(&s));
+    (full_prompt, full_assistant)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_merged_capture_checkpoint(
     existing: Option<&SessionCheckpoint>,
     extracted: ExtractedTurnContext,
+    direct_turn_prompt: Option<String>,
+    direct_turn_assistant: Option<String>,
     session_id: String,
     agent: InstallAgent,
     event: &str,
+    project_id: &str,
     project_dir: &Path,
+    transcript_path: Option<&Path>,
 ) -> Option<SessionCheckpoint> {
+    let now = current_utc_rfc3339();
     let mut touched_files = existing
         .map(|c| c.touched_files.clone())
         .unwrap_or_default();
     let mut seen_files: HashSet<String> = touched_files.iter().cloned().collect();
-    for file in extracted.touched_files {
+    for file in &extracted.touched_files {
         if seen_files.insert(file.clone()) {
-            touched_files.push(file);
+            touched_files.push(file.clone());
         }
     }
     if touched_files.len() > MAX_TOUCHED_FILES {
@@ -397,11 +519,38 @@ fn build_merged_capture_checkpoint(
     }
 
     let recent_tools = existing.map(|c| c.recent_tools.clone()).unwrap_or_default();
+    let existing_turns = existing.map(|c| c.effective_turns()).unwrap_or_default();
+
+    let turns = merge_capture_turns(
+        existing_turns,
+        extracted.turns,
+        direct_turn_prompt.as_deref(),
+        direct_turn_assistant.as_deref(),
+        &extracted.touched_files,
+        &now,
+    );
+
     let last_user_prompt = extracted
         .last_user_prompt
+        .or_else(|| {
+            turns
+                .iter()
+                .rev()
+                .find_map(|t| t.user_prompt.as_deref())
+                .and_then(clean_snippet_280)
+                .map(|s| redact_sensitive(&s))
+        })
         .or_else(|| existing.and_then(|c| c.last_user_prompt.clone()));
     let last_assistant_summary = extracted
         .last_assistant_summary
+        .or_else(|| {
+            turns
+                .iter()
+                .rev()
+                .find_map(|t| t.assistant_summary.as_deref())
+                .and_then(clean_snippet_400)
+                .map(|s| redact_sensitive(&s))
+        })
         .or_else(|| existing.and_then(|c| c.last_assistant_summary.clone()));
 
     if last_user_prompt.is_none()
@@ -409,6 +558,7 @@ fn build_merged_capture_checkpoint(
         && touched_files.is_empty()
         && detected_preferences.is_empty()
         && recent_tools.is_empty()
+        && turns.is_empty()
     {
         return None;
     }
@@ -418,19 +568,165 @@ fn build_merged_capture_checkpoint(
         "session-end" | "session_end" | "sessionend" => "session_end",
         _ => "stop",
     };
+    let status = status_from_event(normalized_event).to_owned();
+    let started_at = existing
+        .map(|c| c.effective_started_at().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| now.clone());
+    let resolved_transcript = transcript_path
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| existing.and_then(|c| c.transcript_path.clone()));
 
     Some(SessionCheckpoint {
         session_id,
         agent: agent.as_str().to_owned(),
         event: normalized_event.to_owned(),
-        branch: read_git_branch(project_dir),
-        updated_at: current_utc_rfc3339(),
+        project_id: Some(project_id.to_owned()),
+        cwd: Some(project_dir.to_string_lossy().into_owned()),
+        branch: read_git_branch(project_dir).or_else(|| existing.and_then(|c| c.branch.clone())),
+        status,
+        started_at,
+        updated_at: now,
+        transcript_path: resolved_transcript,
         last_user_prompt,
         last_assistant_summary,
         touched_files,
         detected_preferences,
         recent_tools,
+        turns,
     })
+}
+
+fn merge_capture_turns(
+    mut existing_turns: Vec<SessionTurn>,
+    mut extracted_turns: Vec<SessionTurn>,
+    direct_prompt: Option<&str>,
+    direct_assistant: Option<&str>,
+    extracted_files: &[String],
+    now: &str,
+) -> Vec<SessionTurn> {
+    if !extracted_turns.is_empty() {
+        // Carry over per-turn PostToolUse tools/files/timestamps from matching existing turns,
+        // and prepend any older existing turns that scrolled off the transcript tail.
+        let mut matched_existing = vec![false; existing_turns.len()];
+        for ext in &mut extracted_turns {
+            if let Some(ext_prompt) = ext.user_prompt.as_deref() {
+                if let Some((idx, ex)) = existing_turns.iter().enumerate().rev().find(|(i, ex)| {
+                    !matched_existing[*i]
+                        && ex
+                            .user_prompt
+                            .as_deref()
+                            .is_some_and(|ep| prompts_match(ep, ext_prompt))
+                }) {
+                    matched_existing[idx] = true;
+                    if ext.ts.is_empty() && !ex.ts.is_empty() {
+                        ext.ts = ex.ts.clone();
+                    }
+                    for f in &ex.touched_files {
+                        if !ext.touched_files.contains(f)
+                            && ext.touched_files.len() < MAX_TURN_FILES
+                        {
+                            ext.touched_files.push(f.clone());
+                        }
+                    }
+                    for tool in &ex.tools {
+                        if !ext.tools.contains(tool) && ext.tools.len() < MAX_TURN_TOOLS {
+                            ext.tools.push(tool.clone());
+                        }
+                    }
+                }
+            }
+            if ext.ts.is_empty() {
+                ext.ts = now.to_owned();
+            }
+        }
+
+        // Preserve any earlier existing turns that occurred before the first matched transcript turn.
+        let first_matched = matched_existing.iter().position(|&m| m);
+        let prefix: Vec<SessionTurn> = match first_matched {
+            Some(pos) => existing_turns.drain(..pos).collect(),
+            None => Vec::new(),
+        };
+        let mut combined = prefix;
+        combined.extend(extracted_turns);
+        if combined.len() > MAX_SESSION_TURNS {
+            let start = combined.len() - MAX_SESSION_TURNS;
+            combined = combined.split_off(start);
+        }
+        return combined;
+    }
+
+    // No transcript turns available; update or append using direct payload fallbacks.
+    if direct_prompt.is_some() || direct_assistant.is_some() || !extracted_files.is_empty() {
+        let can_update_last = existing_turns.last().is_some_and(|last| {
+            let prompt_compatible = match (last.user_prompt.as_deref(), direct_prompt) {
+                (Some(lp), Some(dp)) => prompts_match(lp, dp),
+                (None, _) | (_, None) => true,
+            };
+            prompt_compatible
+                && (last.effective_status() == "open"
+                    || (direct_prompt.is_some() && direct_assistant.is_some()))
+        });
+
+        if can_update_last {
+            if let Some(last) = existing_turns.last_mut() {
+                if last.ts.is_empty() {
+                    last.ts = now.to_owned();
+                }
+                if last.user_prompt.is_none() {
+                    last.user_prompt = direct_prompt.map(str::to_owned);
+                }
+                if let Some(asst) = direct_assistant {
+                    last.assistant_summary = Some(asst.to_owned());
+                    last.status = "completed".to_owned();
+                }
+                for f in extracted_files {
+                    if !last.touched_files.contains(f) && last.touched_files.len() < MAX_TURN_FILES
+                    {
+                        last.touched_files.push(f.clone());
+                    }
+                }
+            }
+        } else {
+            existing_turns.push(SessionTurn {
+                ts: now.to_owned(),
+                status: if direct_assistant.is_some() {
+                    "completed".to_owned()
+                } else {
+                    "open".to_owned()
+                },
+                user_prompt: direct_prompt.map(str::to_owned),
+                assistant_summary: direct_assistant.map(str::to_owned),
+                touched_files: extracted_files
+                    .iter()
+                    .take(MAX_TURN_FILES)
+                    .cloned()
+                    .collect(),
+                tools: Vec::new(),
+            });
+        }
+    }
+
+    if existing_turns.len() > MAX_SESSION_TURNS {
+        let start = existing_turns.len() - MAX_SESSION_TURNS;
+        existing_turns = existing_turns.split_off(start);
+    }
+    existing_turns
+}
+
+pub(crate) fn prompts_match(a: &str, b: &str) -> bool {
+    let a_norm: String = a.split_whitespace().collect::<Vec<_>>().join(" ");
+    let b_norm: String = b.split_whitespace().collect::<Vec<_>>().join(" ");
+    if a_norm.is_empty() || b_norm.is_empty() {
+        return false;
+    }
+    if a_norm == b_norm {
+        return true;
+    }
+    // Match when one is a truncated prefix of the other (e.g. legacy 280-char snippet vs full prompt).
+    let a_prefix: String = a_norm.chars().take(160).collect();
+    let b_prefix: String = b_norm.chars().take(160).collect();
+    a_prefix == b_prefix
 }
 
 pub(crate) fn extract_user_request_tag_or_plain(raw: &str) -> Option<String> {
@@ -459,6 +755,23 @@ pub(crate) fn clean_snippet_280(raw: &str) -> Option<String> {
 
 pub(crate) fn clean_snippet_400(raw: &str) -> Option<String> {
     clean_snippet(raw, 400)
+}
+
+pub(crate) fn clean_turn_text(raw: &str, max_chars: usize) -> Option<String> {
+    let normalized = raw.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("<SYSTEM_MESSAGE>")
+        || trimmed.starts_with("<RULE[")
+        || trimmed.starts_with("[Request interrupted")
+    {
+        return None;
+    }
+    if trimmed.chars().count() <= max_chars {
+        Some(trimmed.to_owned())
+    } else {
+        Some(truncate_chars(trimmed, max_chars))
+    }
 }
 
 pub(crate) fn clean_snippet(raw: &str, max_chars: usize) -> Option<String> {
@@ -536,7 +849,7 @@ pub(crate) fn extract_session_id(payload: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn extract_transcript_path(payload: &Value) -> Option<PathBuf> {
+pub(crate) fn extract_transcript_path(payload: &Value) -> Option<PathBuf> {
     payload
         .get("transcript_path")
         .or_else(|| payload.get("transcriptPath"))
@@ -678,7 +991,7 @@ fn extract_post_tool_use(payload: &Value) -> Option<ExtractedPostToolUse> {
     })
 }
 
-fn summarize_tool_input(input: &Value) -> Option<String> {
+pub(crate) fn summarize_tool_input(input: &Value) -> Option<String> {
     if let Some(s) = input.as_str() {
         let t = s.trim();
         return (!t.is_empty()).then(|| t.to_owned());
@@ -752,7 +1065,7 @@ fn summarize_tool_output(output: &Value) -> Option<String> {
     }
 }
 
-fn is_memory_self_tool(tool_name: &str, raw_input: Option<&Value>) -> bool {
+pub(crate) fn is_memory_self_tool(tool_name: &str, raw_input: Option<&Value>) -> bool {
     let lower = tool_name.to_ascii_lowercase();
     if lower.starts_with("mcp__agent-memory__")
         || lower.starts_with("agent-memory_")
@@ -764,6 +1077,8 @@ fn is_memory_self_tool(tool_name: &str, raw_input: Option<&Value>) -> bool {
                 | "memory_write"
                 | "memory_handoff"
                 | "memory_feedback"
+                | "memory_sessions"
+                | "memory_session_read"
         )
     {
         return true;

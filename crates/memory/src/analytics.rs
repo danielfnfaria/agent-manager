@@ -1026,8 +1026,8 @@ fn record_event_tool_metrics(
         match ev.tool.as_str() {
             "memory_brief" => d.brief += 1,
             "memory_search" => d.search += 1,
-            "memory_read" => d.read += 1,
-            "memory_write" => d.write += 1,
+            "memory_read" | "memory_sessions" | "memory_session_read" => d.read += 1,
+            "memory_write" | "memory_feedback" => d.write += 1,
             "memory_handoff" => d.handoff += 1,
             _ => {}
         }
@@ -1044,7 +1044,7 @@ fn record_event_tool_metrics(
             agent_entry.searches += 1;
             record_search_metrics(ev, summary, queries);
         }
-        "memory_read" => {
+        "memory_read" | "memory_sessions" | "memory_session_read" => {
             summary.by_tool.read += 1;
             agent_entry.reads += 1;
         }

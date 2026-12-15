@@ -39,7 +39,7 @@ impl MemoryToolCounts {
         match canonical_tool {
             "memory_brief" => self.brief += 1,
             "memory_search" => self.search += 1,
-            "memory_read" => self.read += 1,
+            "memory_read" | "memory_sessions" | "memory_session_read" => self.read += 1,
             "memory_write" | "memory_feedback" => self.write += 1,
             "memory_handoff" => self.handoff += 1,
             _ => return,
@@ -192,7 +192,7 @@ pub fn summarize_sessions(
 }
 
 /// Maps any raw MCP tool identifier (bare or server-prefixed) to one of the
-/// 6 canonical `agent-memory` tool names.
+/// 8 canonical `agent-memory` tool names.
 pub fn classify_memory_tool(raw_name: &str) -> Option<&'static str> {
     let trimmed = raw_name.trim().to_ascii_lowercase();
     [
@@ -202,6 +202,8 @@ pub fn classify_memory_tool(raw_name: &str) -> Option<&'static str> {
         "memory_write",
         "memory_handoff",
         "memory_feedback",
+        "memory_sessions",
+        "memory_session_read",
     ]
     .into_iter()
     .find(|&canonical| {

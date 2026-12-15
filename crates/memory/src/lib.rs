@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod model;
 pub mod project;
 pub mod prune;
+pub mod sessions;
 pub(crate) mod sqlite;
 pub mod telemetry;
 pub mod vault;
@@ -34,16 +35,18 @@ pub use bundle::{
     MEMORY_ROUTING_INSTRUCTIONS, build_claude_mcp_json, build_codex_mcp_config_overrides,
     build_opencode_config_json,
 };
-pub use db::{IndexDb, SearchHit, SyncStats};
+pub use db::{IndexDb, IndexedSession, SearchHit, SessionSearchHit, SyncStats};
 pub use hooks::{
-    BRIEF_MAX_CHECKPOINTS, DEFAULT_CHECKPOINT_MAX_AGE_DAYS, DEFAULT_PROMPT_MAX_CHARS,
-    MAX_DETECTED_PREFERENCES, MAX_PROJECT_CHECKPOINTS, MAX_PROMPT_MAX_CHARS, MAX_TOOL_EVENTS,
-    MIN_PROMPT_MAX_CHARS, SessionCheckpoint, ToolActivityEntry, detect_durable_preference,
-    extract_prompt_search_query, format_prompt_output, format_session_start_output,
+    BRIEF_MAX_CHECKPOINTS, CheckpointDiskFile, DEFAULT_CHECKPOINT_MAX_AGE_DAYS,
+    DEFAULT_PROMPT_MAX_CHARS, MAX_DETECTED_PREFERENCES, MAX_PROJECT_CHECKPOINTS,
+    MAX_PROMPT_MAX_CHARS, MAX_SESSION_TURNS, MAX_TOOL_EVENTS, MAX_TURN_ASSISTANT_CHARS,
+    MAX_TURN_FILES, MAX_TURN_PROMPT_CHARS, MAX_TURN_TOOLS, MIN_PROMPT_MAX_CHARS, SessionCheckpoint,
+    SessionTurn, ToolActivityEntry, detect_durable_preference, extract_prompt_search_query,
+    find_session_checkpoint_any_project, format_prompt_output, format_session_start_output,
     is_reload_context_trigger, list_checkpoints, parse_checkpoint_markdown,
     prune_checkpoints_older_than, read_session_checkpoint, redact_sensitive,
     render_checkpoint_markdown, run_hook_capture, run_hook_prompt, run_hook_session_start,
-    run_hook_tool_use, sanitize_session_key, write_checkpoint,
+    run_hook_tool_use, sanitize_session_key, scan_checkpoint_files, write_checkpoint,
 };
 pub use install::{
     AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChange, FileChangeKind, InstallAgent,
@@ -66,6 +69,13 @@ pub use project::{
     default_vault_dir, normalize_git_remote_url, resolve_project_id, vault_dir_from_env,
 };
 pub use prune::{PruneOptions, PruneReport, StalePageCandidate, prune_vault};
+pub use sessions::{
+    DEFAULT_SESSION_READ_MAX_CHARS, DEFAULT_SESSION_READ_TURNS, DEFAULT_SESSIONS_LIMIT,
+    MAX_SESSION_READ_MAX_CHARS, MAX_SESSION_READ_TURNS, MAX_SESSIONS_LIMIT,
+    MIN_SESSION_READ_MAX_CHARS, SessionReadOptions, SessionReadResult, SessionScope,
+    SessionSummary, TranscriptRoots, collect_workspace_project_ids, list_sessions, read_session,
+    search_sessions,
+};
 pub use telemetry::{UsageDb, UsageEvent, UsageEventInput, UsageSource, normalize_agent_label};
 pub use vault::{DiskFile, ProjectVaultSummary, Vault};
 
@@ -242,6 +252,37 @@ impl MemoryStore {
     /// Compiles a deterministic session briefing within `max_chars`.
     pub fn brief(&self, project_id: &str, max_chars: usize) -> Result<Briefing, String> {
         build_brief(self, project_id, max_chars)
+    }
+
+    /// Lists recent agent session checkpoints for `project_dir` under `scope`.
+    pub fn list_sessions(
+        &self,
+        project_dir: &std::path::Path,
+        scope: SessionScope,
+        agent_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SessionSummary>, String> {
+        sessions::list_sessions(self, project_dir, scope, agent_filter, limit)
+    }
+
+    /// Reads detailed multi-turn session context with optional read-only transcript fallback.
+    pub fn read_session(
+        &self,
+        project_dir: &std::path::Path,
+        opts: &SessionReadOptions,
+    ) -> Result<SessionReadResult, String> {
+        sessions::read_session(self, project_dir, opts)
+    }
+
+    /// Searches session checkpoints via FTS5 BM25 within `scope`.
+    pub fn search_sessions(
+        &self,
+        project_dir: &std::path::Path,
+        scope: SessionScope,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SessionSearchHit>, String> {
+        sessions::search_sessions(self, project_dir, scope, query, limit)
     }
 
     /// Creates a new pending inter-agent handoff for `project_id`.

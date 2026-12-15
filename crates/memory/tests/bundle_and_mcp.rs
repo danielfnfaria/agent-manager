@@ -741,7 +741,7 @@ fn mcp_stdio_full_protocol_and_all_five_tools() {
     assert_eq!(responses[3]["result"]["resources"], json!([]));
     assert_eq!(responses[4]["result"]["prompts"], json!([]));
 
-    // id 6: tools/list has exact 6 tools
+    // id 6: tools/list has exact 8 tools
     let tools = responses[5]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -752,7 +752,9 @@ fn mcp_stdio_full_protocol_and_all_five_tools() {
             "memory_read",
             "memory_write",
             "memory_handoff",
-            "memory_feedback"
+            "memory_feedback",
+            "memory_sessions",
+            "memory_session_read"
         ]
     );
 
@@ -1149,7 +1151,7 @@ fn parallel_checkpoint_writes_never_corrupt_and_prune_to_bound() {
     let project_id = "acme--parallel";
 
     let mut handles = Vec::new();
-    for i in 0..12usize {
+    for i in 0..(MAX_PROJECT_CHECKPOINTS + 4) {
         let vault_clone = vault.clone();
         handles.push(std::thread::spawn(move || {
             let cp = SessionCheckpoint {
@@ -1161,8 +1163,7 @@ fn parallel_checkpoint_writes_never_corrupt_and_prune_to_bound() {
                 last_user_prompt: Some(format!("Task number {i}")),
                 last_assistant_summary: Some(format!("Completed step {i}")),
                 touched_files: vec![format!("src/mod_{i}.rs")],
-                detected_preferences: Vec::new(),
-                recent_tools: Vec::new(),
+                ..SessionCheckpoint::default()
             };
             write_checkpoint(&vault_clone, project_id, &cp).unwrap();
         }));
@@ -1171,7 +1172,7 @@ fn parallel_checkpoint_writes_never_corrupt_and_prune_to_bound() {
         h.join().unwrap();
     }
 
-    let retained = list_checkpoints(&vault, project_id, None, 20);
+    let retained = list_checkpoints(&vault, project_id, None, MAX_PROJECT_CHECKPOINTS + 10);
     assert!(!retained.is_empty());
     assert!(
         retained.len() <= MAX_PROJECT_CHECKPOINTS,
@@ -2055,10 +2056,7 @@ fn mcp_feedback_pinned_and_session_start_cold_checkpoint_cleanup() {
             branch: Some("main".to_owned()),
             updated_at: "2024-01-01T00:00:00Z".to_owned(),
             last_user_prompt: Some("Ancient task".to_owned()),
-            last_assistant_summary: None,
-            touched_files: vec![],
-            detected_preferences: vec![],
-            recent_tools: vec![],
+            ..SessionCheckpoint::default()
         },
     )
     .unwrap();
@@ -2072,10 +2070,7 @@ fn mcp_feedback_pinned_and_session_start_cold_checkpoint_cleanup() {
             branch: Some("main".to_owned()),
             updated_at: "2099-01-01T00:00:00Z".to_owned(),
             last_user_prompt: Some("Fresh task".to_owned()),
-            last_assistant_summary: None,
-            touched_files: vec![],
-            detected_preferences: vec![],
-            recent_tools: vec![],
+            ..SessionCheckpoint::default()
         },
     )
     .unwrap();

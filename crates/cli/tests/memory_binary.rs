@@ -503,7 +503,7 @@ fn mcp_stdio_server_top_level_memory_alias_and_require_env() {
     let tools = responses[2]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 6, "expected 6 memory tools");
+    assert_eq!(tools.len(), 8, "expected 8 memory tools");
 
     let write_text = responses[3]["result"]["content"][0]["text"]
         .as_str()
@@ -569,7 +569,7 @@ fn mcp_stdio_server_top_level_memory_alias_and_require_env() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        8
     );
     assert!(
         alias_responses[2]["result"]["content"][0]["text"]
@@ -617,8 +617,8 @@ fn mcp_stdio_server_top_level_memory_alias_and_require_env() {
     assert_eq!(gated_on.len(), 1);
     assert_eq!(
         gated_on[0]["result"]["tools"].as_array().unwrap().len(),
-        6,
-        "expected 6 tools when --require-env var is set"
+        8,
+        "expected 8 tools when --require-env var is set"
     );
 }
 

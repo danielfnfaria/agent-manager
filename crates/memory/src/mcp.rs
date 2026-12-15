@@ -1,4 +1,5 @@
-//! Minimal JSON-RPC 2.0 MCP stdio server exposing the 6 curated memory tools.
+//! Minimal JSON-RPC 2.0 MCP stdio server exposing the 8 curated memory and
+//! session-continuity tools.
 //!
 //! Reads newline-delimited JSON-RPC requests from `reader` and writes
 //! single-line JSON-RPC responses to `writer`, flushing immediately after each
@@ -10,6 +11,10 @@ use crate::model::{
     CreateHandoffInput, FeedbackVerdict, Kind, Scope, SearchScope, WritePageInput, render_markdown,
 };
 use crate::project::resolve_project_id;
+use crate::sessions::{
+    DEFAULT_SESSION_READ_MAX_CHARS, DEFAULT_SESSION_READ_TURNS, DEFAULT_SESSIONS_LIMIT,
+    SessionReadOptions, SessionScope, TranscriptRoots,
+};
 use crate::telemetry::{UsageEventInput, UsageSource, normalize_agent_label};
 use serde_json::{Value, json};
 use std::env;
@@ -36,6 +41,7 @@ pub struct McpServerConfig {
 
 struct SessionContext {
     project_id: String,
+    project_dir: PathBuf,
     project_explicit: bool,
     session_key: String,
     agent: String,
@@ -57,6 +63,7 @@ impl SessionContext {
             .is_some_and(|s| !s.is_empty());
         Self {
             project_id: resolve_project_id(&cfg.project_dir),
+            project_dir: cfg.project_dir.clone(),
             project_explicit: cfg.project_explicit,
             session_key: format!("mcp-{now_ms}-{pid}-{seq}"),
             agent: normalize_agent_label(cfg.agent.as_deref()),
@@ -79,24 +86,27 @@ impl SessionContext {
         if !self.project_explicit {
             if let Some(dir) = extract_initialize_project_dir(params) {
                 self.project_id = resolve_project_id(&dir);
+                self.project_dir = dir;
             }
         }
     }
 
-    fn resolve_call_project_id(&mut self, args: &Value) -> String {
+    fn resolve_call_project(&mut self, args: &Value) -> (String, PathBuf) {
         if let Some(raw_dir) = args
             .get("project_dir")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let resolved = resolve_project_id(Path::new(raw_dir));
+            let dir = PathBuf::from(raw_dir);
+            let resolved = resolve_project_id(&dir);
             if !self.project_explicit {
                 self.project_id = resolved.clone();
+                self.project_dir = dir.clone();
             }
-            return resolved;
+            return (resolved, dir);
         }
-        self.project_id.clone()
+        (self.project_id.clone(), self.project_dir.clone())
     }
 }
 
@@ -306,9 +316,16 @@ fn handle_tools_call(
         return rpc_error(id, -32000, "memory store unavailable");
     };
 
-    let effective_project_id = ctx.resolve_call_project_id(&args);
+    let (effective_project_id, effective_project_dir) = ctx.resolve_call_project(&args);
     let started = Instant::now();
-    match dispatch_tool(opened_store, &effective_project_id, &ctx.agent, name, &args) {
+    match dispatch_tool(
+        opened_store,
+        &effective_project_id,
+        &effective_project_dir,
+        &ctx.agent,
+        name,
+        &args,
+    ) {
         Ok(outcome) => {
             let duration_ms = started.elapsed().as_millis() as u64;
             let text = outcome.text.clone();
@@ -439,17 +456,20 @@ impl DispatchOutcome {
 fn dispatch_tool(
     store: &MemoryStore,
     project_id: &str,
+    project_dir: &Path,
     agent: &str,
     name: &str,
     args: &Value,
 ) -> Result<DispatchOutcome, ToolError> {
     match name {
         "memory_brief" => tool_memory_brief(store, project_id, args),
-        "memory_search" => tool_memory_search(store, project_id, args),
+        "memory_search" => tool_memory_search(store, project_id, project_dir, args),
         "memory_read" => tool_memory_read(store, project_id, args),
         "memory_write" => tool_memory_write(store, project_id, args),
         "memory_handoff" => tool_memory_handoff(store, project_id, args),
         "memory_feedback" => tool_memory_feedback(store, project_id, agent, args),
+        "memory_sessions" => tool_memory_sessions(store, project_id, project_dir, args),
+        "memory_session_read" => tool_memory_session_read(store, project_dir, args),
         other => Err(ToolError::UnknownTool(other.to_owned())),
     }
 }
@@ -480,6 +500,7 @@ fn tool_memory_brief(
 fn tool_memory_search(
     store: &MemoryStore,
     project_id: &str,
+    project_dir: &Path,
     args: &Value,
 ) -> Result<DispatchOutcome, ToolError> {
     let query = req_str(args, "query").map_err(ToolError::Execution)?;
@@ -492,24 +513,62 @@ fn tool_memory_search(
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(1, 50))
         .unwrap_or(10);
+    let include_sessions = args
+        .get("include_sessions")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let session_scope = match args.get("session_scope").and_then(Value::as_str) {
+        Some(s) => SessionScope::parse(s).map_err(ToolError::Execution)?,
+        None => SessionScope::Project,
+    };
     let hits = store
         .search(project_id, query, scope, limit)
         .map_err(ToolError::Execution)?;
     let hit_count = hits.len();
     let top_refs: Vec<String> = hits.iter().take(10).map(|h| h.page_ref.clone()).collect();
-    let text = serde_json::to_string_pretty(&json!({
-        "project_id": project_id,
-        "query": query,
-        "scope": scope.as_str(),
-        "count": hit_count,
-        "hits": hits
-    }))
-    .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+    let (payload, total_hits) = if include_sessions {
+        let session_hits = if scope == SearchScope::Global && args.get("session_scope").is_none() {
+            Vec::new()
+        } else {
+            store
+                .search_sessions(project_dir, session_scope, query, limit)
+                .map_err(ToolError::Execution)?
+        };
+        let session_count = session_hits.len();
+        (
+            json!({
+                "project_id": project_id,
+                "query": query,
+                "scope": scope.as_str(),
+                "count": hit_count,
+                "hits": hits,
+                "session_scope": session_scope.as_str(),
+                "session_count": session_count,
+                "session_hits": session_hits
+            }),
+            hit_count + session_count,
+        )
+    } else {
+        (
+            json!({
+                "project_id": project_id,
+                "query": query,
+                "scope": scope.as_str(),
+                "count": hit_count,
+                "hits": hits
+            }),
+            hit_count,
+        )
+    };
+
+    let text =
+        serde_json::to_string_pretty(&payload).map_err(|e| ToolError::Execution(e.to_string()))?;
     let chars = text.chars().count();
     let mut out = DispatchOutcome::simple(text);
     out.scope = Some(scope.as_str().to_owned());
     out.query = Some(query.to_owned());
-    out.hit_count = Some(hit_count);
+    out.hit_count = Some(total_hits);
     out.top_refs = top_refs;
     out.chars_returned = Some(chars);
     Ok(out)
@@ -691,6 +750,112 @@ fn tool_memory_feedback(
     Ok(out)
 }
 
+fn tool_memory_sessions(
+    store: &MemoryStore,
+    project_id: &str,
+    project_dir: &Path,
+    args: &Value,
+) -> Result<DispatchOutcome, ToolError> {
+    let scope = match args.get("scope").and_then(Value::as_str) {
+        Some(s) => SessionScope::parse(s).map_err(ToolError::Execution)?,
+        None => SessionScope::Project,
+    };
+    let agent = args.get("agent").and_then(Value::as_str);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(DEFAULT_SESSIONS_LIMIT);
+
+    let sessions = store
+        .list_sessions(project_dir, scope, agent, limit)
+        .map_err(ToolError::Execution)?;
+    let count = sessions.len();
+    let text = serde_json::to_string_pretty(&json!({
+        "project_id": project_id,
+        "scope": scope.as_str(),
+        "agent": agent,
+        "count": count,
+        "sessions": sessions
+    }))
+    .map_err(|e| ToolError::Execution(e.to_string()))?;
+    let chars = text.chars().count();
+    let mut out = DispatchOutcome::simple(text);
+    out.scope = Some(scope.as_str().to_owned());
+    out.hit_count = Some(count);
+    out.chars_returned = Some(chars);
+    Ok(out)
+}
+
+fn tool_memory_session_read(
+    store: &MemoryStore,
+    project_dir: &Path,
+    args: &Value,
+) -> Result<DispatchOutcome, ToolError> {
+    let session_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let latest = args
+        .get("latest")
+        .and_then(Value::as_bool)
+        .unwrap_or(session_id.is_none());
+    let scope = match args.get("scope").and_then(Value::as_str) {
+        Some(s) => SessionScope::parse(s).map_err(ToolError::Execution)?,
+        None => SessionScope::Project,
+    };
+    let turns = args
+        .get("turns")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(DEFAULT_SESSION_READ_TURNS);
+    let max_chars = args
+        .get("max_chars")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(DEFAULT_SESSION_READ_MAX_CHARS);
+
+    let exclude_session_id = current_env_session_id();
+    let opts = SessionReadOptions {
+        session_id,
+        latest,
+        scope,
+        turns,
+        max_chars,
+        exclude_session_id,
+        roots: TranscriptRoots::from_env(),
+    };
+    let result = store
+        .read_session(project_dir, &opts)
+        .map_err(ToolError::Execution)?;
+
+    let mut out = DispatchOutcome::simple(result.rendered);
+    out.scope = Some(scope.as_str().to_owned());
+    out.page_ref = Some(result.session_id);
+    out.chars_returned = Some(result.chars);
+    out.budget_chars = Some(result.max_chars);
+    out.truncated = Some(result.truncated);
+    Ok(out)
+}
+
+fn current_env_session_id() -> Option<String> {
+    for var in [
+        "CLAUDE_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "OPENCODE_SESSION_ID",
+    ] {
+        if let Ok(val) = env::var(var) {
+            let t = val.trim();
+            if !t.is_empty() {
+                return Some(t.to_owned());
+            }
+        }
+    }
+    None
+}
+
 fn format_handoff_outcome(
     handoff: &crate::model::Handoff,
     action: &str,
@@ -728,7 +893,9 @@ fn tool_definitions() -> Value {
         tool_def_read(),
         tool_def_write(),
         tool_def_handoff(),
-        tool_def_feedback()
+        tool_def_feedback(),
+        tool_def_sessions(),
+        tool_def_session_read()
     ])
 }
 
@@ -756,7 +923,7 @@ fn tool_def_brief() -> Value {
 fn tool_def_search() -> Value {
     json!({
         "name": "memory_search",
-        "description": "Search curated memory pages using hybrid FTS5 BM25, tag/entity matching, and 1-hop link expansion.",
+        "description": "Search curated memory pages using hybrid FTS5 BM25, tag/entity matching, and 1-hop link expansion. Optionally set include_sessions=true to also search multi-turn session checkpoints via FTS5.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -767,11 +934,20 @@ fn tool_def_search() -> Value {
                 "scope": {
                     "type": "string",
                     "enum": ["all", "project", "global"],
-                    "description": "Search scope (default: 'all' = active project + global)."
+                    "description": "Curated page search scope (default: 'all' = active project + global)."
                 },
                 "limit": {
                     "type": "integer",
                     "description": "Maximum number of hits to return (default: 10, max: 50)."
+                },
+                "include_sessions": {
+                    "type": "boolean",
+                    "description": "When true, also search session checkpoints/turns via FTS5 and return matching session_hits (default: false)."
+                },
+                "session_scope": {
+                    "type": "string",
+                    "enum": ["project", "workspace", "all"],
+                    "description": "Optional scope for session search when include_sessions=true (default: 'project'; 'workspace' includes sub-repos under project_dir)."
                 },
                 "project_dir": {
                     "type": "string",
@@ -943,6 +1119,75 @@ fn tool_def_feedback() -> Value {
                 }
             },
             "required": ["ref", "verdict"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn tool_def_sessions() -> Value {
+    json!({
+        "name": "memory_sessions",
+        "description": "List recent agent session checkpoints (Claude Code, Antigravity, OpenCode, Codex) with metadata, turn counts, first/last goals, and touched files. Use scope='workspace' in multi-repo workspaces to include sub-repositories under project_dir.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {
+                    "type": "string",
+                    "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["project", "workspace", "all"],
+                    "description": "Session filter scope: 'project' (default, active repo), 'workspace' (project_dir + subdirectories/sub-repos), or 'all' (all projects in the vault)."
+                },
+                "agent": {
+                    "type": "string",
+                    "enum": ["claude", "agy", "opencode", "codex"],
+                    "description": "Optional filter by agent label."
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of sessions to return (default: 10, max: 50)."
+                }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+fn tool_def_session_read() -> Value {
+    json!({
+        "name": "memory_session_read",
+        "description": "Read detailed multi-turn context from a previous agent session (by session_id, or omit/set latest=true for the most recent prior session) for cross-agent continuity without reading raw transcript files from disk.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {
+                    "type": "string",
+                    "description": "Target session ID (from memory_brief or memory_sessions). Omit or set latest=true to read the most recent prior session."
+                },
+                "latest": {
+                    "type": "boolean",
+                    "description": "When true (or when session_id is omitted), selects the most recent prior session in project_dir."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["project", "workspace", "all"],
+                    "description": "Optional scope used when resolving latest=true (default: 'project'; use 'workspace' for multi-repo workspaces)."
+                },
+                "project_dir": {
+                    "type": "string",
+                    "description": "Optional absolute path of the active repository/workspace directory (overrides process cwd)."
+                },
+                "turns": {
+                    "type": "integer",
+                    "description": "Number of most recent chronological turns to include (default: 10, max: 50)."
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "description": "Maximum character budget for the returned session transcript (default: 12000, clamped to 1000..=30000)."
+                }
+            },
             "additionalProperties": false
         }
     })
