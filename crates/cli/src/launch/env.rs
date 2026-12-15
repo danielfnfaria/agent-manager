@@ -12,6 +12,8 @@ pub struct ForwardedEnv {
     pub home: Option<String>,
     pub xdg_data_home: Option<String>,
     pub xdg_config_home: Option<String>,
+    pub claude_config_dir: Option<String>,
+    pub codex_home: Option<String>,
 }
 
 impl ForwardedEnv {
@@ -26,6 +28,10 @@ impl ForwardedEnv {
             xdg_config_home: std::env::var("XDG_CONFIG_HOME")
                 .ok()
                 .filter(|s| !s.is_empty()),
+            claude_config_dir: std::env::var("CLAUDE_CONFIG_DIR")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            codex_home: std::env::var("CODEX_HOME").ok().filter(|s| !s.is_empty()),
         }
     }
 
@@ -36,6 +42,8 @@ impl ForwardedEnv {
             ("HOME", &self.home),
             ("XDG_DATA_HOME", &self.xdg_data_home),
             ("XDG_CONFIG_HOME", &self.xdg_config_home),
+            ("CLAUDE_CONFIG_DIR", &self.claude_config_dir),
+            ("CODEX_HOME", &self.codex_home),
         ] {
             if let Some(v) = val {
                 args.push("-e".to_owned());
@@ -51,6 +59,8 @@ impl ForwardedEnv {
             "HOME" => self.home.is_some(),
             "XDG_DATA_HOME" => self.xdg_data_home.is_some(),
             "XDG_CONFIG_HOME" => self.xdg_config_home.is_some(),
+            "CLAUDE_CONFIG_DIR" => self.claude_config_dir.is_some(),
+            "CODEX_HOME" => self.codex_home.is_some(),
             _ => false,
         }
     }

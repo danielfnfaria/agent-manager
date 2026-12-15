@@ -601,12 +601,27 @@ pub fn build_monitor_args(
     watch_pid: Option<u32>,
     agent_pane: Option<&str>,
 ) -> Vec<String> {
-    let mut args = vec![
-        "--source".to_owned(),
-        opts.agent.source_flag().to_owned(),
-        "--project".to_owned(),
-        opts.current_dir.to_string_lossy().into_owned(),
-    ];
+    build_monitor_args_with_root(opts, binding, watch_pid, agent_pane, None)
+}
+
+/// Builds the CLI arguments passed to the `agent-manager` footer pane, optionally
+/// pinning `--root <dir>` (e.g. `$CLAUDE_CONFIG_DIR` or `$CODEX_HOME`) so the
+/// footer, `tmux-toggle` respawns, floating popups, and `tmux-status` stay bound
+/// to the launched profile's data directory even inside a shared tmux session.
+pub fn build_monitor_args_with_root(
+    opts: &LaunchOptions,
+    binding: &SessionBinding,
+    watch_pid: Option<u32>,
+    agent_pane: Option<&str>,
+    root: Option<&Path>,
+) -> Vec<String> {
+    let mut args = vec!["--source".to_owned(), opts.agent.source_flag().to_owned()];
+    if let Some(dir) = root.filter(|p| !p.as_os_str().is_empty()) {
+        args.push("--root".to_owned());
+        args.push(dir.to_string_lossy().into_owned());
+    }
+    args.push("--project".to_owned());
+    args.push(opts.current_dir.to_string_lossy().into_owned());
     if opts.boxes_only {
         args.push("--boxes-only".to_owned());
     } else {

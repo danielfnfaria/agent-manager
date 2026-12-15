@@ -17,8 +17,9 @@ pub use correlation::{
     CorrelationPlan, DEFAULT_BOXES_FOOTER_HEIGHT, DEFAULT_LOGS_FOOTER_HEIGHT, MAX_EXCLUDE_SESSIONS,
     MemoryInjectionMode, MemoryInjectionRequest, MemoryLaunchInjection, SessionBinding,
     adapt_monitor_args_for_popup, apply_memory_launch_injection, build_adhoc_monitor_args,
-    build_adhoc_popup_monitor_args, build_monitor_args, clamp_footer_height,
-    compute_initial_height, format_uuid_v4, generate_uuid_v4, is_uuid, plan_correlation,
+    build_adhoc_popup_monitor_args, build_monitor_args, build_monitor_args_with_root,
+    clamp_footer_height, compute_initial_height, format_uuid_v4, generate_uuid_v4, is_uuid,
+    plan_correlation,
 };
 pub use env::{
     AgentEnvSync, ForwardedEnv, TmuxEnvEntry, build_env_exec_argv, build_env_exec_argv_with_unsets,
@@ -47,10 +48,10 @@ pub use toggle::{
     query_sibling_pane_claims, run_tmux_popup, run_tmux_toggle,
 };
 
-use crate::cli::LaunchOptions;
+use crate::cli::{LaunchAgent, LaunchOptions};
 use correlation::to_install_agent;
 use env::{apply_session_env_sync, format_shell_preview, query_effective_tmux_env};
-use monitor::discovery::snapshot_session_ids_sources;
+use monitor::discovery::{default_claude_root, snapshot_session_ids_sources};
 use monitor::nodes_codex::default_codex_root;
 use monitor::opencode::default_opencode_root;
 use monitor::tui::config::config_from_environment;
@@ -110,6 +111,7 @@ struct PreparedLaunch {
     memory_mode: MemoryInjectionMode,
     extra_agent_env: Vec<(String, String)>,
     vault_dir: Option<PathBuf>,
+    monitor_root: Option<PathBuf>,
     inside_tmux: bool,
     term_size: (u16, u16),
 }
@@ -118,12 +120,13 @@ fn collect_excluded_snapshot_ids(
     opts: &LaunchOptions,
     home: Option<&Path>,
     xdg_data_home: Option<&str>,
+    claude_config_dir: Option<&Path>,
+    codex_home: Option<&Path>,
 ) -> Vec<String> {
-    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-    let claude_root = home.map(|h| h.join(".claude"));
+    let claude_root = default_claude_root(home, claude_config_dir);
     let agy_root = home.map(|h| h.join(".gemini").join("antigravity-cli"));
     let opencode_root = default_opencode_root(xdg_data_home, home);
-    let codex_root = default_codex_root(home, codex_home.as_deref());
+    let codex_root = default_codex_root(home, codex_home);
 
     let snapshot_ids = snapshot_session_ids_sources(
         claude_root.as_deref(),
@@ -161,19 +164,36 @@ fn prepare_launch(opts: &LaunchOptions) -> Result<PreparedLaunch, String> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+    let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     let cfg = config_from_environment(xdg_config_home.as_deref(), home.as_deref());
-    let already_installed = memory::is_agent_memory_installed(
+    let already_installed = memory::is_agent_memory_installed_with_claude_dir(
         to_install_agent(opts.agent),
         home.as_deref(),
         xdg_config_path.as_deref(),
+        claude_config_dir.as_deref(),
     );
     let memory_enabled = opts
         .memory
         .unwrap_or(cfg.memory.enabled_by_default || already_installed);
     let vault_dir = opts.vault.clone().or(cfg.memory.vault_dir);
+    let monitor_root = match opts.agent {
+        LaunchAgent::Claude => claude_config_dir.clone(),
+        LaunchAgent::Codex => codex_home.clone(),
+        LaunchAgent::Antigravity | LaunchAgent::OpenCode => None,
+    };
 
-    let snapshot_ids =
-        collect_excluded_snapshot_ids(opts, home.as_deref(), xdg_data_home.as_deref());
+    let snapshot_ids = collect_excluded_snapshot_ids(
+        opts,
+        home.as_deref(),
+        xdg_data_home.as_deref(),
+        claude_config_dir.as_deref(),
+        codex_home.as_deref(),
+    );
     let now_ms = now_epoch_ms();
     let uuid = generate_uuid_v4()
         .map_err(|e| format!("failed to generate session UUID from /dev/urandom: {e}"))?;
@@ -225,6 +245,7 @@ fn prepare_launch(opts: &LaunchOptions) -> Result<PreparedLaunch, String> {
         memory_mode: memory_injection.mode,
         extra_agent_env: memory_injection.extra_agent_env,
         vault_dir,
+        monitor_root,
         inside_tmux,
         term_size,
     })
@@ -376,7 +397,13 @@ fn print_dry_run_plan(opts: &LaunchOptions, prep: &PreparedLaunch) {
     let initial_height = compute_initial_height(opts, prep.term_size.1);
     let session_name = default_session_name(opts, &prep.short_id);
     let window_name = default_window_name(opts);
-    let monitor_args = build_monitor_args(opts, &prep.plan.binding, None, Some("<agent_pane>"));
+    let monitor_args = build_monitor_args_with_root(
+        opts,
+        &prep.plan.binding,
+        None,
+        Some("<agent_pane>"),
+        prep.monitor_root.as_deref(),
+    );
 
     print_dry_run_header(opts, prep, initial_height);
     if !prep.inside_tmux {
@@ -441,6 +468,7 @@ pub fn run(opts: &LaunchOptions) -> Result<u8, String> {
         extra_agent_env: &prep.extra_agent_env,
         memory_enabled: effective_memory_enabled,
         vault_dir: prep.vault_dir.as_deref(),
+        monitor_root: prep.monitor_root.as_deref(),
     };
 
     if prep.inside_tmux && opts.new_window {
@@ -463,6 +491,7 @@ struct LaunchContext<'a> {
     extra_agent_env: &'a [(String, String)],
     memory_enabled: bool,
     vault_dir: Option<&'a Path>,
+    monitor_root: Option<&'a Path>,
 }
 
 fn check_immediate_agent_exit(
@@ -517,7 +546,13 @@ fn wire_footer_and_hooks(
     // Temporarily prevent fast-exiting agent from destroying the pane mid-setup.
     set_pane_option(tmux_bin, agent_pane, "remain-on-exit", "on");
 
-    let monitor_args = build_monitor_args(opts, &ctx.plan.binding, agent_pid, Some(agent_pane));
+    let monitor_args = build_monitor_args_with_root(
+        opts,
+        &ctx.plan.binding,
+        agent_pid,
+        Some(agent_pane),
+        ctx.monitor_root,
+    );
     let split_args = build_split_footer_args(
         agent_pane,
         initial_height,
@@ -727,11 +762,12 @@ fn run_in_place(ctx: &LaunchContext<'_>, fallback_rows: u16) -> Result<u8, Strin
     // `exec` below keeps the same PID for the agent process, so `--watch-pid`
     // cleanly closes the footer when the agent finishes and returns to the shell.
     let our_pid = std::process::id();
-    let monitor_args = build_monitor_args(
+    let monitor_args = build_monitor_args_with_root(
         ctx.opts,
         &ctx.plan.binding,
         Some(our_pid),
         Some(&current_pane),
+        ctx.monitor_root,
     );
     let split_args = build_split_footer_args(
         &current_pane,

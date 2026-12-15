@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use memory::{Vault, resolve_project_id, vault_dir_from_env};
 use monitor::auto_discovery;
 use monitor::discovery::{
-    ChosenSession, Request, SourceChoice, WaitFilter, resolve_all_sources, resolve_with_root,
-    try_resolve_waiting_sources, try_resolve_waiting_with_root,
+    ChosenSession, Request, SourceChoice, WaitFilter, default_claude_root, resolve_all_sources,
+    resolve_with_root, try_resolve_waiting_sources, try_resolve_waiting_with_root,
 };
 use monitor::nodes_codex::default_codex_root;
 use monitor::observer::{Observer, STALENESS_INTERVAL, now};
@@ -154,6 +154,7 @@ impl StatusSnapshot {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionHint {
     pub source: Option<SourceChoice>,
+    pub root: Option<PathBuf>,
     pub session: Option<String>,
     pub project: Option<PathBuf>,
     pub wait_new: bool,
@@ -161,7 +162,7 @@ pub struct SessionHint {
     pub exclude_sessions: Vec<String>,
 }
 
-/// Parses `--source`, `--session`, `--project`, `--wait-new`, `--after`, and `--exclude-session`
+/// Parses `--source`, `--root`, `--session`, `--project`, `--wait-new`, `--after`, and `--exclude-session`
 /// from saved `@am_monitor_argv`.
 pub fn extract_session_hint(argv: &[String]) -> SessionHint {
     let mut hint = SessionHint::default();
@@ -178,6 +179,13 @@ pub fn extract_session_hint(argv: &[String]) -> SessionHint {
                         "codex" => Some(SourceChoice::Codex),
                         _ => hint.source,
                     };
+                }
+            }
+            "--root" => {
+                if let Some(val) = iter.next() {
+                    if !val.trim().is_empty() {
+                        hint.root = Some(PathBuf::from(val));
+                    }
                 }
             }
             "--session" => {
@@ -595,6 +603,7 @@ struct ResolvedStatusContext {
 
 struct StatusResolveEnv<'a> {
     home: Option<PathBuf>,
+    claude_config_dir: Option<PathBuf>,
     xdg_data_home: Option<String>,
     codex_home: Option<PathBuf>,
     root: Option<&'a Path>,
@@ -612,23 +621,33 @@ impl StatusResolveEnv<'_> {
         };
         let resolved = if let Some(root) = self.root {
             resolve_with_root(root, self.source, &req).ok()
-        } else if let Some(ref home_dir) = self.home {
-            let claude_root = home_dir.join(".claude");
-            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
-            let opencode_root =
-                default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
-            let codex_root = default_codex_root(Some(home_dir), self.codex_home.as_deref());
-            resolve_all_sources(
-                Some(&claude_root),
-                Some(&agy_root),
-                opencode_root.as_deref(),
-                codex_root.as_deref(),
-                self.source,
-                &req,
-            )
-            .ok()
         } else {
-            None
+            let claude_root =
+                default_claude_root(self.home.as_deref(), self.claude_config_dir.as_deref());
+            let agy_root = self
+                .home
+                .as_deref()
+                .map(|h| h.join(".gemini").join("antigravity-cli"));
+            let opencode_root =
+                default_opencode_root(self.xdg_data_home.as_deref(), self.home.as_deref());
+            let codex_root = default_codex_root(self.home.as_deref(), self.codex_home.as_deref());
+            if claude_root.is_some()
+                || agy_root.is_some()
+                || opencode_root.is_some()
+                || codex_root.is_some()
+            {
+                resolve_all_sources(
+                    claude_root.as_deref(),
+                    agy_root.as_deref(),
+                    opencode_root.as_deref(),
+                    codex_root.as_deref(),
+                    self.source,
+                    &req,
+                )
+                .ok()
+            } else {
+                None
+            }
         };
         if let Some(chosen) = resolved {
             return Some(StatusTarget::Session(chosen));
@@ -652,25 +671,35 @@ impl StatusResolveEnv<'_> {
             try_resolve_waiting_with_root(root, self.source, &req, &filter)
                 .ok()
                 .flatten()
-        } else if let Some(ref home_dir) = self.home {
-            let claude_root = home_dir.join(".claude");
-            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
-            let opencode_root =
-                default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
-            let codex_root = default_codex_root(Some(home_dir), self.codex_home.as_deref());
-            try_resolve_waiting_sources(
-                Some(&claude_root),
-                Some(&agy_root),
-                opencode_root.as_deref(),
-                codex_root.as_deref(),
-                self.source,
-                &req,
-                &filter,
-            )
-            .ok()
-            .flatten()
         } else {
-            None
+            let claude_root =
+                default_claude_root(self.home.as_deref(), self.claude_config_dir.as_deref());
+            let agy_root = self
+                .home
+                .as_deref()
+                .map(|h| h.join(".gemini").join("antigravity-cli"));
+            let opencode_root =
+                default_opencode_root(self.xdg_data_home.as_deref(), self.home.as_deref());
+            let codex_root = default_codex_root(self.home.as_deref(), self.codex_home.as_deref());
+            if claude_root.is_some()
+                || agy_root.is_some()
+                || opencode_root.is_some()
+                || codex_root.is_some()
+            {
+                try_resolve_waiting_sources(
+                    claude_root.as_deref(),
+                    agy_root.as_deref(),
+                    opencode_root.as_deref(),
+                    codex_root.as_deref(),
+                    self.source,
+                    &req,
+                    &filter,
+                )
+                .ok()
+                .flatten()
+            } else {
+                None
+            }
         };
         if let Some(chosen) = resolved {
             return Some(StatusTarget::Session(chosen));
@@ -693,20 +722,30 @@ impl StatusResolveEnv<'_> {
             )
             .ok()?
         } else {
-            let home_dir = self.home.as_deref()?;
-            let claude_root = home_dir.join(".claude");
-            let agy_root = home_dir.join(".gemini").join("antigravity-cli");
+            let claude_root =
+                default_claude_root(self.home.as_deref(), self.claude_config_dir.as_deref());
+            let agy_root = self
+                .home
+                .as_deref()
+                .map(|h| h.join(".gemini").join("antigravity-cli"));
             let opencode_root =
-                default_opencode_root(self.xdg_data_home.as_deref(), Some(home_dir));
-            let codex_root = default_codex_root(Some(home_dir), self.codex_home.as_deref());
+                default_opencode_root(self.xdg_data_home.as_deref(), self.home.as_deref());
+            let codex_root = default_codex_root(self.home.as_deref(), self.codex_home.as_deref());
+            if claude_root.is_none()
+                && agy_root.is_none()
+                && opencode_root.is_none()
+                && codex_root.is_none()
+            {
+                return None;
+            }
             auto_discovery::detect_all_sources(
-                Some(&claude_root),
-                Some(&agy_root),
+                claude_root.as_deref(),
+                agy_root.as_deref(),
                 opencode_root.as_deref(),
                 codex_root.as_deref(),
                 self.source,
                 self.target_dir,
-                Some(home_dir),
+                self.home.as_deref(),
                 SystemTime::now(),
                 staleness,
             )
@@ -743,11 +782,14 @@ fn resolve_status_context(opts: &TmuxStatusOptions) -> Option<ResolvedStatusCont
         .unwrap_or(&opts.current_dir)
         .to_path_buf();
 
+    let hint_root = hint.root.clone();
+    let effective_root = opts.root.as_deref().or(hint_root.as_deref());
     let env = StatusResolveEnv {
         home: std::env::var_os("HOME").map(PathBuf::from),
+        claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
         xdg_data_home: std::env::var("XDG_DATA_HOME").ok(),
         codex_home: std::env::var_os("CODEX_HOME").map(PathBuf::from),
-        root: opts.root.as_deref(),
+        root: effective_root,
         source: effective_source,
         target_dir: &target_dir,
     };
@@ -1397,5 +1439,27 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extract_session_hint_preserves_pinned_root() {
+        let argv = vec![
+            "--source".to_owned(),
+            "claude".to_owned(),
+            "--root".to_owned(),
+            "/Users/dev/.claude-work".to_owned(),
+            "--project".to_owned(),
+            "/Users/dev/work".to_owned(),
+            "--session".to_owned(),
+            "22e2e736-a903-4ba9-a545-ea146cebb7cc".to_owned(),
+            "--wait".to_owned(),
+        ];
+        let hint = extract_session_hint(&argv);
+        assert_eq!(hint.source, Some(SourceChoice::Claude));
+        assert_eq!(hint.root, Some(PathBuf::from("/Users/dev/.claude-work")));
+        assert_eq!(
+            hint.session.as_deref(),
+            Some("22e2e736-a903-4ba9-a545-ea146cebb7cc")
+        );
     }
 }

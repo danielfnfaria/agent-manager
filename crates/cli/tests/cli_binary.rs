@@ -6,7 +6,9 @@ use common::*;
 use std::process::Command;
 
 fn binary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_agent-manager"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-manager"));
+    cmd.env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME");
+    cmd
 }
 
 #[test]
@@ -1825,5 +1827,55 @@ exit 0
     assert!(
         !win_log.contains("set-environment"),
         "new-window must not mutate existing shared session env:\n{win_log}"
+    );
+}
+
+#[test]
+fn launch_claude_dry_run_forwards_and_pins_claude_config_dir() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new();
+    let bin_dir = tmp.path().join("bin");
+    let proj_dir = tmp.path().join("work/pravaler");
+    let profile_dir = tmp.path().join(".claude-pravaler");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+    fs::create_dir_all(&profile_dir).unwrap();
+
+    for name in ["tmux", "claude"] {
+        let p = bin_dir.join(name);
+        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let out = binary()
+        .args(["launch", "--dry-run", "claude"])
+        .current_dir(&proj_dir)
+        .env("PATH", &bin_dir)
+        .env("HOME", tmp.path())
+        .env("CLAUDE_CONFIG_DIR", &profile_dir)
+        .env_remove("TMUX")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let profile_str = profile_dir.to_string_lossy();
+    let footer_line = stdout
+        .lines()
+        .find(|l| l.starts_with("tmux footer:"))
+        .unwrap_or_else(|| panic!("expected tmux footer line in:\n{stdout}"));
+    assert!(
+        footer_line.contains(&format!("CLAUDE_CONFIG_DIR={profile_str}")),
+        "expected CLAUDE_CONFIG_DIR forwarded to footer:\n{footer_line}"
+    );
+    assert!(
+        footer_line.contains(&format!("--root {profile_str}")),
+        "expected --root pinned to CLAUDE_CONFIG_DIR in footer monitor args:\n{footer_line}"
     );
 }

@@ -14,6 +14,7 @@ pub mod http;
 use crate::api::WebContext;
 use crate::http::{HttpResponse, ParseError, read_request, write_response};
 use memory::DEFAULT_ANALYTICS_DAYS;
+use monitor::discovery::default_claude_root;
 use monitor::nodes_codex::default_codex_root;
 use monitor::opencode::default_opencode_root;
 use std::io;
@@ -43,7 +44,7 @@ pub struct WebConfig {
 }
 
 impl WebConfig {
-    /// Populates platform session roots from standard `$HOME` / `$XDG_DATA_HOME` / `$CODEX_HOME` locations.
+    /// Populates platform session roots from standard `$HOME` / `$CLAUDE_CONFIG_DIR` / `$XDG_DATA_HOME` / `$CODEX_HOME` locations.
     pub fn with_default_platform_roots(
         vault_dir: PathBuf,
         project_dir: PathBuf,
@@ -51,9 +52,10 @@ impl WebConfig {
         open_browser: bool,
     ) -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from);
+        let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
         let xdg_data = std::env::var("XDG_DATA_HOME").ok();
         let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-        let claude_root = home.as_ref().map(|h| h.join(".claude"));
+        let claude_root = default_claude_root(home.as_deref(), claude_config_dir.as_deref());
         let agy_root = home
             .as_ref()
             .map(|h| h.join(".gemini").join("antigravity-cli"));

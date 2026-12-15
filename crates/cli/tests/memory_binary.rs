@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn binary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_agent-manager"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-manager"));
+    cmd.env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME");
+    cmd
 }
 
 fn setup_fake_bins(root: &Path) -> PathBuf {

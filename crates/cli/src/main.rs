@@ -5,8 +5,9 @@ use agent_manager::tmux_status;
 use monitor::auto_discovery;
 use monitor::cpu::process_cpu_time;
 use monitor::discovery::{
-    ChosenSession, FollowTracker, SourceChoice, WaitFilter, resolve_all_sources, resolve_with_root,
-    try_resolve_waiting_sources, try_resolve_waiting_with_root,
+    ChosenSession, FollowTracker, SourceChoice, WaitFilter, default_claude_root,
+    resolve_all_sources, resolve_with_root, try_resolve_waiting_sources,
+    try_resolve_waiting_with_root,
 };
 use monitor::headless;
 use monitor::nodes_codex::default_codex_root;
@@ -162,9 +163,47 @@ fn run() -> Result<u8, Failure> {
     }
 }
 
+struct DefaultRoots {
+    home: Option<PathBuf>,
+    claude: Option<PathBuf>,
+    antigravity: Option<PathBuf>,
+    opencode: Option<PathBuf>,
+    codex: Option<PathBuf>,
+}
+
+impl DefaultRoots {
+    fn from_env() -> Self {
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+        let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+        let claude = default_claude_root(home.as_deref(), claude_config_dir.as_deref());
+        let antigravity = home
+            .as_ref()
+            .map(|h| h.join(".gemini").join("antigravity-cli"));
+        let opencode = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
+        let codex = default_codex_root(home.as_deref(), codex_home.as_deref());
+        Self {
+            home,
+            claude,
+            antigravity,
+            opencode,
+            codex,
+        }
+    }
+
+    fn has_any_discovery_root(&self) -> bool {
+        self.home.is_some()
+            || self.claude.is_some()
+            || self.opencode.is_some()
+            || self.codex.is_some()
+    }
+}
+
 fn choose(target: &Target) -> Result<ChosenSession, Failure> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+    let roots = DefaultRoots::from_env();
     if target.auto {
         let target_dir = target
             .request
@@ -179,26 +218,22 @@ fn choose(target: &Target) -> Result<ChosenSession, Failure> {
                 root,
                 target.source,
                 target_dir,
-                home.as_deref(),
+                roots.home.as_deref(),
                 SystemTime::now(),
                 staleness,
             )
         } else {
-            let home =
-                home.ok_or_else(|| Failure::Execution("HOME not set; use --root".to_owned()))?;
-            let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-            let claude_root = home.join(".claude");
-            let agy_root = home.join(".gemini").join("antigravity-cli");
-            let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home));
-            let codex_root = default_codex_root(Some(&home), codex_home.as_deref());
+            if !roots.has_any_discovery_root() {
+                return Err(Failure::Execution("HOME not set; use --root".to_owned()));
+            }
             auto_discovery::detect_all_sources(
-                Some(&claude_root),
-                Some(&agy_root),
-                opencode_root.as_deref(),
-                codex_root.as_deref(),
+                roots.claude.as_deref(),
+                roots.antigravity.as_deref(),
+                roots.opencode.as_deref(),
+                roots.codex.as_deref(),
                 target.source,
                 target_dir,
-                Some(&home),
+                roots.home.as_deref(),
                 SystemTime::now(),
                 staleness,
             )
@@ -210,33 +245,25 @@ fn choose(target: &Target) -> Result<ChosenSession, Failure> {
         return resolve_with_root(root, target.source, &target.request)
             .map_err(|e| Failure::Execution(e.to_string()));
     }
-    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
     if target.request.file.is_some() {
-        let agy_root = home
-            .as_ref()
-            .map(|h| h.join(".gemini").join("antigravity-cli"));
-        let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
-        let codex_root = default_codex_root(home.as_deref(), codex_home.as_deref());
         return resolve_all_sources(
             None,
-            agy_root.as_deref(),
-            opencode_root.as_deref(),
-            codex_root.as_deref(),
+            roots.antigravity.as_deref(),
+            roots.opencode.as_deref(),
+            roots.codex.as_deref(),
             target.source,
             &target.request,
         )
         .map_err(|e| Failure::Execution(e.to_string()));
     }
-    let home = home.ok_or_else(|| Failure::Execution("HOME not set; use --root".to_owned()))?;
-    let claude_root = home.join(".claude");
-    let agy_root = home.join(".gemini").join("antigravity-cli");
-    let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home));
-    let codex_root = default_codex_root(Some(&home), codex_home.as_deref());
+    if !roots.has_any_discovery_root() {
+        return Err(Failure::Execution("HOME not set; use --root".to_owned()));
+    }
     resolve_all_sources(
-        Some(&claude_root),
-        Some(&agy_root),
-        opencode_root.as_deref(),
-        codex_root.as_deref(),
+        roots.claude.as_deref(),
+        roots.antigravity.as_deref(),
+        roots.opencode.as_deref(),
+        roots.codex.as_deref(),
         target.source,
         &target.request,
     )
@@ -261,40 +288,31 @@ fn try_choose_waiting(
     target: &Target,
     filter: &WaitFilter,
 ) -> Result<Option<ChosenSession>, Failure> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
-    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
     if let Some(root) = &target.root {
         return try_resolve_waiting_with_root(root, target.source, &target.request, filter)
             .map_err(|e| Failure::Execution(e.to_string()));
     }
+    let roots = DefaultRoots::from_env();
     if target.request.file.is_some() {
-        let agy_root = home
-            .as_ref()
-            .map(|h| h.join(".gemini").join("antigravity-cli"));
-        let opencode_root = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
-        let codex_root = default_codex_root(home.as_deref(), codex_home.as_deref());
         return try_resolve_waiting_sources(
             None,
-            agy_root.as_deref(),
-            opencode_root.as_deref(),
-            codex_root.as_deref(),
+            roots.antigravity.as_deref(),
+            roots.opencode.as_deref(),
+            roots.codex.as_deref(),
             target.source,
             &target.request,
             filter,
         )
         .map_err(|e| Failure::Execution(e.to_string()));
     }
-    let home = home.ok_or_else(|| Failure::Execution("HOME not set; use --root".to_owned()))?;
-    let claude_root = home.join(".claude");
-    let agy_root = home.join(".gemini").join("antigravity-cli");
-    let opencode_root = default_opencode_root(xdg_data_home.as_deref(), Some(&home));
-    let codex_root = default_codex_root(Some(&home), codex_home.as_deref());
+    if !roots.has_any_discovery_root() {
+        return Err(Failure::Execution("HOME not set; use --root".to_owned()));
+    }
     try_resolve_waiting_sources(
-        Some(&claude_root),
-        Some(&agy_root),
-        opencode_root.as_deref(),
-        codex_root.as_deref(),
+        roots.claude.as_deref(),
+        roots.antigravity.as_deref(),
+        roots.opencode.as_deref(),
+        roots.codex.as_deref(),
         target.source,
         &target.request,
         filter,
@@ -381,19 +399,15 @@ fn build_follow_tracker(
                 ),
             }
         } else {
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
-            let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-            let claude = home.as_ref().map(|h| h.join(".claude"));
-            let agy = home
-                .as_ref()
-                .map(|h| h.join(".gemini").join("antigravity-cli"));
-            let opencode = default_opencode_root(xdg_data_home.as_deref(), home.as_deref());
-            let codex = default_codex_root(home.as_deref(), codex_home.as_deref());
-            if claude.is_none() && agy.is_none() && opencode.is_none() && codex.is_none() {
+            let roots = DefaultRoots::from_env();
+            if roots.claude.is_none()
+                && roots.antigravity.is_none()
+                && roots.opencode.is_none()
+                && roots.codex.is_none()
+            {
                 return None;
             }
-            (claude, agy, opencode, codex)
+            (roots.claude, roots.antigravity, roots.opencode, roots.codex)
         };
     let project_dir = target
         .request

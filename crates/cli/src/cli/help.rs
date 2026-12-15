@@ -38,7 +38,7 @@ Target options:\n\
 \x20 --file PATH     .jsonl transcript or opencode.db to observe\n\
 \x20 --session ID    session identifier\n\
 \x20 --project DIR   working path of the project (its most recent session)\n\
-\x20 --root DIR      data directory (default: $HOME/.claude, $HOME/.gemini/antigravity-cli, $HOME/.local/share/opencode, $HOME/.codex); only read\n";
+\x20 --root DIR      data directory (default: $CLAUDE_CONFIG_DIR or $HOME/.claude, $HOME/.gemini/antigravity-cli, $HOME/.local/share/opencode, $CODEX_HOME or $HOME/.codex); only read\n";
 
 const HELP_HEADLESS_AND_SHORTCUTS: &str = "\
 Headless mode (no panel; prints a summary per round and the CPU measurement):\n\
@@ -128,9 +128,9 @@ pub fn install_help_text() -> String {
          {INSTALL_USAGE}\n\
          \n\
          Target files (merged safely without overwriting unrelated settings):\n\
-         \x20 claude    ~/.claude.json (mcpServers.agent-memory)\n\
-         \x20           + ~/.claude/settings.json (permissions.allow + passive SessionStart/UserPromptSubmit/PostToolUse/Stop/PreCompact/SessionEnd hooks)\n\
-         \x20           + ~/.claude/CLAUDE.md\n\
+         \x20 claude    ~/.claude.json or $CLAUDE_CONFIG_DIR/.claude.json (mcpServers.agent-memory)\n\
+         \x20           + ~/.claude/settings.json or $CLAUDE_CONFIG_DIR/settings.json (permissions.allow + passive SessionStart/UserPromptSubmit/PostToolUse/Stop/PreCompact/SessionEnd hooks)\n\
+         \x20           + ~/.claude/CLAUDE.md or $CLAUDE_CONFIG_DIR/CLAUDE.md\n\
          \x20 agy       ~/.gemini/config/mcp_config.json (mcpServers.agent-memory)\n\
          \x20           + ~/.gemini/antigravity-cli/settings.json (permissions.allow += mcp(agent-memory/*))\n\
          \x20           + ~/.gemini/config/plugins/agent-memory/{{plugin.json,hooks.json,rules/AGENTS.md}}\n\

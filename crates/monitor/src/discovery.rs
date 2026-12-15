@@ -24,6 +24,18 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Default Claude Code data root: `$CLAUDE_CONFIG_DIR` when set and non-empty,
+/// else `$HOME/.claude`.
+pub fn default_claude_root(
+    home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = claude_config_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir.to_path_buf());
+    }
+    home.map(|h| h.join(".claude"))
+}
+
 /// Converts a working path into Claude Code's project directory name:
 /// every non-alphanumeric (Unicode) character becomes `-`, one per character.
 pub fn project_dir_name(path: &str) -> String {
@@ -1100,12 +1112,23 @@ fn antigravity_first_turn_created_at_ms(transcript: &Path) -> Option<i64> {
         .map(|d| d.with_timezone(&Utc).timestamp_millis())
 }
 
+/// Maximum number of lines inspected near the top of a Claude Code JSONL
+/// transcript to locate its first RFC3339 `"timestamp"`. Recent Claude Code
+/// versions write several metadata header lines (`mode`, `permission-mode`,
+/// `session-owner`, `atis-latch`, `api-request-route`, `file-history-snapshot`,
+/// etc.) before the first timestamped `user` record.
+const CLAUDE_TIMESTAMP_PEEK_LINES: usize = 64;
+
 /// Parses the first RFC3339 `"timestamp"` (epoch ms) near the top of a Claude
 /// Code JSONL transcript, if present.
 fn claude_first_timestamp_ms(transcript: &Path) -> Option<i64> {
     let file = File::open(transcript).ok()?;
     let reader = BufReader::new(file);
-    for line in reader.lines().take(8).map_while(Result::ok) {
+    for line in reader
+        .lines()
+        .take(CLAUDE_TIMESTAMP_PEEK_LINES)
+        .map_while(Result::ok)
+    {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

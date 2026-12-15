@@ -95,6 +95,7 @@ pub struct InstallMemoryOptions {
     pub dry_run: bool,
     pub home_dir: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 /// Options for `uninstall_memory`.
@@ -107,6 +108,7 @@ pub struct UninstallMemoryOptions {
     pub dry_run: bool,
     pub home_dir: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 /// Outcome of a planned or applied file modification.
@@ -138,14 +140,45 @@ pub struct FileChange {
     pub detail: String,
 }
 
+fn non_empty_path(path: Option<&Path>) -> Option<&Path> {
+    path.filter(|p| !p.as_os_str().is_empty())
+}
+
+fn claude_mcp_config_path(home_dir: &Path, claude_config_dir: Option<&Path>) -> PathBuf {
+    if let Some(dir) = non_empty_path(claude_config_dir) {
+        dir.join(".claude.json")
+    } else {
+        home_dir.join(".claude.json")
+    }
+}
+
+fn claude_data_dir(home_dir: &Path, claude_config_dir: Option<&Path>) -> PathBuf {
+    if let Some(dir) = non_empty_path(claude_config_dir) {
+        dir.to_path_buf()
+    } else {
+        home_dir.join(".claude")
+    }
+}
+
 /// Returns the user-level MCP configuration file path for `agent`.
 pub fn agent_mcp_config_path(
     agent: InstallAgent,
     home_dir: &Path,
     xdg_config_home: Option<&Path>,
 ) -> PathBuf {
+    agent_mcp_config_path_with_claude_dir(agent, home_dir, xdg_config_home, None)
+}
+
+/// Returns the user-level MCP configuration file path for `agent`, respecting
+/// `CLAUDE_CONFIG_DIR` when provided for Claude Code (`$CLAUDE_CONFIG_DIR/.claude.json`).
+pub fn agent_mcp_config_path_with_claude_dir(
+    agent: InstallAgent,
+    home_dir: &Path,
+    xdg_config_home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+) -> PathBuf {
     match agent {
-        InstallAgent::Claude => home_dir.join(".claude.json"),
+        InstallAgent::Claude => claude_mcp_config_path(home_dir, claude_config_dir),
         InstallAgent::Antigravity => home_dir
             .join(".gemini")
             .join("config")
@@ -163,8 +196,17 @@ pub fn agent_permissions_path(
     home_dir: &Path,
     xdg_config_home: Option<&Path>,
 ) -> PathBuf {
+    agent_permissions_path_with_claude_dir(agent, home_dir, xdg_config_home, None)
+}
+
+fn agent_permissions_path_with_claude_dir(
+    agent: InstallAgent,
+    home_dir: &Path,
+    xdg_config_home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+) -> PathBuf {
     match agent {
-        InstallAgent::Claude => home_dir.join(".claude").join("settings.json"),
+        InstallAgent::Claude => claude_data_dir(home_dir, claude_config_dir).join("settings.json"),
         InstallAgent::Antigravity => home_dir
             .join(".gemini")
             .join("antigravity-cli")
@@ -182,8 +224,17 @@ pub fn agent_rules_path(
     home_dir: &Path,
     xdg_config_home: Option<&Path>,
 ) -> PathBuf {
+    agent_rules_path_with_claude_dir(agent, home_dir, xdg_config_home, None)
+}
+
+fn agent_rules_path_with_claude_dir(
+    agent: InstallAgent,
+    home_dir: &Path,
+    xdg_config_home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+) -> PathBuf {
     match agent {
-        InstallAgent::Claude => home_dir.join(".claude").join("CLAUDE.md"),
+        InstallAgent::Claude => claude_data_dir(home_dir, claude_config_dir).join("CLAUDE.md"),
         InstallAgent::Antigravity => agy_rules_plugin_dir(home_dir)
             .join("rules")
             .join("AGENTS.md"),
@@ -195,8 +246,18 @@ pub fn agent_rules_path(
 /// Returns the user-level lifecycle hooks configuration file path for `agent`,
 /// when the agent supports shell lifecycle hooks (`SessionStart` / `Stop` / etc.).
 pub fn agent_hooks_path(agent: InstallAgent, home_dir: &Path) -> Option<PathBuf> {
+    agent_hooks_path_with_claude_dir(agent, home_dir, None)
+}
+
+fn agent_hooks_path_with_claude_dir(
+    agent: InstallAgent,
+    home_dir: &Path,
+    claude_config_dir: Option<&Path>,
+) -> Option<PathBuf> {
     match agent {
-        InstallAgent::Claude => Some(home_dir.join(".claude").join("settings.json")),
+        InstallAgent::Claude => {
+            Some(claude_data_dir(home_dir, claude_config_dir).join("settings.json"))
+        }
         InstallAgent::Antigravity => Some(agy_rules_plugin_dir(home_dir).join("hooks.json")),
         InstallAgent::OpenCode => None,
         InstallAgent::Codex => Some(home_dir.join(".codex").join("hooks.json")),
@@ -226,10 +287,25 @@ pub fn is_agent_memory_installed(
     home_dir: Option<&Path>,
     xdg_config_home: Option<&Path>,
 ) -> bool {
-    let Some(home) = home_dir.filter(|p| !p.as_os_str().is_empty()) else {
-        return false;
+    is_agent_memory_installed_with_claude_dir(agent, home_dir, xdg_config_home, None)
+}
+
+/// Read-only check returning `true` when `agent-memory` is already registered in
+/// `agent`'s global MCP config file, honoring `CLAUDE_CONFIG_DIR` for Claude Code.
+pub fn is_agent_memory_installed_with_claude_dir(
+    agent: InstallAgent,
+    home_dir: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+) -> bool {
+    let path = if agent == InstallAgent::Claude && non_empty_path(claude_config_dir).is_some() {
+        claude_mcp_config_path(Path::new(""), claude_config_dir)
+    } else {
+        let Some(home) = home_dir.filter(|p| !p.as_os_str().is_empty()) else {
+            return false;
+        };
+        agent_mcp_config_path_with_claude_dir(agent, home, xdg_config_home, claude_config_dir)
     };
-    let path = agent_mcp_config_path(agent, home, xdg_config_home);
     let Ok(raw) = fs::read_to_string(&path) else {
         return false;
     };
@@ -283,7 +359,8 @@ fn install_mcp_and_permissions(
     xdg: Option<&Path>,
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
-    let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
+    let claude_dir = opts.claude_config_dir.as_deref();
+    let mcp_path = agent_mcp_config_path_with_claude_dir(agent, &opts.home_dir, xdg, claude_dir);
     let (container_key, entry) = build_mcp_entry(agent, &opts.bin_path, opts.vault_dir.as_deref());
     match agent {
         InstallAgent::OpenCode => {
@@ -313,7 +390,8 @@ fn install_mcp_and_permissions(
             )?);
 
             if opts.include_permissions {
-                let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
+                let perms_path =
+                    agent_permissions_path_with_claude_dir(agent, &opts.home_dir, xdg, claude_dir);
                 let rule = allow_rule_for_agent(agent);
                 changes.push(apply_permissions_allow_upsert(
                     agent,
@@ -333,9 +411,11 @@ fn install_agent_rules(
     xdg: Option<&Path>,
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
+    let claude_dir = opts.claude_config_dir.as_deref();
     match agent {
         InstallAgent::Claude | InstallAgent::OpenCode | InstallAgent::Codex => {
-            let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
+            let rules_path =
+                agent_rules_path_with_claude_dir(agent, &opts.home_dir, xdg, claude_dir);
             changes.push(apply_managed_markdown_upsert(
                 agent,
                 &rules_path,
@@ -364,7 +444,9 @@ fn install_agent_hooks(
     opts: &InstallMemoryOptions,
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
-    let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) else {
+    let Some(hooks_path) =
+        agent_hooks_path_with_claude_dir(agent, &opts.home_dir, opts.claude_config_dir.as_deref())
+    else {
         return Ok(());
     };
     match agent {
@@ -463,7 +545,8 @@ fn uninstall_mcp_and_permissions(
     xdg: Option<&Path>,
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
-    let mcp_path = agent_mcp_config_path(agent, &opts.home_dir, xdg);
+    let claude_dir = opts.claude_config_dir.as_deref();
+    let mcp_path = agent_mcp_config_path_with_claude_dir(agent, &opts.home_dir, xdg, claude_dir);
     match agent {
         InstallAgent::OpenCode => {
             changes.push(apply_opencode_config_remove(
@@ -485,7 +568,8 @@ fn uninstall_mcp_and_permissions(
             )?);
 
             if opts.include_permissions {
-                let perms_path = agent_permissions_path(agent, &opts.home_dir, xdg);
+                let perms_path =
+                    agent_permissions_path_with_claude_dir(agent, &opts.home_dir, xdg, claude_dir);
                 let rule = allow_rule_for_agent(agent);
                 changes.push(apply_permissions_allow_remove(
                     agent,
@@ -504,7 +588,9 @@ fn uninstall_agent_hooks(
     opts: &UninstallMemoryOptions,
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
-    let Some(hooks_path) = agent_hooks_path(agent, &opts.home_dir) else {
+    let Some(hooks_path) =
+        agent_hooks_path_with_claude_dir(agent, &opts.home_dir, opts.claude_config_dir.as_deref())
+    else {
         return Ok(());
     };
     match agent {
@@ -546,9 +632,11 @@ fn uninstall_agent_rules(
     xdg: Option<&Path>,
     changes: &mut Vec<FileChange>,
 ) -> Result<(), String> {
+    let claude_dir = opts.claude_config_dir.as_deref();
     match agent {
         InstallAgent::Claude | InstallAgent::OpenCode | InstallAgent::Codex => {
-            let rules_path = agent_rules_path(agent, &opts.home_dir, xdg);
+            let rules_path =
+                agent_rules_path_with_claude_dir(agent, &opts.home_dir, xdg, claude_dir);
             changes.push(apply_managed_markdown_remove(
                 agent,
                 &rules_path,

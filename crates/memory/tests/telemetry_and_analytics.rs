@@ -85,6 +85,7 @@ fn bundles_pass_explicit_agent_labels() {
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap();
     let agy_cfg: Value = serde_json::from_str(

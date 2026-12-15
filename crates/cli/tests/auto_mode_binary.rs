@@ -10,7 +10,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 fn binary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_agent-manager"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-manager"));
+    cmd.env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME");
+    cmd
 }
 
 fn set_mtime(path: &Path, time: SystemTime) {
@@ -451,5 +453,122 @@ fn auto_without_matching_sessions_exits_with_code_one_and_reports_searched_paths
     assert!(
         stderr.contains(".claude") && stderr.contains("antigravity-cli"),
         "expected searched paths in stderr, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn claude_config_dir_overrides_home_dot_claude_across_discovery_modes() {
+    let tmp = TempDir::new();
+    let home = tmp.path().join("home");
+    let project = home.join("work/pravaler");
+    fs::create_dir_all(&project).expect("create project");
+
+    let default_claude = home.join(".claude");
+    let profile_claude = home.join(".claude-pravaler");
+    let now = SystemTime::now();
+
+    write_claude_session(
+        &default_claude,
+        &project,
+        "11111111-1111-4111-8111-111111111111",
+        1111,
+        false,
+        now,
+    );
+    write_claude_session(
+        &profile_claude,
+        &project,
+        "22222222-2222-4222-8222-222222222222",
+        4321,
+        true,
+        now,
+    );
+
+    // 1. `--auto` with CLAUDE_CONFIG_DIR selects the profile session, ignoring `$HOME/.claude`.
+    let auto_out = binary()
+        .args([
+            "--auto",
+            "--headless",
+            "--duration",
+            "0.1",
+            "--interval",
+            "50",
+        ])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", &profile_claude)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run --auto with CLAUDE_CONFIG_DIR");
+    assert_eq!(
+        auto_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&auto_out.stderr)
+    );
+    let auto_stdout = String::from_utf8_lossy(&auto_out.stdout);
+    assert!(
+        auto_stdout.contains("tokens input=4321 "),
+        "expected profile session (input=4321), got:\n{auto_stdout}"
+    );
+
+    // 2. Explicit `--source claude --session <id>` resolves inside CLAUDE_CONFIG_DIR.
+    let session_out = binary()
+        .args([
+            "--source",
+            "claude",
+            "--session",
+            "22222222-2222-4222-8222-222222222222",
+            "--headless",
+            "--duration",
+            "0.1",
+            "--interval",
+            "50",
+        ])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", &profile_claude)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run --session with CLAUDE_CONFIG_DIR");
+    assert_eq!(
+        session_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&session_out.stderr)
+    );
+    let session_stdout = String::from_utf8_lossy(&session_out.stdout);
+    assert!(
+        session_stdout.contains("tokens input=4321 "),
+        "expected profile session (input=4321), got:\n{session_stdout}"
+    );
+
+    // 3. `tmux-status` honors CLAUDE_CONFIG_DIR too.
+    let status_out = binary()
+        .args([
+            "tmux-status",
+            "--source",
+            "claude",
+            "--color",
+            "none",
+            "--no-memory",
+            "--project",
+        ])
+        .arg(&project)
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", &profile_claude)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run tmux-status with CLAUDE_CONFIG_DIR");
+    assert_eq!(
+        status_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_stdout = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_stdout.contains("claude ◉") && status_stdout.contains("4.3k tok"),
+        "expected busy profile claude session in tmux-status, got: {status_stdout:?}"
     );
 }

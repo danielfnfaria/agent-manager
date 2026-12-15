@@ -8,10 +8,10 @@ use memory::{
     SearchScope, SessionCheckpoint, UninstallMemoryOptions, WritePageInput, agent_hooks_path,
     agent_mcp_config_path, agent_permissions_path, agent_rules_path, build_claude_mcp_json,
     build_opencode_config_json, detect_durable_preference, extract_prompt_search_query,
-    install_memory, is_agent_memory_installed, is_reload_context_trigger, list_checkpoints,
-    read_session_checkpoint, redact_sensitive, resolve_project_id, run_hook_capture,
-    run_hook_prompt, run_hook_session_start, run_hook_tool_use, run_stdio, uninstall_memory,
-    write_checkpoint,
+    install_memory, is_agent_memory_installed, is_agent_memory_installed_with_claude_dir,
+    is_reload_context_trigger, list_checkpoints, read_session_checkpoint, redact_sensitive,
+    resolve_project_id, run_hook_capture, run_hook_prompt, run_hook_session_start,
+    run_hook_tool_use, run_stdio, uninstall_memory, write_checkpoint,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -211,6 +211,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         dry_run: true,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(!dry_changes.is_empty());
@@ -234,6 +235,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(changes.iter().any(|c| c.kind == FileChangeKind::Updated));
@@ -337,6 +339,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(second.iter().all(|c| c.kind == FileChangeKind::Unchanged));
@@ -373,6 +376,7 @@ fn install_and_uninstall_memory_all_agents_safe_merge_and_idempotency() {
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(
@@ -462,6 +466,7 @@ fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(!agent_permissions_path(InstallAgent::Claude, &home, Some(&xdg_cfg)).exists());
@@ -486,6 +491,7 @@ fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: Some(xdg_cfg.clone()),
+        claude_config_dir: None,
     })
     .unwrap();
     let oc_val: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
@@ -503,6 +509,7 @@ fn install_memory_handles_no_permissions_and_opencode_shorthand_permission() {
         dry_run: false,
         home_dir: home,
         xdg_config_home: Some(xdg_cfg),
+        claude_config_dir: None,
     })
     .unwrap();
     let oc_val: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
@@ -528,6 +535,7 @@ fn install_memory_refuses_to_overwrite_malformed_json() {
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap_err();
     assert!(err.contains("failed to parse existing JSON"), "{err}");
@@ -550,6 +558,7 @@ fn install_memory_refuses_to_overwrite_malformed_json() {
         dry_run: false,
         home_dir: home,
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap_err();
     assert!(err.contains("failed to parse existing JSON"), "{err}");
@@ -1215,6 +1224,7 @@ fn install_and_uninstall_hooks_preserve_existing_user_hooks_in_claude_settings()
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap();
 
@@ -1245,6 +1255,7 @@ fn install_and_uninstall_hooks_preserve_existing_user_hooks_in_claude_settings()
         dry_run: false,
         home_dir: home,
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap();
 
@@ -1744,6 +1755,7 @@ fn install_uninstall_and_hooks_for_codex_preserve_user_toml_and_capture_rollout(
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(
@@ -1785,6 +1797,7 @@ fn install_uninstall_and_hooks_for_codex_preserve_user_toml_and_capture_rollout(
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(second.iter().all(|c| c.kind == FileChangeKind::Unchanged));
@@ -1901,6 +1914,7 @@ fn install_uninstall_and_hooks_for_codex_preserve_user_toml_and_capture_rollout(
         dry_run: false,
         home_dir: home.clone(),
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap();
     assert!(!is_agent_memory_installed(
@@ -1934,6 +1948,7 @@ fn install_uninstall_and_hooks_for_codex_preserve_user_toml_and_capture_rollout(
         dry_run: false,
         home_dir: home,
         xdg_config_home: None,
+        claude_config_dir: None,
     })
     .unwrap_err();
     assert!(err.contains("failed to parse existing TOML"), "{err}");
@@ -2085,4 +2100,72 @@ fn mcp_feedback_pinned_and_session_start_cold_checkpoint_cleanup() {
     assert!(!brief_ctx.contains("Ancient task"), "{brief_ctx}");
     assert!(read_session_checkpoint(&vault, &project_id, "old-sess-01").is_none());
     assert!(read_session_checkpoint(&vault, &project_id, "fresh-sess-02").is_some());
+}
+
+#[test]
+fn claude_install_and_uninstall_respect_claude_config_dir() {
+    let tmp = TempDir::new("claude-config-dir-install");
+    let home = tmp.path().join("home");
+    let profile = tmp.path().join("claude-profile");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&profile).unwrap();
+
+    assert!(!is_agent_memory_installed_with_claude_dir(
+        InstallAgent::Claude,
+        Some(&home),
+        None,
+        Some(&profile),
+    ));
+
+    let changes = install_memory(&InstallMemoryOptions {
+        agents: vec![InstallAgent::Claude],
+        bin_path: PathBuf::from("/usr/local/bin/agent-manager"),
+        vault_dir: None,
+        include_rules: true,
+        include_permissions: true,
+        include_hooks: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: None,
+        claude_config_dir: Some(profile.clone()),
+    })
+    .unwrap();
+    assert!(!changes.is_empty());
+
+    // Writes strictly to the profile dir, leaving `$HOME/.claude.json` and `$HOME/.claude` untouched.
+    assert!(profile.join(".claude.json").is_file());
+    assert!(profile.join("settings.json").is_file());
+    assert!(profile.join("CLAUDE.md").is_file());
+    assert!(!home.join(".claude.json").exists());
+    assert!(!home.join(".claude").exists());
+
+    assert!(is_agent_memory_installed_with_claude_dir(
+        InstallAgent::Claude,
+        Some(&home),
+        None,
+        Some(&profile),
+    ));
+    assert!(!is_agent_memory_installed(
+        InstallAgent::Claude,
+        Some(&home),
+        None,
+    ));
+
+    uninstall_memory(&UninstallMemoryOptions {
+        agents: vec![InstallAgent::Claude],
+        include_rules: true,
+        include_permissions: true,
+        include_hooks: true,
+        dry_run: false,
+        home_dir: home.clone(),
+        xdg_config_home: None,
+        claude_config_dir: Some(profile.clone()),
+    })
+    .unwrap();
+    assert!(!is_agent_memory_installed_with_claude_dir(
+        InstallAgent::Claude,
+        Some(&home),
+        None,
+        Some(&profile),
+    ));
 }

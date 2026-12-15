@@ -270,3 +270,97 @@ fn error_nonexistent_explicit_target_without_falling_back_to_another_session() {
     .unwrap_err();
     assert!(matches!(e, DiscoveryError::TargetNotFound { .. }));
 }
+
+#[test]
+fn default_claude_root_prefers_claude_config_dir_over_home() {
+    use monitor::discovery::default_claude_root;
+    use std::path::Path;
+
+    let home = Path::new("/Users/dev");
+    let custom = Path::new("/Users/dev/.claude-work");
+
+    assert_eq!(
+        default_claude_root(Some(home), Some(custom)),
+        Some(custom.to_path_buf())
+    );
+    assert_eq!(
+        default_claude_root(None, Some(custom)),
+        Some(custom.to_path_buf())
+    );
+    assert_eq!(
+        default_claude_root(Some(home), Some(Path::new(""))),
+        Some(home.join(".claude"))
+    );
+    assert_eq!(
+        default_claude_root(Some(home), None),
+        Some(home.join(".claude"))
+    );
+    assert_eq!(default_claude_root(None, None), None);
+}
+
+#[test]
+fn wait_new_claude_finds_timestamp_past_metadata_header_lines() {
+    use monitor::discovery::{SourceChoice, WaitFilter, try_resolve_waiting_sources};
+    use std::collections::HashSet;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let tmp = TempDir::new();
+    let claude_root = tmp.path().join("claude-profile");
+    let project = tmp.path().join("repo");
+    fs::create_dir_all(&project).unwrap();
+    let encoded = project_dir_name(&project.to_string_lossy());
+    let proj_dir = claude_root.join("projects").join(&encoded);
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // Old session excluded by snapshot + timestamp far in the past (even with 12 header lines).
+    let old_path = proj_dir.join("old-session.jsonl");
+    let mut old_lines: Vec<String> = (0..12)
+        .map(|i| format!(r#"{{"type":"mode","seq":{i},"sessionId":"old-session"}}"#))
+        .collect();
+    old_lines.push(
+        r#"{"type":"user","sessionId":"old-session","timestamp":"2020-01-01T00:00:00Z","message":{"role":"user","content":"old"}}"#
+            .to_owned(),
+    );
+    fs::write(&old_path, old_lines.join("\n") + "\n").unwrap();
+
+    // New session with 12 non-timestamped metadata header lines before the first `user` line.
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let new_path = proj_dir.join("new-session.jsonl");
+    let mut new_lines: Vec<String> = (0..12)
+        .map(|i| format!(r#"{{"type":"permission-mode","seq":{i},"sessionId":"new-session"}}"#))
+        .collect();
+    new_lines.push(
+        r#"{"type":"user","sessionId":"new-session","timestamp":"2099-01-01T00:00:00Z","message":{"role":"user","content":"fresh"}}"#
+            .to_owned(),
+    );
+    fs::write(&new_path, new_lines.join("\n") + "\n").unwrap();
+
+    let mut excludes = HashSet::new();
+    excludes.insert("unrelated-id".to_owned());
+    let filter = WaitFilter {
+        wait_new: true,
+        after_ms: Some(now_ms),
+        exclude_sessions: excludes,
+    };
+    let req = Request {
+        project: Some(project.clone()),
+        current_dir: project,
+        ..Request::default()
+    };
+
+    let found = try_resolve_waiting_sources(
+        Some(&claude_root),
+        None,
+        None,
+        None,
+        SourceChoice::Claude,
+        &req,
+        &filter,
+    )
+    .unwrap()
+    .expect("new session should be detected despite >8 metadata header lines");
+    assert_eq!(found.session.as_str(), "new-session");
+}

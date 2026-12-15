@@ -287,6 +287,7 @@ fn tmux_command_builders_use_env_exec_and_forward_env_safely() {
         home: Some("/tmp/custom-home".to_owned()),
         xdg_data_home: Some("/tmp/xdg-data".to_owned()),
         xdg_config_home: Some("/tmp/xdg-cfg".to_owned()),
+        ..ForwardedEnv::default()
     };
     let args = build_new_session_args(&NewSessionSpec {
         session_name: "am-claude-proj-1234",
@@ -703,6 +704,7 @@ fn adhoc_popup_and_display_popup_args_are_valid() {
         home: None,
         xdg_data_home: None,
         xdg_config_home: None,
+        ..ForwardedEnv::default()
     };
     let popup = build_display_popup_args(&DisplayPopupSpec {
         width: "85%",
@@ -1227,6 +1229,7 @@ fn agent_env_sync_preserves_caller_profile_and_unsets_stale_tmux_vars() {
         home: Some("/home/dev".to_owned()),
         xdg_data_home: None,
         xdg_config_home: None,
+        ..ForwardedEnv::default()
     };
     let sess_args = build_new_session_args(&NewSessionSpec {
         session_name: "am-agy-repo-1234",
@@ -1381,4 +1384,63 @@ fn agent_env_sync_respects_budget_and_redacts_secrets_in_dry_run_preview() {
     );
     assert!(!preview.contains("ghp_topsecret123"), "{preview}");
     assert!(!preview.contains("aws_secret_xyz"), "{preview}");
+}
+
+#[test]
+fn forwarded_env_and_monitor_args_preserve_claude_config_dir_and_codex_home() {
+    let env = ForwardedEnv {
+        home: Some("/Users/dev".to_owned()),
+        claude_config_dir: Some("/Users/dev/.claude-work".to_owned()),
+        codex_home: Some("/Users/dev/.codex-work".to_owned()),
+        ..ForwardedEnv::default()
+    };
+    assert!(env.emits_key("CLAUDE_CONFIG_DIR"));
+    assert!(env.emits_key("CODEX_HOME"));
+
+    let opts = base_opts(LaunchAgent::Claude);
+    let binding = SessionBinding::ExplicitSession("11111111-2222-4333-8444-555555555555".into());
+    let monitor_args = build_monitor_args_with_root(
+        &opts,
+        &binding,
+        Some(4242),
+        Some("%9"),
+        Some(Path::new("/Users/dev/.claude-work")),
+    );
+    let root_idx = monitor_args
+        .iter()
+        .position(|a| a == "--root")
+        .expect("expected --root in monitor_args");
+    assert_eq!(monitor_args[root_idx + 1], "/Users/dev/.claude-work");
+
+    let split = build_split_footer_args(
+        "%9",
+        12,
+        Path::new("/Users/dev/my-project"),
+        &env,
+        Path::new("/usr/local/bin/agent-manager"),
+        &monitor_args,
+    );
+    assert!(
+        split.contains(&"CLAUDE_CONFIG_DIR=/Users/dev/.claude-work".to_owned()),
+        "split={split:?}"
+    );
+    assert!(
+        split.contains(&"CODEX_HOME=/Users/dev/.codex-work".to_owned()),
+        "split={split:?}"
+    );
+
+    // Popup adaptation and session pinning must preserve `--root`.
+    let popup_args = adapt_monitor_args_for_popup(&monitor_args);
+    let popup_root = popup_args
+        .iter()
+        .position(|a| a == "--root")
+        .expect("popup must preserve --root");
+    assert_eq!(popup_args[popup_root + 1], "/Users/dev/.claude-work");
+
+    let pinned_args = pin_monitor_argv_to_session(&monitor_args, "new-session-id");
+    let pinned_root = pinned_args
+        .iter()
+        .position(|a| a == "--root")
+        .expect("pin_monitor_argv_to_session must preserve --root");
+    assert_eq!(pinned_args[pinned_root + 1], "/Users/dev/.claude-work");
 }

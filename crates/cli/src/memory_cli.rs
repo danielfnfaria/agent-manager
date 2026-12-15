@@ -248,6 +248,9 @@ pub fn run_install_memory(opts: &InstallMemoryCliOptions) -> Result<u8, String> 
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
+    let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let bin_path = resolve_install_bin_path(opts.bin_path.as_deref());
     let agents = if opts.agents.is_empty() {
         InstallAgent::ALL.to_vec()
@@ -265,6 +268,7 @@ pub fn run_install_memory(opts: &InstallMemoryCliOptions) -> Result<u8, String> 
         dry_run: opts.dry_run,
         home_dir,
         xdg_config_home,
+        claude_config_dir,
     })?;
 
     if opts.dry_run {
@@ -291,6 +295,9 @@ pub fn run_uninstall_memory(opts: &UninstallMemoryCliOptions) -> Result<u8, Stri
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
+    let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let agents = if opts.agents.is_empty() {
         InstallAgent::ALL.to_vec()
     } else {
@@ -305,6 +312,7 @@ pub fn run_uninstall_memory(opts: &UninstallMemoryCliOptions) -> Result<u8, Stri
         dry_run: opts.dry_run,
         home_dir,
         xdg_config_home,
+        claude_config_dir,
     })?;
 
     if opts.dry_run {

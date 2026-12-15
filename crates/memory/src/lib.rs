@@ -49,7 +49,8 @@ pub use install::{
     AGY_ALLOW_RULE, CLAUDE_ALLOW_RULE, FileChange, FileChangeKind, InstallAgent,
     InstallMemoryOptions, MANAGED_RULES_END, MANAGED_RULES_START, MCP_SERVER_KEY,
     OPENCODE_PERMISSION_KEY, UninstallMemoryOptions, agent_hooks_path, agent_mcp_config_path,
-    agent_permissions_path, agent_rules_path, install_memory, is_agent_memory_installed,
+    agent_mcp_config_path_with_claude_dir, agent_permissions_path, agent_rules_path,
+    install_memory, is_agent_memory_installed, is_agent_memory_installed_with_claude_dir,
     remove_managed_markdown_block, uninstall_memory, upsert_managed_markdown_block,
 };
 pub use mcp::{McpServerConfig, run_stdio};
