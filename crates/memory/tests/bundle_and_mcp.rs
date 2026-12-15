@@ -102,12 +102,16 @@ fn claude_and_opencode_ephemeral_bundles() {
     assert_eq!(oc_cmd[2], "mcp");
     assert!(!oc_cmd.iter().any(|v| v == "--vault"));
 
-    // 3. Routing instructions mention lazy-loaded call_mcp_tool and project_dir.
+    // 3. Routing instructions mention lazy-loaded call_mcp_tool, project_dir,
+    // and skipping duplicate memory_brief when SessionStart already injected it.
     assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("MANDATORY FIRST STEP"));
     assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("agent-memory"));
     assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("call_mcp_tool"));
     assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("project_dir"));
     assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("memory_brief"));
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("# Memory Brief"));
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("SessionStart"));
+    assert!(MEMORY_ROUTING_INSTRUCTIONS.contains("skip the duplicate `memory_brief` call"));
 }
 
 #[test]
