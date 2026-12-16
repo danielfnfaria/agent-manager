@@ -1,5 +1,5 @@
 {
-  "agentType": "geral",
+  "agentType": "general",
   "isBuiltIn": false,
   "launchedWithDefaults": true,
   "description": "demo subagent task",

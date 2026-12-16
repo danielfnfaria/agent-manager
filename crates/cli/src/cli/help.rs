@@ -31,7 +31,7 @@ Subcommands:\n\
 \x20                        pane/session profile (bound to prefix + t by launch; detach keeps jobs running)\n\
 \x20 tmux-open [OPTIONS]    open a clicked or cursor-selected .md/.markdown link in a glow popup\n\
 \x20                        (bound to Ctrl+Click and copy-mode-vi `o` by launch)\n\
-\x20 tmux-status [OPTIONS]  print a compact Fluxo B agent flow widget for tmux status-right\n\
+\x20 tmux-status [OPTIONS]  print a compact agent flow widget for tmux status-right\n\
 \x20                        (enabled automatically by launch; toggle status bar with prefix + b)\n\
 \n\
 TARGET (optional): path of a .jsonl transcript / opencode.db, or a session identifier.\n\
@@ -384,7 +384,7 @@ pub fn tmux_open_help_text() -> String {
 
 pub fn tmux_status_help_text() -> String {
     format!(
-        "agent-manager tmux-status: print a compact, read-only Fluxo B agent flow,\n\
+        "agent-manager tmux-status: print a compact, read-only agent flow,\n\
          session token count, and curated memory status widget for the tmux status bar\n\
          (e.g. `agy ◉┈●●○ · 42.3k tok │ mem ✓ · ↓3 ↑1 · 15 notes ⚑1`),\n\
          printing nothing when no session exists for the target project.\n\

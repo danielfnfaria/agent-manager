@@ -1,28 +1,28 @@
-## 1. Nome da cor no domínio
+## 1. Color name in domain
 
-- [x] 1.1 Em `domain/src/event.rs`, acrescentar `SessionColor::NAMES` e `name()`. Verificar com teste de ida e volta: todo nome da lista vira variante conhecida e volta ao mesmo nome, e toda variante conhecida tem o nome dentro da lista, na ordem do enum (um `match` exaustivo quebra a compilação se uma variante nova ficar de fora).
+- [x] 1.1 In `domain/src/event.rs`, add `SessionColor::NAMES` and `name()`. Verify with a round-trip test: every name in the list parses to a known variant and returns the same name, and every known variant has its name in the list in enum order (an exhaustive `match` breaks compilation if a new variant is left out).
 
-## 2. Console puro
+## 2. Pure console
 
-- [x] 2.1 Criar `app/src/tui/console.rs` com o redutor puro `step(console, tecla, ctrl)`: abrir, digitar, apagar por **grapheme**, fechar e executar. `Ctrl+C` sai de dentro do console; `Esc`, `Enter` com linha vazia e `Backspace` com linha vazia fecham; teto de 80 graphemes na entrada; qualquer tecla digitada limpa a mensagem da tentativa anterior. Verificar com teste de cada tecla de fechamento, do teto, e de apagar caractere multi-byte.
-- [x] 2.2 Parsing de `color`: nome válido, `default`, `auto`, sem argumento, nome recusado e comando desconhecido. A recusa mantém o console aberto **com o texto digitado preservado**, para o usuário corrigir em vez de redigitar. Um nome fora da lista é recusado aqui e SHALL NOT virar `Unknown` — `Unknown` existe para o que o transcript trouxe, não para erro de digitação. Verificar com tabela de entrada e efeito, e com teste de que a lista de nomes da mensagem de uso vem de `SessionColor::NAMES`, não de literal copiado.
+- [x] 2.1 Create `app/src/tui/console.rs` with the pure reducer `step(console, key, ctrl)`: open, type, delete by **grapheme**, close, and execute. `Ctrl+C` exits from inside the console; `Esc`, `Enter` on an empty line, and `Backspace` on an empty line close it; input capped at 80 graphemes; any typed key clears the message from the previous attempt. Verify with tests for each closing key, the cap, and deleting a multi-byte character.
+- [x] 2.2 Parse `color`: valid name, `default`, `auto`, missing argument, rejected name, and unknown command. Rejection keeps the console open **with the typed text preserved**, so the user can fix it instead of retyping. A name outside the list is rejected here and SHALL NOT become `Unknown` — `Unknown` exists for what the transcript brought, not for typos. Verify with an input/effect table, and with a test that the name list in the usage message comes from `SessionColor::NAMES`, not a copied literal.
 
-## 3. Teclado e terminal
+## 3. Keyboard and terminal
 
-- [x] 3.1 Em `app/src/tui/keys.rs`, acrescentar `/` (`Action::OpenConsole`), `Key::Enter`, `Key::Backspace` e a linha na ajuda. Verificar com o teste que amarra ajuda e redutor, e ajustando o teste de texto livre para pular `/` sem afrouxar o que ele garante.
-- [x] 3.2 Em `app/src/tui/terminal.rs`, traduzir `KeyCode::Enter` e `KeyCode::Backspace`. Verificar com teste de unidade da tradução.
+- [x] 3.1 In `app/src/tui/keys.rs`, add `/` (`Action::OpenConsole`), `Key::Enter`, `Key::Backspace`, and the help line. Verify with the test that binds help and reducer together, and adjust the free-text test to skip `/` without weakening what it guarantees.
+- [x] 3.2 In `app/src/tui/terminal.rs`, translate `KeyCode::Enter` and `KeyCode::Backspace`. Verify with a translation unit test.
 
-## 4. Cor efetiva e desenho
+## 4. Effective color and rendering
 
-- [x] 4.1 Em `app/src/tui/layout.rs`, levar a cor efetiva ao instantâneo com a precedência em **um único lugar** (`with_color_override`, documentando que `Some(Default)` é escolha de voltar ao tema e não é o mesmo que `None`, que é seguir o transcript) e resolver `Role::Border` por ela via `Snapshot::color(role)`: moldura externa, régua do log e barra de rolagem acompanham juntas, para não ficar régua verde dentro de moldura rosa. Verificar com teste sobre o quadro **renderizado** (não só a struct): moldura e régua mudam juntas, e a precedência console > transcript > tema.
-- [x] 4.2 Desenhar a linha do console sobre a linha da barra de status e o campo de cor na barra (` │ color <nome>`, com sufixo ` (theme)` quando o painel não pinta aquele nome, porque dizer só o nome seria mentir sobre o que está na tela). O campo só existe quando há cor em efeito, então o caso comum não paga largura. Verificar com teste de que as cinco alturas não mudam ao abrir e fechar o console, e com teste de que o campo só aparece quando há cor.
+- [x] 4.1 In `app/src/tui/layout.rs`, carry the effective color into the snapshot with precedence in **a single place** (`with_color_override`, documenting that `Some(Default)` is a choice to return to the theme and is not the same as `None`, which follows the transcript) and resolve `Role::Border` through it via `Snapshot::color(role)`: outer border, log rule, and scrollbar move together so there is never a green rule inside a pink border. Verify with a test against the **rendered** frame (not just the struct): border and rule change together, and precedence is console > transcript > theme.
+- [x] 4.2 Draw the console line over the status bar row and the color field in the bar (` │ color <name>`, with suffix ` (theme)` when the panel does not paint that name, because stating only the name would lie about what is on screen). The field exists only when a color is in effect, so the common case pays no width. Verify with a test that the five heights do not change when opening and closing the console, and with a test that the field appears only when there is a color.
 
-## 5. Laço
+## 5. Event loop
 
-- [x] 5.1 Em `app/src/tui/event_loop.rs`, rotear a entrada para o console quando aberto (mouse e redimensionamento seguem o caminho de hoje, para a divisória continuar funcionando), aplicar a sobreposição e sair por `Ctrl+C` pelo **mesmo** caminho de saída de `Action::Quit`, com uma contabilidade de regime só. Verificar com testes do laço: `q` com o console aberto não sai, `Ctrl+C` sai, digitar redesenha.
+- [x] 5.1 In `app/src/tui/event_loop.rs`, route input to the console when open (mouse and resize keep following the existing path so the divider continues working), apply the override, and exit on `Ctrl+C` through the **same** exit path as `Action::Quit`, with a single steady-state accounting. Verify with event-loop tests: `q` with the console open does not quit, `Ctrl+C` quits, typing triggers a redraw.
 
-## 6. Fechamento
+## 6. Wrap-up
 
-- [x] 6.1 Atualizar a tabela de teclas do `README.md` com `/` e o parágrafo do console.
-- [x] 6.2 Verificação em terminal real (pty), com o binário `--release`: `/` abre a linha de comando, `q` com ela aberta digita um `q` em vez de sair, e `color pink` fecha o console, pinta a moldura em `rgb(196,102,134)` e faz a barra de status dizer `color pink`. Verificar com a tela capturada registrada.
-- [x] 6.3 Verificação final: `cargo test --workspace` (34 seções, 343 passaram, 1 ignorado), `./scripts/lint.sh` limpo, `cargo fmt --all --check` limpo e `openspec validate add-panel-command-console --strict` válido.
+- [x] 6.1 Update the key table in `README.md` with `/` and the console paragraph.
+- [x] 6.2 Real terminal verification (pty) with the `--release` binary: `/` opens the command line, `q` while open types a `q` instead of quitting, and `color pink` closes the console, paints the border in `rgb(196,102,134)`, and makes the status bar say `color pink`. Verify with the captured screen recorded.
+- [x] 6.3 Final verification: `cargo test --workspace` (34 suites, 343 passed, 1 ignored), `./scripts/lint.sh` clean, `cargo fmt --all --check` clean, and `openspec validate add-panel-command-console --strict` valid.

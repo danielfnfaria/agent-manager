@@ -428,7 +428,7 @@ fn compact_node_has_one_content_line_title_with_type_and_model_without_meter_or_
         let title = &text_of_node(&q, no)[0];
         assert!(title.contains('■'), "square in the title: {title}");
         assert!(
-            title.contains("coordenador") || title.contains("geral"),
+            title.contains("coordinator") || title.contains("general"),
             "agent name: {title}"
         );
         assert!(
@@ -478,7 +478,7 @@ fn long_description_and_long_model_name_remove_neither_name_nor_square() {
             let title = &text_of_node(&q, no)[0];
             assert!(title.contains('■'), "square present: {title}");
             assert!(
-                title.contains("coordenador") || title.contains("geral"),
+                title.contains("coordinator") || title.contains("general"),
                 "name present: {title}"
             );
             assert!(

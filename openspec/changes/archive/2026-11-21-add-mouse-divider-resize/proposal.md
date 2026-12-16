@@ -1,32 +1,32 @@
 ## Why
 
-Em tela grande, a altura do grafo é calculada e o log fica com o resto; o usuário não tem como dar mais espaço a um ou a outro. A divisória (régua pontilhada, tarefa 18.3 de `add-observer-tui-rust`) já separa as duas regiões e é o ponto natural para ajustar essa proporção arrastando-a com o mouse.
+On a large screen, the graph height is computed automatically and the log gets the rest; the user has no way to give more room to one or the other. The divider (dotted rule, task 18.3 of `add-observer-tui-rust`) already separates the two regions and is the natural handle to adjust that split by dragging it with the mouse.
 
 ## What Changes
 
-- A divisória entre o grafo e o log passa a poder ser **arrastada com o mouse**, para cima ou para baixo. Arrastar muda a altura do grafo; o log fica com o resto.
-- As duas regiões têm **altura mínima**; a divisória não passa dela. O mínimo do log continua sendo o piso de quatro linhas já especificado.
-- **Equivalente de teclado** para mover a divisória: o mouse não é o único caminho. O atalho entra na ajuda.
-- No **redimensionamento do terminal**, o grafo mantém a altura absoluta escolhida, apenas reapertada contra os novos mínimos. A altura escolhida é lembrada: encolher a janela e voltar ao tamanho original restaura o ajuste.
-- A **captura de mouse** é ligada só enquanto o painel roda e desligada em toda saída (`q`, Ctrl-C como tecla, SIGINT/SIGTERM externos, pânico), dentro da garantia de restauração do terminal que já existe.
-- Eventos de arrasto são **coalescidos**: no máximo um redesenho por quadro, sem furar a taxa de quadros declarada.
-- A degradação da árvore continua por **posicionamento real** (achado 10): a nova altura do grafo passa pelo posicionador existente.
-- **Fora de escopo**: persistir a posição da divisória. Ela vale só para a execução atual e não vira chave de configuração.
+- The divider between the graph and the log can now be **dragged with the mouse**, up or down. Dragging changes the graph height; the log gets the rest.
+- Both regions have a **minimum height**; the divider does not cross it. The log minimum remains the four-row floor already specified.
+- **Keyboard equivalent** for moving the divider: the mouse is not the only path. The shortcut is included in the help view.
+- On **terminal resize**, the graph keeps the chosen absolute height, simply clamped against the new minimums. The chosen height is remembered: shrinking the window and returning to the original size restores the adjustment.
+- **Mouse capture** is enabled only while the panel is running and disabled on every exit (`q`, Ctrl-C as a key, external SIGINT/SIGTERM, panic), within the existing terminal restoration guarantee.
+- Drag events are **coalesced**: at most one redraw per frame, without exceeding the declared frame rate.
+- Tree degradation continues to rely on **real placement** (finding 10): the new graph height goes through the existing placer.
+- **Out of scope**: persisting the divider position. It applies only to the current run and does not become a configuration key.
 
 ## Capabilities
 
 ### New Capabilities
 
-Nenhuma.
+None.
 
 ### Modified Capabilities
 
-- `observer-tui`: modifica "Composição da tela" (a divisória passa a ser região explícita), "Atalhos de teclado" (atalho de mover a divisória) e "Comportamento em terminal pequeno" (altura escolhida pelo usuário, mínimos e redimensionamento); adiciona "Divisória ajustável pelo usuário" (arrasto, teclado, coalescência e restauração do terminal).
+- `observer-tui`: modifies "Screen composition" (the divider becomes an explicit region), "Keyboard shortcuts" (divider movement shortcut), and "Small terminal behavior" (user-chosen height, minimums, and resizing); adds "User-adjustable divider" (dragging, keyboard, coalescing, and terminal restoration).
 
 ## Impact
 
-- `app/src/tui/terminal.rs` e `app/tests/tui_binary_pty.rs`: ciclo de vida da captura de mouse e teste de restauração em todas as saídas.
-- `app/src/tui/divider.rs` (novo): geometria pura e clamp. `app/src/tui/event_loop.rs`: eventos de mouse e coalescência. `app/src/tui/keys.rs`: atalho de teclado e linha na ajuda.
-- `app/src/tui/layout.rs`: integração da altura escolhida ao layout (tarefa pendente de integração).
-- `domain/` não muda. Sem dependência nova; nenhuma chave de configuração nova.
-- Risco principal: vazar a captura de mouse deixa o terminal cuspindo escape a cada movimento.
+- `app/src/tui/terminal.rs` and `app/tests/tui_binary_pty.rs`: mouse capture lifecycle and restoration test across all exits.
+- `app/src/tui/divider.rs` (new): pure geometry and clamping. `app/src/tui/event_loop.rs`: mouse events and coalescing. `app/src/tui/keys.rs`: keyboard shortcut and help line.
+- `app/src/tui/layout.rs`: integrating the chosen height into the layout (pending integration task).
+- `domain/` does not change. No new dependencies; no new configuration keys.
+- Main risk: leaking mouse capture leaves the terminal spitting escape sequences on every movement.

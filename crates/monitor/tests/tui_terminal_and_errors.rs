@@ -507,7 +507,7 @@ fn unrecognized_and_malformed_lines_become_a_counter_in_the_status_bar() {
         q.text(Region::Log)
     );
     // And one more unknown one raises the counter without stopping anything.
-    append(&transcript, "{\"type\":\"tipo-novo-qualquer\"}\n");
+    append(&transcript, "{\"type\":\"some-new-type\"}\n");
     o.update_result(poller.poll());
     assert_eq!(o.state().unrecognized(), expected + 1);
     let (q, _) = drawn(&snapshot(&o), 120, 40);
@@ -565,7 +565,7 @@ fn transcript_without_permission_becomes_a_status_line_and_no_tracking() {
 
     // There is new data to read (the `stat` shortcut does not hide the failure), but the
     // file loses permission in the middle of the observation.
-    append(&transcript, &new_prompt("novo"));
+    append(&transcript, &new_prompt("new"));
     std::fs::set_permissions(&transcript, std::fs::Permissions::from_mode(0o000)).expect("chmod");
     o.update_result(poller.poll());
     let i = snapshot(&o);
@@ -596,7 +596,7 @@ fn transcript_without_permission_becomes_a_status_line_and_no_tracking() {
     assert!(o.failures().is_empty(), "{:?}", o.failures());
     let (q, _) = drawn(&snapshot(&o), 120, 40);
     assert!(
-        q.text(Region::Log).contains("novo"),
+        q.text(Region::Log).contains("new"),
         "{}",
         q.text(Region::Log)
     );

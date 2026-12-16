@@ -1,5 +1,5 @@
 {
-  "agentType": "coordenador",
+  "agentType": "coordinator",
   "isBuiltIn": false,
   "launchedWithDefaults": true,
   "description": "demo subagent task",

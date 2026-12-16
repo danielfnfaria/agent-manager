@@ -187,7 +187,7 @@ fn new_event_is_the_last_log_line_with_time_actor_and_summary_within_one_second(
     let q = layout(&i, 120, 40);
     assert!(start.elapsed() < Duration::from_secs(1));
     let log = lines(&q, Region::Log);
-    let last = log.last().expect("linha");
+    let last = log.last().expect("line");
     // The turn (12:34:00) and the prompt (12:34:56) belong to the main one: the first brings
     // time and actor, and the second too (every entry shows both).
     let turn = &log[log.len() - 2];
@@ -225,7 +225,7 @@ fn subagent_tool_produces_a_line_with_the_agent_as_actor_and_an_argument_preview
     );
     o.update(poller.poll().expect("poll"));
     let q = layout(&snapshot_of(&o), 120, 40);
-    let last = lines(&q, Region::Log).pop().expect("linha");
+    let last = lines(&q, Region::Log).pop().expect("line");
     assert!(
         last.starts_with("12:00:00  demo subagent task#0002  Bash  ls -la /tmp"),
         "{last}"
@@ -314,20 +314,20 @@ fn two_agents_with_the_same_description_fall_back_to_the_short_id_as_tiebreaker(
 #[test]
 fn agent_without_description_falls_back_to_the_type_and_without_type_to_the_short_id() {
     let specs = [
-        agent(0, "", "revisor"),
+        agent(0, "", "reviewer"),
         agent(1, "", ""),
-        agent(2, "  ", "revisor"),
+        agent(2, "  ", "reviewer"),
     ];
     let q = layout(&agents_log(&specs, &[0, 1, 2]), 100, 20);
     let log = lines(&q, Region::Log);
     // Same type, without description: the tiebreaker also applies to the type.
-    assert_eq!(line_actor(&log[0]), "revisor#0000");
+    assert_eq!(line_actor(&log[0]), "reviewer#0000");
     // Without description and without type: the short identifier, nothing invented.
     assert_eq!(line_actor(&log[1]), "0001");
-    assert_eq!(line_actor(&log[2]), "revisor#0002");
+    assert_eq!(line_actor(&log[2]), "reviewer#0002");
     // A single agent without a description uses the plain type.
-    let q = layout(&agents_log(&[agent(0, "", "revisor")], &[0]), 100, 20);
-    assert_eq!(line_actor(&lines(&q, Region::Log)[0]), "revisor");
+    let q = layout(&agents_log(&[agent(0, "", "reviewer")], &[0]), 100, 20);
+    assert_eq!(line_actor(&lines(&q, Region::Log)[0]), "reviewer");
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn long_result_becomes_one_line_with_the_size_omitted() {
     for b in &q.blocks {
         assert!(b.lines.iter().all(|l| !l.contains('\n')), "{:?}", b.region);
     }
-    let last = lines(&q, Region::Log).pop().expect("linha");
+    let last = lines(&q, Region::Log).pop().expect("line");
     assert!(last.ends_with(" (+4920 chars)"), "{last}");
     assert!(!q.total_text().contains(&"a".repeat(100)));
 }
@@ -410,7 +410,7 @@ fn omitted_size_survives_the_cut_at_every_width_and_with_emoji_and_cjk() {
         for wide in 24..=140u16 {
             let q = layout(&i, wide, 12);
             let log = lines(&q, Region::Log);
-            let line = log.last().expect("linha do log");
+            let line = log.last().expect("log line");
             assert!(
                 width_by_grapheme(line) <= wide as usize,
                 "overflows the border at {wide}: {line}"
@@ -473,9 +473,9 @@ fn paused_scrolling_does_not_move_the_window_and_resuming_goes_back_to_the_end()
 fn pausing_with_an_empty_log_keeps_the_window_empty_until_resumed() {
     let mut i = synthetic::snapshot(&[]);
     i.view = View::default().pause(i.current_anchor());
-    i.log_entries = vec![entry(0, Origin::Main, "novo")];
+    i.log_entries = vec![entry(0, Origin::Main, "new")];
     let q = layout(&i, 100, 14);
-    assert!(!q.text(Region::Log).contains("novo"));
+    assert!(!q.text(Region::Log).contains("new"));
     assert!(q.text(Region::Footer).contains("(+1 new)"));
 }
 
@@ -881,7 +881,7 @@ fn paused_scrollbar_shows_the_frozen_position() {
     // below it, the thumb no longer touches the bottom and goes up.
     let bar_after = bar_column(&q_after);
     let top_of = |b: &str| b.find('▓').expect("thumb on the bar");
-    assert!(bar_before.ends_with('▓'), "antes: {bar_before}");
+    assert!(bar_before.ends_with('▓'), "before: {bar_before}");
     assert!(
         !bar_after.ends_with('▓'),
         "after: {bar_after}: the reading is no longer at the end of the log"
@@ -905,7 +905,7 @@ fn entry_of(seq: u64, source: Origin, kind: LogKind, text: &str) -> LogEntry {
 fn log_aligns_actor_and_tool_in_columns_and_highlights_the_tool() {
     let specs = [
         agent(0, "Update README and specs", "executor"),
-        agent(1, "Review", "revisor"),
+        agent(1, "Review", "reviewer"),
     ];
     let mut i = synthetic::snapshot(&specs);
     let a = |n| Origin::Subagent(AgentId::new(synthetic::id(n)));
@@ -957,7 +957,7 @@ fn log_aligns_actor_and_tool_in_columns_and_highlights_the_tool() {
     // The omitted size survives the cut, at narrow widths too.
     for wide in [40u16, 50, 100] {
         let q = layout(&i, wide, 20);
-        let last = lines(&q, Region::Log).pop().expect("linha");
+        let last = lines(&q, Region::Log).pop().expect("line");
         assert!(last.ends_with("(+820 chars)"), "{wide}: {last}");
         assert!(width_by_grapheme(&last) <= wide as usize);
     }
@@ -968,7 +968,7 @@ fn log_aligns_actor_and_tool_in_columns_and_highlights_the_tool() {
 fn log_of(sources: &[Origin], height: u16) -> Vec<String> {
     let mut i = synthetic::snapshot(&[
         agent(0, "Update README and specs", "executor"),
-        agent(1, "Review the diff", "revisor"),
+        agent(1, "Review the diff", "reviewer"),
     ]);
     i.log_entries = sources
         .iter()

@@ -155,7 +155,7 @@ fn out_of_order_insertion_with_full_log_bumps_the_revision_and_requests_a_draw()
     let (revision, old, texts) = (o.revision(), old_signature(&o), log_texts(&o));
 
     // Out of order, with a full log: it goes in the middle and the oldest one drops out.
-    o.update(round(vec![prompt(15, "meio")]));
+    o.update(round(vec![prompt(15, "middle")]));
     assert_ne!(log_texts(&o), texts, "the visible content changed");
     // Finding 8: count and last entry stayed **the same**. With that
     // signature the screen would freeze while the data changed.
@@ -269,7 +269,7 @@ fn data_outside_the_log_bumps_the_observer_revision_and_the_screen_does_not_free
 
     // 3) Read failure of the main one (file disappears): new warning, log intact.
     let (rev, log_rev) = (o.revision(), o.state().log().revision());
-    std::fs::remove_file(&transcript).expect("remover");
+    std::fs::remove_file(&transcript).expect("remove");
     o.update_result(poller.poll());
     assert!(
         o.failures()

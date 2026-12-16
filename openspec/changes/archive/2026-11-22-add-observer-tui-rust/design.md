@@ -1,181 +1,181 @@
 ## Context
 
-Motivação e escopo: ver `proposal.md`. Contrato: `openspec/specs/observer-tui/spec.md` (33 cenários) e `openspec/specs/theme-config/spec.md` (10), mais os dois acréscimos de `observer-tui` listados na proposta (taxa de quadros e indicador de CPU). Armadilhas herdadas: `docs/ACHADOS.md` (aqui valem 8, 10 a 16 e 18). Números: `docs/DESEMPENHO.md`. Decisões da camada de dados, que esta change **não reabre**: `openspec/changes/port-session-source-to-rust/design.md`.
+Motivation and scope: see `proposal.md`. Contract: `openspec/specs/observer-tui/spec.md` (33 scenarios) and `openspec/specs/theme-config/spec.md` (10), plus the two `observer-tui` additions listed in the proposal (frame rate and CPU indicator). Inherited pitfalls: `docs/FINDINGS.md` (findings 8, 10 through 16, and 18 apply here). Numbers: `docs/PERFORMANCE.md`. Data-layer decisions, which this change **does not reopen**: `openspec/changes/port-session-source-to-rust/design.md`.
 
-Fatos que moldam o desenho:
+Facts shaping the design:
 
-- A camada de dados está pronta e medida: `domain/` (`chrono` como única dependência; `clippy.toml` reprova `std::fs::*`, `SystemTime::now` e `Instant::now`) e `app/` (descoberta, leitor incremental, tradução, `Observador`, `Sondador`, headless, `cpu.rs` com `libc::getrusage`).
-- O que a tela consome já existe: `Observador::arvore(agora)` devolve a `Arvore` com `VisaoAgente` (estado, descrição, modelo, profundidade, pai, `pai_presumido`), `Contagem` por estado e `caminhos_vivos()` / `ancestrais_encerrados_no_caminho()` (nó de passagem); `Log::entradas()` em ordem; totais de tokens e `ocupada(agora)`; `Observador::falhas()`.
-- O `Log` tem um **contador de revisão monotônico** (`Log::revisao()`), incrementado em toda inserção, inclusive fora de ordem com o log cheio, e em `descartar_origem`. Esse é o sinal que matou o achado 8. Ver a ressalva em D2: ele cobre o log, não o estado inteiro.
-- O `main.rs` atual é andaime: uma linha de texto por rodada, `USO` manual, binário chamado `app`.
-- Estado do projeto: não há `ratatui` nem `crossterm` no `Cargo.toml` ainda; esta change os adiciona **só ao `app/`**.
+- The data layer is ready and measured: `domain/` (`chrono` as the sole dependency; `clippy.toml` rejects `std::fs::*`, `SystemTime::now`, and `Instant::now`) and `app/` (discovery, incremental reader, translation, `Observer`, `Poller`, headless, `cpu.rs` using `libc::getrusage`).
+- What the screen consumes already exists: `Observer::tree(now)` returns `Tree` with `AgentView` (state, description, model, depth, parent, `inferred_parent`), `Counts` by state, and `live_paths()` / `closed_ancestors_on_path()` (pass-through node); `Log::entries()` in order; token totals and `busy(now)`; `Observer::failures()`.
+- `Log` has a **monotonic revision counter** (`Log::revision()`), incremented on every insertion, including out-of-order insertions when the log is full, and on `discard_origin`. That is the signal that killed finding 8. See the caveat in D2: it covers the log, not the entire state.
+- The current `main.rs` is scaffolding: one line of text per poll cycle, manual `USAGE`, binary named `app`.
+- Project state: neither `ratatui` nor `crossterm` is in `Cargo.toml` yet; this change adds them **only to `app/`**.
 
-Medição de referência (Python/Textual, 36 sub-agentes, log de 1.000 entradas, sondagem 200 ms, janela de 10 s, CPU do processo sobre tempo de parede, percentual de **um** núcleo): aplicação inteira **~11%**; leitura **0,87%**; renderização **~10%**. Perfil de 5 s: **191.325** medidas de largura de célula (~38 mil/s), 24.999 `str.translate`, canvas de ~6.000 células reconstruído **8 vezes por segundo**. Em Rust, medido: camada de dados **0,41%** em sessão real e **0,63%** na fixture sintética de 36 agentes.
+Reference measurement (Python/Textual, 36 sub-agents, 1,000-entry log, 200 ms polling, 10 s window, process CPU over wall-clock time, percentage of **one** core): entire application **~11%**; reading **0.87%**; rendering **~10%**. 5 s profile: **191,325** cell-width measurements (~38k/s), 24,999 `str.translate` calls, ~6,000-cell canvas rebuilt **8 times per second**. In Rust, measured: data layer **0.41%** on a real session and **0.63%** on the synthetic 36-agent fixture.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- Fechar o alvo **< 3% de um núcleo para a aplicação inteira**, nas condições do `DESEMPENHO.md`. Sobra ~2,4 pontos depois da leitura (0,63%), e é tudo orçamento de renderização.
-- Tornar os 43 cenários de tela **verificáveis sem terminal**, pela mesma razão que os 28 de `session-source` o são sem `~/.claude` (D4).
-- Tornar inexprimíveis, ou mecanicamente testáveis, os defeitos de interface herdados (8, 10 a 16).
-- Garantir que o terminal volte ao estado anterior em qualquer saída, inclusive pânico (D9).
+- Hit the target of **< 3% of one core for the entire application**, under the conditions in `PERFORMANCE.md`. That leaves ~2.4 percentage points after reading (0.63%), which is the entire rendering budget.
+- Make the 43 UI scenarios **verifiable without a terminal**, for the same reason the 28 `session-source` scenarios are verifiable without `~/.claude` (D4).
+- Make the inherited UI defects (8, 10 through 16) unrepresentable or mechanically testable.
+- Ensure the terminal returns to its previous state on any exit path, including a panic (D9).
 
 **Non-Goals:**
 
-- Mudar a camada de dados, o `domain/` ou as decisões D1 a D11 da change anterior. O `domain/` não passa a conhecer terminal, cor nem largura.
-- Entrada de prompt, mouse, seleção de sessão em tela, ou qualquer forma de enviar algo à sessão observada.
-- Rolagem da árvore; a spec manda **degradar e indicar ocultos**, não rolar.
-- Abstrair o terminal com trait: o teste de layout é função pura (D4), e o `TestBackend` da própria biblioteca cobre a saída. Sem `dyn` (mesma razão da D2 anterior).
-- Medir fora do método do `DESEMPENHO.md`; número com método diferente não conta.
+- Changing the data layer, `domain/`, or decisions D1 through D11 from the previous change. `domain/` does not learn about terminals, colors, or widths.
+- Prompt input, mouse support, in-screen session selection, or any way to send input to the observed session.
+- Tree scrolling; the spec mandates **degrading and indicating hidden agents**, not scrolling.
+- Abstracting the terminal behind a trait: layout testing is a pure function (D4), and the library's own `TestBackend` covers output. No `dyn` (same reason as the previous D2).
+- Measuring outside the `PERFORMANCE.md` methodology; numbers obtained with a different method do not count.
 
 ## Decisions
 
-### D1 — `ratatui` é immediate mode, e isso reescreve a lição do `DESEMPENHO.md`
+### D1 — `ratatui` is immediate mode, which rewrites the lesson from `PERFORMANCE.md`
 
-A lição 2 do Python é "não reconstrua o canvas por quadro". Em `ratatui` o modelo **é** reconstruir o buffer inteiro a cada `draw` e **diffar contra o anterior**, escrevendo no terminal só as células que mudaram. Os ~10 pontos do Python eram a arquitetura do Textual — CSS resolvido por cartão, árvore de widgets, `str.translate`, medida de largura caractere a caractere —, não o ato de reconstruir. O "redesenho incremental" que o README pede **já é o que a biblioteca faz**, uma camada abaixo, e não há o que implementar para obtê-lo.
+Python lesson 2 is "do not rebuild the canvas every frame." In `ratatui`, the model **is** to rebuild the entire buffer on every `draw` and **diff it against the previous one**, writing only the changed cells to the terminal. Python's ~10 percentage points came from Textual's architecture — per-card CSS resolution, widget tree, `str.translate`, character-by-character width measurement — not from the act of rebuilding. The "incremental redraw" requested in the README **is already what the library does**, one layer down, and there is nothing extra to implement to get it.
 
-As alavancas reais, portanto, são três: **quando chamar `draw`** (D2), **a taxa de quadros** (D3) e **o custo de medir largura** (D5). Qualquer outra "otimização" é presumida e fica fora até a medição pedir.
+The real levers, therefore, are three: **when to call `draw`** (D2), **the frame rate** (D3), and **the cost of measuring width** (D5). Any other "optimization" is speculative and stays out until measurement calls for it.
 
-*Alternativas*: (a) manter um canvas próprio com diff manual — rejeitada, duplica o que a biblioteca faz e reintroduz a classe de bug do achado 8; (b) outra biblioteca retained-mode — rejeitada, o stack já está fixado em `config.yaml` e o modelo retained foi justamente a origem do custo.
+*Alternatives*: (a) maintaining a custom canvas with manual diffing — rejected, duplicates what the library does and reintroduces the finding 8 bug class; (b) another retained-mode library — rejected, the stack is already fixed in `config.yaml` and the retained model was the root cause of the cost.
 
-*Desempenho* — antes: ~10% (Python, reconstrução de ~6.000 células a 8 Hz com ~38 mil medidas/s). Depois, alvo: renderização ≤ ~2,4 pontos, total < 3%. Medir: ver D11.
+*Performance* — before: ~10% (Python, ~6,000-cell rebuilds at 8 Hz with ~38k width measurements/s). After, target: rendering ≤ ~2.4 percentage points, total < 3%. Measurement: see D11.
 
-### D2 — Desenhar só quando `mudou || tique de animação`
+### D2 — Draw only when `changed || animation tick`
 
-O laço (D9) só chama `terminal.draw` se uma de três coisas for verdadeira: o estado mudou, o terminal foi redimensionado ou uma tecla alterou a visão, ou há **tique de animação** pendente. O sinalizador de mudança é o **contador de revisão monotônico** da camada de dados. A assinatura `(quantidade, última entrada)` é precisamente o que **não** serve (achado 8: não muda com o log cheio e inserção no meio).
+The event loop (D9) only calls `terminal.draw` if one of three things is true: the state changed, the terminal was resized or a key altered the view, or an **animation tick** is due. The change flag is the data layer's **monotonic revision counter**. The `(count, last entry)` signature is precisely what **does not** work (finding 8: does not change when the log is full and an entry is inserted in the middle).
 
-Como a spec exige movimento **só enquanto a sessão está ocupada** (nó raiz e nós em execução com a mesma indicação, estática quando ociosa), o tique de animação só existe com a sessão ocupada. **Painel ocioso desenha quase nada** — só em mudança real, redimensionamento ou tecla. É a principal economia estrutural: o caso mais comum de um monitor deixado aberto custa próximo de zero além da sondagem.
+Because the spec requires motion **only while the session is busy** (root node and running nodes sharing the same indication, static when idle), the animation tick only exists while the session is busy. **An idle panel draws almost nothing** — only on a real change, resize, or key press. This is the primary structural savings: the most common case of a monitor left open costs near zero beyond polling.
 
-**Ressalva a resolver na implementação, não deixada ao acaso.** O contador existente é do `Log`. A tela também depende de coisas que não passam pelo log: totais de tokens, mtime/meta dos agentes, avisos de leitura, e sobretudo o **estado derivado por tempo** (D4 da change anterior: `estado = f(observação, agora, intervalo)`). Um agente cruza o intervalo de obsolescência **sem que nenhum byte chegue ao disco**, então nenhum contador de dados sobe. Decisão: o `Observador` ganha **uma revisão própria, monotônica, incrementada por `atualizar` quando a rodada trouxe qualquer coisa** (a do log entra nela, não a substitui como assinatura), e a **transição por tempo** é coberta comparando, a cada tique de sondagem, a tupla barata `(Contagem, ocupada)` — duas comparações de inteiros, não uma assinatura do conteúdo. Se a tupla mudar, conta como mudança. Isso é uma adição ao `app/`, não ao `domain/`.
+**Caveat to resolve in implementation, not left to chance.** The existing counter belongs to `Log`. The screen also depends on things that do not pass through the log: token totals, agent mtimes/meta, read warnings, and above all **time-derived state** (D4 of the previous change: `state = f(observation, now, timeout)`). An agent crosses the staleness interval **without a single byte hitting disk**, so no data counter increments. Decision: `Observer` gets **its own monotonic revision, incremented by `refresh` whenever the poll brought anything** (the log revision feeds into it rather than replacing it as a signature), and **time-based transitions** are covered by comparing the cheap tuple `(Counts, busy)` on each poll tick — two integer comparisons, not a content signature. If the tuple changes, it counts as a change. This is an addition to `app/`, not `domain/`.
 
-*Alternativa*: desenhar sempre a taxa de quadros fixa. Rejeitada: é o comportamento que custou os 10 pontos, e o ocioso pagaria por nada.
+*Alternative*: always drawing at a fixed frame rate. Rejected: that behavior cost 10 percentage points, and an idle panel would pay for nothing.
 
-*Desempenho* — antes: 8 reconstruções/s, incondicionais (Python). Depois: 0 desenhos/s com sessão ociosa e sem mudança; ≤ taxa de quadros (D3) ocupada. Medir: CPU por regime (ocioso, ocupado sem mudança de dados, ocupado com atividade) na fixture de 36 agentes; contar chamadas a `draw` por segundo com um contador no laço.
+*Performance* — before: 8 unconditional rebuilds/s (Python). After: 0 draws/s when the session is idle with no changes; ≤ frame rate (D3) when busy. Measurement: CPU per regime (idle, busy with no data changes, busy with activity) on the 36-agent fixture; count `draw` calls per second with a counter in the loop.
 
-### D3 — Taxa de quadros fixa e configurável; padrão de 4 quadros/s, a confirmar com medição
+### D3 — Fixed, configurable frame rate; default of 4 frames/s, to be confirmed by measurement
 
-Delta de `observer-tui` já previsto na proposta: a taxa é um valor **declarado e ajustável**, não constante escondida. Reside na configuração de `observer-tui` (chave em inglês, D10), não em `theme-config`. Os 8 quadros/s do Python foram escolhidos sem medir; aqui o padrão é **4 quadros/s, como declara o delta de `observer-tui`** (a spec é a fonte do valor), e a medição final **confirma** esse número contra o alvo de < 3% em vez de escolhê-lo (Open Questions). 4 quadros/s custam metade de 8 e devem ser igualmente fluidos para um pulso de conector; isso é o que a curva abaixo precisa mostrar.
+Delta of `observer-tui` already planned in the proposal: the rate is a **declared and adjustable** value, not a hidden constant. It lives in the `observer-tui` configuration (English key, D10), not in `theme-config`. Python's 8 frames/s was chosen without measuring; here the default is **4 frames/s, as declared by the `observer-tui` delta** (the spec is the source of truth), and the final measurement **confirms** that number against the < 3% target instead of picking it (Open Questions). 4 frames/s costs half as much as 8 and should feel just as fluid for a connector pulse; that is what the curve below needs to show.
 
-**A taxa limita a animação, não a latência de uma mudança de estado.** O delta de `observer-tui` é explícito: *"Ela SHALL NOT limitar a latência com que uma mudança de estado chega à tela: uma mudança observada SHALL ser desenhada sem esperar o próximo quadro de animação."* Uma versão anterior deste D3 dizia que o `draw` por mudança de dados era limitado pela mesma taxa — isso **contradizia a spec** e foi corrigido aqui; a spec é o contrato.
+**The rate caps animation, not the latency with which a state change reaches the screen.** The `observer-tui` delta is explicit: *"It SHALL NOT limit the latency with which a state change reaches the screen: an observed change SHALL be drawn without waiting for the next animation frame."* An earlier version of this D3 said that data-change `draw`s were capped by the same rate — that **contradicted the spec** and was corrected here; the spec is the contract.
 
-Logo há duas fontes de quadro, com regras diferentes:
+Thus there are two frame sources, with different rules:
 
-| Fonte do quadro | Quando desenha |
+| Frame source | When it draws |
 | --- | --- |
-| **mudança de estado** (revisão mudou, terminal redimensionado) | **imediatamente**, no máximo uma vez por rodada de sondagem (200 ms), sem esperar o tique |
-| **animação** (pulso do conector, marca de execução) | no ritmo da taxa declarada, e só enquanto a sessão está ocupada |
+| **state change** (revision changed, terminal resized) | **immediately**, at most once per poll cycle (200 ms), without waiting for the tick |
+| **animation** (connector pulse, running indicator) | at the declared rate, and only while the session is busy |
 
-O teto natural do primeiro caso é a própria sondagem: o estado não muda mais de 5 vezes por segundo porque não é lido mais que isso. Então "desenhar sem esperar o quadro" não é um custo ilimitado — é, no pior caso, 5 quadros/s, e só quando há mudança de verdade.
+The natural ceiling of the first case is polling itself: state does not change more than 5 times per second because it is not read more often than that. So "drawing without waiting for the animation frame" is not an unbounded cost — it is at worst 5 frames/s, and only when there is a genuine change.
 
-A taxa mínima aceitável é 1 quadro/s; abaixo disso o valor é rejeitado na leitura da configuração, com aviso, como os demais inválidos.
+The minimum acceptable rate is 1 frame/s; below that, the value is rejected when reading configuration, with a warning, like other invalid values.
 
-*Desempenho* — antes: 8 Hz fixo, sem medição. Depois: curva CPU × taxa (1, 2, 4, 8, 15 Hz) medida na fixture de 36 agentes, ocupada; 4 é o padrão declarado; a curva confirma que, a 4, o movimento ainda se lê como contínuo e o total fica < 3% com folga. Se não confirmar, o valor volta ao usuário como delta da spec, não é trocado aqui.
+*Performance* — before: fixed 8 Hz, unmeasured. After: CPU × rate curve (1, 2, 4, 8, 15 Hz) measured on the 36-agent fixture, busy; 4 is the declared default; the curve confirms that at 4, motion still reads as smooth and total CPU stays comfortably < 3%. If it does not confirm, the value goes back to the user as a spec delta rather than being changed here.
 
-### D4 — Layout como função pura `f(estado, largura, altura) -> quadro`
+### D4 — Layout as a pure function `f(state, width, height) -> frame`
 
-Toda a decisão de **o que vai onde** é uma função pura que recebe um instantâneo imutável (`Arvore`, entradas do log, contagens, tokens, avisos, flags de visão, tema resolvido, instante `agora` injetado) e a área, e devolve um **quadro**: retângulos e conteúdo já posicionados, ainda sem tocar `ratatui::Frame`. O desenho propriamente dito é uma tradução fina do quadro para widgets. A função não lê disco, relógio nem terminal.
+Every decision about **what goes where** is a pure function taking an immutable snapshot (`Tree`, log entries, counts, tokens, warnings, view flags, resolved theme, injected `now` timestamp) and the area, and returning a **frame**: positioned rectangles and content, without touching `ratatui::Frame`. Drawing itself is a thin translation from the frame to widgets. The function reads neither disk, clock, nor terminal.
 
-É o que torna os 43 cenários verificáveis: cada um vira um teste que monta estado, escolhe uma área e afirma sobre o quadro (texto presente, ocultos contados, piso de quatro linhas, conector terminando em seta alinhada ao centro). Complementa-se com testes de `TestBackend` para a integração e fixture real para o caminho de dados. Mesma lógica de D1/D2 da change anterior: testar a coisa real, sem duplo.
+This is what makes the 43 scenarios verifiable: each becomes a test that constructs state, picks an area, and asserts on the frame (text present, hidden count, four-line floor, connector ending in a vertically centered arrow). This is complemented by `TestBackend` tests for integration and real fixtures for the data path. Same philosophy as D1/D2 from the previous change: test the real thing, without mocks.
 
-*Alternativa*: layout calculado dentro dos `render` dos widgets. Rejeitada: só se testa com terminal simulado e mistura decisão com pintura, que é como o Python acabou com a estimativa discordando do desenho (achado 10).
+*Alternative*: computing layout inside widget `render` methods. Rejected: only testable via a simulated terminal and mixes decision logic with painting, which is how Python ended up with its estimate disagreeing with the drawing (finding 10).
 
-### D5 — Largura em células, com atalho ASCII decidido uma vez por string
+### D5 — Cell width, with an ASCII fast path decided once per string
 
-Medir célula a célula é correto para emoji e CJK (achado 12) e foi a conta mais cara do Python (191.325 medidas em 5 s). Regra: para cada string a desenhar, **uma verificação `is_ascii()`**; se for ASCII, a largura é `len()` em bytes e cortar/abreviar é indexar; só quando houver caractere não-ASCII entra o caminho caro por grafema (`unicode-width`, que `ratatui` já traz). A decisão é **por string**, não por caractere, e vale também para abreviar a descrição e quebrar o título. O resultado da medida pode ser guardado junto da string no instantâneo do log, que é a parte repetida a cada quadro.
+Measuring cell by cell is necessary for emoji and CJK (finding 12) and was Python's single most expensive operation (191,325 measurements in 5 s). Rule: for every string to draw, **one `is_ascii()` check**; if ASCII, width is byte `len()` and truncating/abbreviating is direct indexing; only when a non-ASCII character is present does it take the expensive grapheme path (`unicode-width`, already pulled in by `ratatui`). The decision is **per string**, not per character, and also applies to abbreviating descriptions and wrapping titles. The measured result can be stored alongside the string in the log snapshot, which is repeated every frame.
 
-*Alternativa*: sempre medir por célula. Rejeitada: é a causa direta do número do perfil. *Alternativa 2*: nunca medir. Rejeitada: estoura a borda com emoji e CJK, achado 12.
+*Alternative*: always measuring by cell. Rejected: direct cause of the profile number. *Alternative 2*: never measuring. Rejected: overflows borders on emoji and CJK, finding 12.
 
-*Desempenho* — antes: 191.325 medidas de largura em 5 s (~38 mil/s), Python. Depois, alvo: medidas no caminho caro próximas de zero em transcript típico (quase tudo ASCII), e custo proporcional ao conteúdo não-ASCII. Medir: contador de strings que entraram no caminho caro por segundo, em fixture ASCII e em fixture com emoji/CJK; mais um teste de que a largura do atalho coincide com a do caminho caro para entradas ASCII.
+*Performance* — before: 191,325 width measurements in 5 s (~38k/s), Python. After, target: expensive-path measurements near zero on a typical transcript (nearly all ASCII), and cost proportional to non-ASCII content. Measurement: counter of strings entering the expensive path per second, on an ASCII fixture and an emoji/CJK fixture; plus a test verifying that the fast-path width matches the expensive path for ASCII inputs.
 
-### D6 — Degradação por posicionamento real, não por estimativa
+### D6 — Degradation by real placement, not estimation
 
-Achados 10 e 11. O desenho **posiciona cada etapa candidata de verdade** e **conta os ocultos**. As etapas, na ordem da spec: nó completo (duas linhas) → sem linha do nome → só descrição abreviada → **marca** por agente (sem caixa, sem texto) → ocultar agentes. Para cada candidata, o posicionador roda o layout completo no espaço disponível e devolve `(ocultos, etapa)`; vale a que **esconde menos**. No empate a regra depende de haver oculto ou não, e a spec decide: ela exige que *"só depois desse último degrau o sistema SHALL deixar de exibir agentes"*. Logo, **empate com zero ocultos → a menos degradada** (mostra mais informação pelo mesmo preço); **empate com ocultos > 0 → a marca**, porque esconder agente antes de esgotar o degrau da marca viola a spec, por mais que a etapa menos degradada esconda o mesmo número. Nunca uma conta de altura que escolhe a etapa e depois é desmentida pelo posicionamento.
+Findings 10 and 11. The renderer **actually lays out each candidate stage** and **counts hidden agents**. The stages, in spec order: full node (two lines) → drop name line → abbreviated description only → **mark** per agent (no box, no text) → hide agents. For each candidate, the placer runs the full layout in the available space and returns `(hidden, stage)`; the one that **hides the fewest** wins. On ties, the rule depends on whether anything is hidden, and the spec decides: it requires that *"only after this last step SHALL the system stop displaying agents."* Therefore, **tie with zero hidden → the least degraded** (shows more information for the same price); **tie with hidden > 0 → the mark**, because hiding an agent before exhausting the mark step violates the spec, even if a less-degraded stage hides the same number. Never a height calculation that picks a stage and is later contradicted by placement.
 
-**Propriedade a garantir, para qualquer layout:** se algum agente em execução está oculto, então **não há espaço para mais um nó** — nunca linhas livres com algo escondido. O corte, quando inevitável, **encaixa os nós que ainda cabem** em vez de derrubar o galho inteiro do irmão seguinte (a causa do achado 11). A spec exige também que os níveis mais próximos da raiz sejam os mostrados (terminal estreito/árvore maior que a tela) e que o indicador diga **quantos** ficaram de fora.
+**Property to guarantee for any layout:** if any running agent is hidden, then **there is no room for one more node** — never free lines alongside something hidden. When truncation is unavoidable, it **fits whatever nodes still fit** instead of dropping the next sibling's entire branch (the cause of finding 11). The spec also requires showing the levels closest to the root (narrow terminal / tree larger than the screen) and having the indicator report **how many** were left out.
 
-Prioridade vertical: o log encolhe até o piso de **quatro linhas** antes de a árvore perder espaço; a árvore não é recolhida por falta de altura. A altura do bloco da árvore sai do posicionamento, não de uma fórmula.
+Vertical priority: the log shrinks down to its **four-line** floor before the tree loses space; the tree is never collapsed for lack of height. The tree block's height comes from placement, not a formula.
 
-Candidata natural a **`proptest`** (única dependência de dev nova prevista): para estados e áreas gerados, `ocultos > 0 ⟹ não cabe mais um nó` e `a etapa escolhida esconde ≤ o de qualquer etapa menos degradada`. Os cenários da spec cobrem os exemplos; a propriedade cobre o resto do espaço.
+Natural candidate for **`proptest`** (the only new dev-dependency planned): for generated states and areas, `hidden > 0 ⟹ no room for one more node` and `chosen stage hides ≤ any less-degraded stage`. The spec scenarios cover the examples; the property covers the rest of the space.
 
-*Alternativa*: estimar a etapa por contagem de linhas e posicionar uma vez. Rejeitada: é literalmente o achado 10.
+*Alternative*: estimating the stage by line count and placing once. Rejected: that is literally finding 10.
 
-*Desempenho*: posicionar até 5 etapas é custo por quadro, não por segundo, e só roda quando o D2 manda desenhar (e o instantâneo da árvore não mudou entre dois quadros de animação, então o resultado pode ser reaproveitado). *Antes*: sem equivalente medido no Python. *Depois*: tempo do layout por quadro com 36 agentes, em µs, medido em teste; entra no orçamento de renderização (D11).
+*Performance*: laying out up to 5 stages is a per-frame cost, not per-second, and only runs when D2 requests a draw (and the tree snapshot does not change between two animation frames, so the result can be reused). *Before*: no measured equivalent in Python. *After*: layout time per frame with 36 agents, in µs, measured in a test; fits inside the rendering budget (D11).
 
-### D7 — Altura do bloco conta a quebra do título
+### D7 — Block height accounts for title wrapping
 
-Achado 13: calcular a altura do nó sem contar a quebra sumia com estado e medidor nos cartões de título longo. Aqui o nó tem no máximo duas linhas por spec, então a regra vira: **a descrição é abreviada para caber numa linha na largura do nó**, e a largura usa a medida do D5. A altura que o posicionador do D6 reserva é a **final**, depois de abreviar, nunca a de um texto ainda não medido. Teste: descrição de 60+ caracteres e modelo de nome longo ⇒ nome do agente e quadrado de cor continuam presentes quando há espaço (cenário "Nó compacto").
+Finding 13: computing node height without accounting for wrapping caused state and gauges to disappear on long-title cards. Here a node has at most two lines by spec, so the rule becomes: **the description is abbreviated to fit on one line within the node width**, and width uses D5's measurement. The height reserved by D6's placer is the **final** height, after abbreviation, never that of unmeasured text. Test: 60+ character description and long model name ⇒ agent name and color square remain present when there is room ("Compact node" scenario).
 
-### D8 — Um vocabulário de cor só; parsing tolerante; cor nunca sozinha
+### D8 — One color vocabulary; tolerant parsing; color never alone
 
-**Vocabulário.** Achado 15 nasceu de dois vocabulários no Python. `ratatui` tem um único `Color`, então a classe de bug quase some. Resta o **parsing** do TOML (`theme-config`), que precisa aceitar maiúscula (`"Red"`), espaços (`" blue "`) e hexadecimal curto (`#fff`) além do longo (`#ffffff`), e **falhar sem derrubar**: valor inválido ⇒ aquela cor cai para a do terminal e entra um aviso que **identifica o campo** (cenário "Cor inválida"). Uma função só converte texto em `Color`; é ela que a validação chama e é ela que o desenho consome, então validar e desenhar não podem divergir.
+**Vocabulary.** Finding 15 arose from two vocabularies in Python. `ratatui` has a single `Color`, so that bug class nearly vanishes. What remains is TOML parsing (`theme-config`), which must accept uppercase (`"Red"`), whitespace (`" blue "`), and short hex (`#fff`) in addition to long hex (`#ffffff`), and **fail without crashing**: invalid value ⇒ that color falls back to the terminal's color and adds a warning **identifying the field** ("Invalid color" scenario). A single function parses text into `Color`; both validation and rendering call it, so validation and rendering cannot diverge.
 
-**Padrão herdado.** Sem tema, a cor é a de **reset** do terminal (`Color::Reset`, incluindo o fundo), não uma paleta própria. Tema parcial: cada cor não declarada continua sendo reset. Tema ativo inexistente, TOML malformado e arquivo ilegível produzem aviso numa linha e o tema do terminal; o arquivo ausente não produz aviso.
+**Inherited default.** Without a theme, colors are the terminal **reset** (`Color::Reset`, including background), not a custom palette. Partial theme: every undeclared color remains reset. Missing active theme, malformed TOML, and unreadable file produce a one-line warning and fall back to the terminal theme; a missing file produces no warning.
 
-**Cor nunca sozinha (achado 16).** Todo significado carregado por cor existe também em texto: modelo (nome da família), estado (texto no nó, incluindo interrompido e desconhecido), ator do log (nome), legenda por família com a mesma cor do grafo e do log. **Única exceção documentada:** o último degrau da degradação (D6), em que cada agente vira uma marca colorida; ali a identificação continua no log e as contagens, no rodapé. Terminal sem cor ou cor desabilitada: o conteúdo continua legível (cenário "Terminal sem cor"); o nó de passagem é distinto por **forma** (estilo da caixa), não só por tom.
+**Color never alone (finding 16).** Every meaning carried by color also exists in text: model (family name), state (text on the node, including interrupted and unknown), log actor (name), per-family legend using the same color as the graph and log. **Only documented exception:** the last degradation step (D6), where each agent becomes a colored mark; there, identification remains in the log and counts remain in the footer. Colorless terminal or disabled color: content remains legible ("Colorless terminal" scenario); the pass-through node is distinguished by **shape** (box style), not just shade.
 
-*Alternativa*: paleta própria como padrão. Rejeitada: a spec manda herdar, e uma paleta imposta quebra fundo claro.
+*Alternative*: a built-in default palette. Rejected: the spec mandates inheritance, and an imposed palette breaks light backgrounds.
 
-### D9 — Laço próprio, sem temporizador destacado; terminal restaurado mesmo em pânico
+### D9 — Own event loop, no detached timer; terminal restored even on panic
 
-Achado 14: o tique do Python continuava consultando widgets já removidos e falhava de forma intermitente em ~12% das execuções (0 em 40 depois da correção). Um **laço único dono do terminal** não tem esse modo de falha: a cada volta ele espera por tecla/redimensionamento com `poll` de timeout igual ao próximo prazo (próxima sondagem ou próximo tique de animação), atualiza o `Observador`, decide pelo D2 e desenha. Não há temporizador que sobreviva à tela, nem segunda thread tocando o estado de desenho. A sondagem continua no `Sondador` existente; se rodar em thread própria, ela só **envia rodadas** por canal e nunca toca o terminal.
+Finding 14: Python's tick kept querying already-removed widgets and failed intermittently in ~12% of runs (0 in 40 after the fix). A **single loop owning the terminal** does not have this failure mode: on each iteration it waits for key/resize via `poll` with a timeout equal to the next deadline (next poll or next animation tick), refreshes `Observer`, decides via D2, and draws. No timer outlives the screen, and no second thread touches drawing state. Polling stays in the existing `Poller`; if it runs on its own thread, it only **sends poll rounds** over a channel and never touches the terminal.
 
-**Restauração.** Entrar em tela alternada e modo raw é efeito colateral global, então a saída tem de desfazê-lo **em todos os caminhos**: saída normal (atalho de encerrar, código 0), erro de leitura propagado e **pânico**. Mecanismo: um guarda com `Drop` que restaura o terminal, mais um `panic hook` que restaura **antes** de imprimir a mensagem, para o rastreamento não sair dentro da tela alternada nem ficar o terminal em modo raw. Teste: um pânico forçado leva a um terminal restaurado e a código de saída ≠ 0.
+**Restoration.** Entering the alternate screen and raw mode is a global side effect, so exit must undo it **on every path**: normal exit (quit shortcut, exit code 0), propagated read error, and **panic**. Mechanism: a `Drop` guard that restores the terminal, plus a `panic hook` that restores **before** printing the message so the backtrace does not print inside the alternate screen or leave the terminal in raw mode. Test: a forced panic yields a restored terminal and exit code ≠ 0.
 
-A spec pede também que erros de leitura, linhas não reconhecidas e perda do arquivo observado apareçam **na interface** (barra de status com o contador; mensagem de sessão indisponível preservando o último estado), sem derrubar nem exibir rastreamento. O laço trata essas falhas como estado a desenhar, nunca como `Err` que o encerra.
+The spec also requires that read errors, unrecognized lines, and loss of the observed file appear **in the UI** (status bar with counter; session-unavailable message preserving the last state) without crashing or printing a backtrace. The loop treats these failures as drawable state, never as an `Err` that terminates it.
 
-### D10 — Chaves do TOML em inglês e onde mora cada ajuste
+### D10 — English TOML keys and where each setting lives
 
-Fecha a questão aberta do original (que tinha escolhido português): **chaves em inglês** (`theme`, `themes`, `frame_rate`, e as cores por papel). Cada capability declara os próprios ajustes: a taxa de quadros é de `observer-tui`; o intervalo de obsolescência segue de `session-source`; as cores e o tema ativo, de `theme-config`. O arquivo é um só (`<config>/agent-monitor/config.toml`, `XDG_CONFIG_HOME` quando definida e não vazia). Campo desconhecido é aviso, não erro fatal. A leitura do arquivo e o `toml` ficam em `app/`, onde já estão.
+Closes the open question from the original project (which had picked Portuguese): **English keys** (`theme`, `themes`, `frame_rate`, and role colors). Each capability declares its own settings: frame rate belongs to `observer-tui`; staleness interval stays in `session-source`; colors and active theme belong to `theme-config`. There is a single file (`<config>/agent-monitor/config.toml`, using `XDG_CONFIG_HOME` when set and non-empty). Unknown fields produce a warning, not a fatal error. File reading and `toml` stay in `app/`, where they already live.
 
-### D11 — Medição de CPU: antes e depois de cada decisão de desempenho
+### D11 — CPU measurement: before and after for every performance decision
 
-Regra do projeto (`config.yaml`, `rules.design`): toda decisão de desempenho cita o número do Python, o número já medido em Rust, e como será medida depois.
+Project rule (`config.yaml`, `rules.design`): every performance decision cites the Python number, the already-measured Rust number, and how it will be measured afterward.
 
-Método único, o do `DESEMPENHO.md` e o já em uso: CPU do processo sobre tempo de parede, em % de **um** núcleo, `libc::getrusage` (`ru_utime` + `ru_stime`, `app/src/cpu.rs`), **36 sub-agentes**, sondagem **200 ms**, janela de **10 s**.
+Single methodology, from `PERFORMANCE.md` and already in use: process CPU over wall-clock time, as % of **one** core, `libc::getrusage` (`ru_utime` + `ru_stime`, `app/src/cpu.rs`), **36 sub-agents**, **200 ms** polling, **10 s** window.
 
-| Decisão | Antes (Python / Rust medido) | Alvo | Como medir depois |
+| Decision | Before (Python / Rust measured) | Target | How to measure after |
 | --- | --- | --- | --- |
-| Aplicação inteira | Python ~**11%**; Rust só dados 0,41% (sessão real), 0,63% (36 agentes) | **< 3%** | binário com a TUI sobre a fixture de 36 agentes, 10 s, `getrusage`; também o indicador da barra de título |
-| Renderização (D1) | Python ~**10%**; Rust: não medido ainda | ≲ **2,4 pontos** (orçamento = 3 − 0,63) | CPU total menos a da camada de dados medida isoladamente, mesma janela |
-| `draw` só com mudança ou tique (D2) | 8 desenhos/s incondicionais | **0 desenhos/s** ocioso; ≈ 0 CPU extra no ocioso | contador de `draw` por segundo e CPU em ocioso, ocupado sem dados, ocupado com atividade |
-| Taxa de quadros (D3) | 8 Hz sem medição | 4 Hz declarado na spec, confirmado por curva | CPU para 1, 2, 4, 8, 15 Hz, regime ocupado; confirmar que 4 Hz segue fluido com total < 3% da aplicação inteira; se não, o valor volta como delta de spec |
-| Atalho ASCII (D5) | **191.325** medidas de largura em 5 s (~38 mil/s) | caminho caro ≈ 0 em texto ASCII | contador de strings no caminho caro por segundo, fixtures ASCII e emoji/CJK |
-| Posicionar etapas candidatas (D6) | sem equivalente | µs por quadro, dentro da renderização | microbenchmark do layout com 36 agentes |
-| Leitura (inalterada, 0,87% → 0,41–0,63%) | Python 0,87% | não regredir | headless existente, antes e depois de acrescentar a TUI |
+| Entire application | Python ~**11%**; Rust data-only 0.41% (real session), 0.63% (36 agents) | **< 3%** | binary with TUI on the 36-agent fixture, 10 s, `getrusage`; also the title-bar indicator |
+| Rendering (D1) | Python ~**10%**; Rust: not yet measured | ≲ **2.4 points** (budget = 3 − 0.63) | total CPU minus isolated data-layer CPU, same window |
+| `draw` only on change or tick (D2) | 8 unconditional draws/s | **0 draws/s** idle; ≈ 0 extra CPU when idle | `draw`/s counter and CPU across idle, busy without data, and busy with activity |
+| Frame rate (D3) | 8 Hz unmeasured | 4 Hz declared in spec, confirmed by curve | CPU for 1, 2, 4, 8, 15 Hz, busy regime; confirm 4 Hz remains smooth with total < 3%; otherwise return value as spec delta |
+| ASCII fast path (D5) | **191,325** width measurements in 5 s (~38k/s) | expensive path ≈ 0 on ASCII text | counter of strings entering expensive path per second, ASCII and emoji/CJK fixtures |
+| Laying out candidate stages (D6) | no equivalent | µs per frame, inside rendering budget | layout microbenchmark with 36 agents |
+| Reading (unchanged, 0.87% → 0.41–0.63%) | Python 0.87% | no regression | existing headless mode, before and after adding TUI |
 
-Duas ressalvas de método. Primeiro, o ~11% do Python **precisa ser reconferido** antes de ser usado como justificativa (nota do `DESEMPENHO.md`; já é pendência da change anterior). Segundo, o número do "depois" só vale se medido **em terminal real**, não em `TestBackend`, porque a escrita de bytes no emulador é parte do custo. A medição é decisão da change, mas **a entrega do número é critério de aceite**, não promessa.
+Two methodology caveats. First, Python's ~11% **must be re-verified** before being used as justification (note in `PERFORMANCE.md`; already a pending item from the previous change). Second, the "after" number only counts if measured **in a real terminal**, not `TestBackend`, because writing bytes to the emulator is part of the cost. Measurement is a design decision of this change, and **delivering the number is an acceptance criterion**, not a promise.
 
 ## Risks / Trade-offs
 
-- **Paleta ANSI em que azul e magenta se confundem** → a cor nunca é a única portadora (D8): família e estado existem em texto, e a legenda os nomeia. A exceção do último degrau é aceita e documentada.
-- **Terminal sem cor** → o texto basta; nó de passagem distinto por forma, não por tom. Verificar com `NO_COLOR` e com o tema todo em reset.
-- **Herança de tema só se verifica em terminal real (achado 18)** → captura headless resolve cores com a paleta da biblioteca, não com a do emulador, e foi a **única** tarefa do projeto original que ficou em aberto por isso. Não se promete verificação automática: a tarefa de tema declara verificação **manual** em terminal de fundo claro e em terminal de fundo escuro, com o comportamento observável (texto legível, fundo do emulador mantido, troca de paleta refletida sem mexer na configuração). `TestBackend` prova que o estilo é `Reset`, não que o resultado é legível.
-- **Profundidade grande em terminal estreito** → a árvore mostra as colunas mais próximas da raiz e conta os ocultos (D6); a largura do nó encolhe junto com a tela. O teste de propriedade cobre larguras pequenas, incluindo menores que uma coluna.
-- **O sinalizador de mudança perder um evento** → D2: a revisão do log não cobre o estado inteiro nem a transição por tempo. Mitigação: revisão própria do `Observador` mais a tupla `(Contagem, ocupada)`; teste de que um agente que fica obsoleto sem novo byte provoca redesenho.
-- **Pânico deixa o terminal em modo raw** → guarda com `Drop` mais `panic hook` (D9), com teste.
-- **Medição em `TestBackend` subestimar o custo real** → o número oficial é em terminal real (D11).
-- **Taxa de quadros baixa demais parecer travada** → piso de 1 quadro/s imposto pela spec (≤ 1 s para um evento novo) e curva medida para confirmar o padrão de 4 quadros/s declarado na spec (D3); se não confirmar, o valor volta como delta de spec.
-- **Trade-off aceito**: reconstruir o buffer inteiro a cada `draw` custa mais do que atualizar células à mão, em troca de um modelo sem estado de tela para ficar inconsistente. A medição decide se o preço cabe; o D2 reduz quantas vezes ele é pago.
+- **ANSI palette where blue and magenta look similar** → color is never the sole carrier (D8): family and state exist in text, and the legend names them. The last-step exception is accepted and documented.
+- **Colorless terminal** → text suffices; pass-through node is distinguished by shape, not shade. Verify with `NO_COLOR` and with the theme all reset.
+- **Theme inheritance can only be verified in a real terminal (finding 18)** → headless capture resolves colors using the library's palette rather than the emulator's, which was the **only** task left open in the original project for that reason. Automated visual verification is not promised: the theme task declares **manual** verification in a light-background and dark-background terminal, with observable behavior (legible text, emulator background preserved, palette change reflected without editing config). `TestBackend` proves the style is `Reset`, not that the output is legible.
+- **Deep nesting in a narrow terminal** → the tree shows the columns closest to the root and counts hidden agents (D6); node width shrinks with the screen. Property testing covers narrow widths, including narrower than a single column.
+- **Change flag missing an event** → D2: log revision does not cover the full state or time-based transitions. Mitigation: `Observer`'s own revision plus the `(Counts, busy)` tuple; test that an agent going stale with no new bytes triggers a redraw.
+- **Panic leaving the terminal in raw mode** → `Drop` guard plus `panic hook` (D9), with tests.
+- **Measuring in `TestBackend` underestimating real cost** → the official number is measured in a real terminal (D11).
+- **Too-low frame rate feeling sluggish** → 1 frame/s floor imposed by the spec (≤ 1 s for a new event) and measured curve to confirm the spec's 4 frames/s default (D3); if unconfirmed, the value goes back as a spec delta.
+- **Accepted trade-off**: rebuilding the full buffer on every `draw` costs more than hand-updating cells, in exchange for a model with no screen state to go stale. Measurement decides whether the price fits; D2 reduces how often it is paid.
 
 ## Migration Plan
 
-Sem migração: projeto sem usuários nem dados persistidos, e o painel em Python segue como referência de CPU. Ordem de execução:
+No migration: project has no users or persisted data, and the Python dashboard remains as the CPU reference. Execution order:
 
-1. Commit de linha de base (achado 19) antes de qualquer teste de regressão.
-2. Adicionar `ratatui` e `crossterm` ao `app/` (e `proptest` como dev-dependency). O `domain/` não muda; conferir pelo `Cargo.toml` e pelo `clippy` que continua sem elas.
-3. Tema e configuração: parsing de cor, resolução com avisos, localização do arquivo (cenários de `theme-config`).
-4. Layout puro (D4, D6, D7) com os cenários e a propriedade de ocultos.
-5. Desenho e laço (D2, D3, D9): guarda de terminal, atalhos, rolagem pausável, `draw` condicional, revisão do `Observador`.
-6. CLI de verdade: o painel como comando principal, headless como opção, `--help`; renomear o binário e atualizar os quatro testes que usam `CARGO_BIN_EXE_app`.
-7. Medição de CPU conforme D11, em terminal real, e registro do "antes/depois" na própria change.
-8. Verificação manual de herança de tema em terminal claro e escuro (achado 18).
+1. Baseline commit (finding 19) before any regression test.
+2. Add `ratatui` and `crossterm` to `app/` (and `proptest` as a dev-dependency). `domain/` does not change; confirm via `Cargo.toml` and `clippy` that it remains free of them.
+3. Theme and config: color parsing, resolution with warnings, file discovery (`theme-config` scenarios).
+4. Pure layout (D4, D6, D7) with scenarios and the hidden-agents property.
+5. Drawing and event loop (D2, D3, D9): terminal guard, shortcuts, pausable scrolling, conditional `draw`, `Observer` revision.
+6. Real CLI: dashboard as main command, headless as an option, `--help`; rename binary and update the four tests using `CARGO_BIN_EXE_app`.
+7. CPU measurement per D11, in a real terminal, recording "before/after" in this change.
+8. Manual verification of theme inheritance in light and dark terminals (finding 18).
 
-Rollback: reverter ao commit de linha de base; a camada de dados e o modo headless seguem funcionando sozinhos, porque a TUI só consome o que já existe.
+Rollback: revert to the baseline commit; the data layer and headless mode continue working standalone because the TUI only consumes what already exists.
 
 ## Open Questions
 
-- **Confirmar 4 quadros/s como padrão da taxa de quadros.** O valor está declarado na spec; resta **confirmá-lo contra o alvo de < 3%** (D3, D11) com a curva CPU × taxa na fixture de 36 agentes. Se a medição não sustentar 4, a mudança do padrão exige delta na spec, não decisão local.
-- **Nome do binário.** Hoje é `app`, que é ruim; quatro testes usam `CARGO_BIN_EXE_app`. **Resolvido:** o usuário confirmou `agent-monitor` em 2026-11-21, e o diretório de configuração da spec acompanha (`<config>/agent-monitor/config.toml`). Os testes usam `CARGO_BIN_EXE_agent-monitor`. Não muda o comportamento.
-- **Como o `Observador` expõe a revisão geral** (D2): contador novo no `Observador` ou combinação das revisões de `Log`, fold e nós. Detalhe de implementação, dentro da decisão tomada.
-- **Reconferir o ~11% do Python** antes de usá-lo como justificativa. Se já estiver perto de 3%, o port é escolha de arquitetura e não de desempenho; não muda este desenho.
+- **Confirm 4 frames/s as the default frame rate.** The value is declared in the spec; it remains to **confirm it against the < 3% target** (D3, D11) via the CPU × rate curve on the 36-agent fixture. If measurement does not support 4, changing the default requires a spec delta rather than a local decision.
+- **Binary name.** Currently `app`, which is poor; four tests use `CARGO_BIN_EXE_app`. **Resolved:** the user confirmed `agent-monitor` on 2026-11-21, and the spec's config directory matches (`<config>/agent-monitor/config.toml`). Tests use `CARGO_BIN_EXE_agent-monitor`. No behavior change.
+- **How `Observer` exposes the overall revision** (D2): a new counter on `Observer` or combining revisions from `Log`, fold, and nodes. Implementation detail within the decision already made.
+- **Re-verify Python's ~11%** before using it as justification. If it is already near 3%, the port is an architectural choice rather than a performance one; it does not change this design.

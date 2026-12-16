@@ -1,51 +1,51 @@
 ## MODIFIED Requirements
 
-### Requirement: Composição da tela
+### Requirement: Screen composition
 
-A interface SHALL ocupar a tela inteira do terminal e SHALL apresentar, de cima para baixo, as seguintes regiões: uma barra de título com a identificação da sessão e da fonte observada (`Claude Code` ou `Antigravity`); uma legenda de cores; uma região de grafo com a árvore de agentes ativos, enraizada na sessão principal; uma divisória, em forma de régua, que separa o grafo do log; um painel de log de eventos; e um rodapé com a barra de status.
+The interface SHALL occupy the entire terminal screen and SHALL display, from top to bottom, the following regions: a title bar identifying the session and the observed source (`Claude Code` or `Antigravity`); a color legend; a graph region showing the active agents tree rooted at the main session; a divider rule separating the graph from the log; an event log panel; and a footer with the status bar.
 
-#### Scenario: Sessão em andamento com sub-agentes
+#### Scenario: Active session with sub-agents
 
-- **WHEN** a sessão observada está ativa e tem sub-agentes em execução
-- **THEN** todas as regiões estão visíveis ao mesmo tempo, sem rolagem necessária para enxergar a raiz da árvore, os agentes ativos e a barra de status
+- **WHEN** the observed session is active and has running sub-agents
+- **THEN** all regions are visible simultaneously, with no scrolling needed to see the tree root, active agents, and status bar
 
-#### Scenario: Sessão sem sub-agentes
+#### Scenario: Session without sub-agents
 
-- **WHEN** a sessão não tem nenhum sub-agente em execução
-- **THEN** a região do grafo exibe a sessão principal com um estado vazio explícito e as demais regiões continuam visíveis
+- **WHEN** the session has no running sub-agents
+- **THEN** the graph region displays the main session with an explicit empty state and the remaining regions stay visible
 
-#### Scenario: Divisória entre grafo e log
+#### Scenario: Divider between graph and log
 
-- **WHEN** a interface é desenhada
-- **THEN** uma divisória ocupa a largura da tela entre a região do grafo e o painel de log
+- **WHEN** the interface is drawn
+- **THEN** a divider spans the screen width between the graph region and the log panel
 
-#### Scenario: Barra de título identifica sessão do Antigravity
+#### Scenario: Title bar identifies Antigravity session
 
-- **WHEN** o painel observa uma sessão do Antigravity CLI
-- **THEN** a barra de título identifica a fonte como `Antigravity` em vez de `Claude Code`, e campos ausentes continuam tratados conforme o contrato (sem valores inventados)
+- **WHEN** the panel observes an Antigravity CLI session
+- **THEN** the title bar identifies the source as `Antigravity` instead of `Claude Code`, and missing fields continue to be handled per the contract (no invented values)
 
-### Requirement: Cores por papel
+### Requirement: Colors by role
 
-A interface SHALL atribuir uma cor a cada nó conforme a família do modelo que ele usa — cobrindo as famílias Claude (`opus`, `sonnet`, `haiku`), as famílias Gemini (`gemini-pro`, `gemini-flash`, `gemini`) e `unknown` — de forma consistente entre o grafo, o log e a legenda, e a legenda SHALL declarar o significado de cada cor em uso. As cores SHALL vir do tema resolvido, e não de constantes do código.
+The interface SHALL assign a color to each node according to the model family it uses — covering Claude families (`opus`, `sonnet`, `haiku`), Gemini families (`gemini-pro`, `gemini-flash`, `gemini`), and `unknown` — consistently across the graph, log, and legend, and the legend SHALL declare the meaning of every color in use. Colors SHALL come from the resolved theme rather than hardcoded constants.
 
-A informação transmitida pela cor SHALL estar também disponível em texto, para quem não distingue as cores ou usa um terminal monocromático.
+Information conveyed by color SHALL also be available in text for users who cannot distinguish colors or use a monochrome terminal.
 
-#### Scenario: Legenda corresponde ao grafo
+#### Scenario: Legend matches graph
 
-- **WHEN** a sessão usa mais de uma família de modelo
-- **THEN** a legenda lista cada família presente com a mesma cor usada nos nós e nas entradas de log correspondentes
+- **WHEN** the session uses more than one model family
+- **THEN** the legend lists each present family in the same color used on the corresponding nodes and log entries
 
-#### Scenario: Sessão Antigravity com modelos Gemini distintos
+#### Scenario: Antigravity session with distinct Gemini models
 
-- **WHEN** a sessão principal usa um modelo Gemini de camada Pro/Neon (como `gemini-4-neon-high`) e um sub-agente usa um modelo Gemini de camada Flash/Hydrogen (como `gemini-4-hydrogen-tiered-high`)
-- **THEN** cada nó recebe a cor da sua família (`gemini-pro` e `gemini-flash`), a legenda lista exatamente essas duas famílias com as mesmas cores, e os nomes de modelo aparecem de forma abreviada e legível em texto
+- **WHEN** the main session uses a Pro/Neon-tier Gemini model (such as `gemini-4-neon-high`) and a sub-agent uses a Flash/Hydrogen-tier Gemini model (such as `gemini-4-hydrogen-tiered-high`)
+- **THEN** each node receives its family's color (`gemini-pro` and `gemini-flash`), the legend lists exactly those two families with the same colors, and model names appear abbreviated and legible in text
 
-#### Scenario: Terminal sem cor
+#### Scenario: Colorless terminal
 
-- **WHEN** o terminal não suporta cor ou a cor está desabilitada
-- **THEN** modelo e estado continuam legíveis em texto, sem perda de informação
+- **WHEN** the terminal does not support color or color is disabled
+- **THEN** model and state remain legible in text with no loss of information
 
-#### Scenario: Troca de tema
+#### Scenario: Theme switch
 
-- **WHEN** o tema ativo muda e a sessão é observada de novo
-- **THEN** a cor de cada família muda junto, e a legenda continua correspondendo ao que está desenhado
+- **WHEN** the active theme changes and the session is observed again
+- **THEN** each family's color changes accordingly, and the legend continues matching what is drawn

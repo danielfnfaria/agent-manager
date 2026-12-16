@@ -1,22 +1,22 @@
 ## MODIFIED Requirements
 
-### Requirement: Tema padrão herdado do terminal
+### Requirement: Default theme inherited from terminal
 
-Na ausência de tema configurado, o sistema SHALL usar as cores do terminal do usuário, de modo que o painel acompanhe a paleta e a luminosidade já configuradas ali, em vez de impor cores próprias. Frente e fundo SHALL ser herdados do terminal em **todas as regiões, exceto a barra de título e a barra de status**.
+In the absence of a configured theme, the system SHALL use the user's terminal colors so that the panel follows the palette and lightness already configured there instead of imposing its own colors. Foreground and background SHALL be inherited from the terminal in **all regions except the title bar and status bar**.
 
-A barra de título e a barra de status SHALL receber um fundo próprio, que destaca os rótulos do resto do painel. Esse fundo SHALL ser uma cor **ANSI nomeada**, nunca indexada nem RGB, de modo que ainda venha da paleta do usuário. O texto sobre ele SHALL usar uma cor ANSI clara e SHALL NOT usar a cor de reset, para que a faixa continue legível em terminal de fundo claro.
+The title bar and status bar SHALL receive their own background, separating their labels from the rest of the panel. That background SHALL be a **named ANSI** color, never indexed or RGB, so that it still comes from the user's palette. Text over it SHALL use a light ANSI color and SHALL NOT use the reset color, so the bar remains legible in light-background terminals.
 
-#### Scenario: Terminal claro
+#### Scenario: Light terminal
 
-- **WHEN** o terminal usa fundo claro e o usuário não configurou tema
-- **THEN** o painel é renderizado com as cores do terminal, legível sobre fundo claro
+- **WHEN** the terminal uses a light background and the user has not configured a theme
+- **THEN** the panel renders with the terminal's colors, legible on a light background
 
-#### Scenario: Paleta personalizada do terminal
+#### Scenario: Custom terminal palette
 
-- **WHEN** o usuário troca a paleta do emulador de terminal
-- **THEN** o painel passa a usar as cores novas, sem alteração de configuração do próprio painel
+- **WHEN** the user changes the terminal emulator's palette
+- **THEN** the panel adopts the new colors with no changes to the panel's own configuration
 
-#### Scenario: Faixa de título e de status legível em qualquer terminal
+#### Scenario: Title and status bars legible in any terminal
 
-- **WHEN** o usuário não configurou tema e o terminal usa fundo claro ou escuro
-- **THEN** a barra de título e a barra de status têm fundo de cor ANSI nomeada e texto de cor ANSI clara, nunca de reset, e continuam legíveis; todas as demais regiões mantêm frente e fundo do terminal
+- **WHEN** the user has not configured a theme and the terminal uses either a light or dark background
+- **THEN** the title bar and status bar have a named ANSI background and light ANSI text, never reset, and remain legible; all other regions preserve the terminal's foreground and background

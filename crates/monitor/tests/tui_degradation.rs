@@ -779,7 +779,7 @@ fn hidden_indicator_never_leaves_a_reserved_line_blank_at_narrow_width() {
             }
             let inner = usize::from(q.block(Region::Graph).expect("graph").area.width);
             if g.indicator {
-                let last = graph_lines(&q).last().expect("linha");
+                let last = graph_lines(&q).last().expect("line");
                 assert!(last.contains('+'), "{wide}x{alt}: reserved line left blank");
                 assert_eq!(indicator_number(&q), Some(g.hidden), "{wide}x{alt}");
             } else {

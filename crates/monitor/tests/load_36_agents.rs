@@ -26,7 +26,7 @@ fn load_has_36_agents_with_no_malformed_line_and_36_nodes() {
     // Anticorruption layer: no transcript (main or agent) has a malformed line.
     let mut reader = IncrementalReader::new(&transcript);
     reader.read_new().unwrap();
-    assert_eq!(reader.malformed(), 0, "principal");
+    assert_eq!(reader.malformed(), 0, "main");
     for name in &files {
         let mut reader = IncrementalReader::new(dir.join(name));
         reader.read_new().unwrap();

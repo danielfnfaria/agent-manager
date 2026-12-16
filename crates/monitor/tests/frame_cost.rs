@@ -30,7 +30,7 @@ fn observer(emoji_and_cjk: bool) -> (TempDir, Observer) {
     let transcript = load::generate(&tmp.path().join("claude"));
     if emoji_and_cjk {
         // Log text with CJK and emoji: it is what the panel measures in the summary column.
-        let body = std::fs::read_to_string(&transcript).expect("ler principal");
+        let body = std::fs::read_to_string(&transcript).expect("read main");
         std::fs::write(
             &transcript,
             body.replace("answer ", "日本語のタスク 😀 answer ")

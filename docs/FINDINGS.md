@@ -12,7 +12,7 @@ A port does not inherit the code, but it inherits the pitfalls. This is the list
 
 ### 1. Missing `finished` treated as an indeterminate state
 **Symptom**: `active 0 · unknown 2` with two agents demonstrably running.
-**Cause**: the key is only written when the agent finishes. See `PLATAFORMA.md`, pitfall no. 1.
+**Cause**: the key is only written when the agent finishes. See `PLATFORM.md`, pitfall no. 1.
 **Test**: meta without `finished` with a transcript written just now ⇒ running; with a
 transcript idle for longer than the interval ⇒ unknown.
 
@@ -41,7 +41,7 @@ timezone-aware "now".
 
 ### 5. Silence mistaken for idleness
 **Symptom**: session marked idle while the model was thinking.
-**Cause**: rule "N seconds without an event ⇒ idle", with a short N. See `PLATAFORMA.md`,
+**Cause**: rule "N seconds without an event ⇒ idle", with a short N. See `PLATFORM.md`,
 pitfall no. 3.
 **Test**: open turn, 90 s of silence ⇒ still busy; end of turn ⇒ idle.
 
@@ -92,7 +92,7 @@ room for one more** — never free lines with something hidden.
 ### 12. Width measured in characters, not cells
 **Symptom**: emoji and CJK overflow the box border.
 **Cause**: `len()` instead of the terminal cell width.
-**Performance caveat**: measuring cell by cell is expensive (see `DESEMPENHO.md`). The way
+**Performance caveat**: measuring cell by cell is expensive (see `PERFORMANCE.md`). The way
 is a shortcut for ASCII text, which is almost everything.
 
 ### 13. Card content cut off when the title wraps

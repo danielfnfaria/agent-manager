@@ -1,4 +1,4 @@
-//! Compact one-line Fluxo B agent flow, session token total, and detailed
+//! Compact one-line agent flow, session token total, and detailed
 //! curated memory widget for the tmux status bar (`agent-manager tmux-status`).
 //!
 //! Renders the live session root, its sub-agent tree, accumulated tokens, and
@@ -52,7 +52,7 @@ const MEMORY_ACTIVE_COLOR: &str = "colour81";
 const MEMORY_READ_COLOR: &str = "colour75";
 const HANDOFF_ALERT_COLOR: &str = "colour221";
 
-/// One sub-agent dot in the Fluxo B status line.
+/// One sub-agent dot in the compact agent flow status line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentDot {
     pub state: AgentState,
@@ -510,7 +510,7 @@ fn cap_levels(levels: &[Vec<AgentDot>], max_dots: usize) -> (Vec<Vec<&AgentDot>>
     (kept_levels, total - max_dots)
 }
 
-/// Formats `snapshot` into the Fluxo B + session + memory tmux status string.
+/// Formats `snapshot` into the compact agent flow + session + memory tmux status string.
 ///
 /// Uses `#[fg=...]` / `#[fg=default]` so the user's tmux status bar background is
 /// never overwritten. When `color_mode == StatusColorMode::None`, emits plain text.

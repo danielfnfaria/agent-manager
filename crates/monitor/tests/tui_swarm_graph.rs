@@ -763,7 +763,7 @@ fn swarm_degrades_gracefully_across_tight_heights_and_narrow_widths() {
                 id: "u2",
                 parent: Some("u1"),
                 kind: Some("swarm"),
-                description: Some("ação-worker-long-name-exceeds-card"),
+                description: Some("café-worker-long-name-exceeds-card"),
                 model: Some("gemini-4-hydrogen"),
                 state: WorkerState::Waiting,
             },

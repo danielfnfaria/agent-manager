@@ -168,7 +168,7 @@ fn empty_state_with_all_agents_completed() {
 fn width_table_and_nothing_overflows_the_border() {
     let cases: [(&str, usize); 6] = [
         ("abc", 3),
-        ("ação", 4),
+        ("café", 4),
         ("😀", 2),
         ("日本語", 6),
         ("👨‍👩‍👧", 2),
@@ -280,17 +280,17 @@ fn contested_height_log_at_the_floor_and_tree_gets_the_rest() {
 #[test]
 fn cut_of_non_ascii_data_measuring_exactly_one_cell_more_does_not_overflow_the_border() {
     use monitor::tui::frame::LineBuilder;
-    // `sessão` is deliberately kept in Portuguese: it is non-ASCII data (accented) used to exercise width cuts.
-    // It measures 6; with a 6-cell limit the `sessão` body + rest does not fit, the remainder is 5 and the piece measures remainder + 1: the line used to overflow by 1 cell.
+    // `résumé` is non-ASCII data (accented) used to exercise width cuts.
+    // It measures 6; with a 6-cell limit the `résumé` body + rest does not fit, the remainder is 5 and the piece measures remainder + 1: the line used to overflow by 1 cell.
     for max in 1..=12usize {
         let mut m = LineBuilder::new();
-        m.data("sessão").fixed("  long body");
+        m.data("résumé").fixed("  long body");
         let line = m.up_to(max);
         assert!(width_by_grapheme(&line) <= max, "{max}: {line:?}");
     }
     let mut m = LineBuilder::new();
-    m.data("sessão").fixed("  long body");
-    assert_eq!(m.up_to(6), "sessã…");
+    m.data("résumé").fixed("  long body");
+    assert_eq!(m.up_to(6), "résum…");
 }
 
 // ---------------------------------------------------------------- 18.8

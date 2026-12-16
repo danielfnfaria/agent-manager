@@ -1,159 +1,159 @@
 ## ADDED Requirements
 
-### Requirement: Console de comandos do painel
+### Requirement: Panel command console
 
-A interface SHALL oferecer um console de comandos **do painel**, aberto pela tecla `/`, que altera apenas a apresentação do painel e SHALL NOT enviar nada à sessão observada.
+The interface SHALL provide a **panel** command console, opened by the `/` key, that alters only the panel's presentation and SHALL NOT send anything to the observed session.
 
-Enquanto o console está aberto, as teclas digitadas SHALL ir para a linha de comando e SHALL NOT acionar atalhos. O console SHALL fechar por `Esc`, por confirmação de uma linha vazia e por apagar com a linha já vazia, e o atalho de encerrar o observador SHALL continuar disponível de dentro dele.
+While the console is open, typed keys SHALL go to the command line and SHALL NOT trigger shortcuts. The console SHALL close on `Esc`, on confirming an empty line, and on deleting when the line is already empty, and the shortcut to quit the observer SHALL remain available from inside it.
 
-Um comando desconhecido ou um argumento recusado SHALL manter o console aberto com uma mensagem legível e SHALL NOT alterar nada.
+An unknown command or a rejected argument SHALL keep the console open with a readable message and SHALL NOT change anything.
 
-#### Scenario: Abrir e digitar
+#### Scenario: Open and type
 
-- **WHEN** o usuário aciona `/` e digita texto
-- **THEN** uma linha de comando aparece com o que foi digitado, nenhum atalho é acionado e nada é enviado à sessão observada
+- **WHEN** the user triggers `/` and types text
+- **THEN** a command line appears showing what was typed, no shortcut is triggered, and nothing is sent to the observed session
 
-#### Scenario: Sair de dentro do console
+#### Scenario: Quit from inside the console
 
-- **WHEN** o console está aberto e o usuário aciona o atalho de encerrar o observador
-- **THEN** o observador restaura o terminal e encerra com código de saída zero
+- **WHEN** the console is open and the user triggers the quit-observer shortcut
+- **THEN** the observer restores the terminal and exits with exit code zero
 
-#### Scenario: Fechar sem executar
+#### Scenario: Close without executing
 
-- **WHEN** o console está aberto e o usuário aciona `Esc`
-- **THEN** o console fecha, o que foi digitado é descartado e nada no painel muda
+- **WHEN** the console is open and the user presses `Esc`
+- **THEN** the console closes, what was typed is discarded, and nothing in the panel changes
 
-#### Scenario: Comando recusado
+#### Scenario: Rejected command
 
-- **WHEN** o usuário confirma um comando que o painel não reconhece
-- **THEN** o console continua aberto, exibe uma mensagem dizendo o que foi recusado, e nenhuma cor nem estado do painel muda
+- **WHEN** the user confirms a command that the panel does not recognize
+- **THEN** the console stays open, displays a message stating what was rejected, and no color or panel state changes
 
-### Requirement: Cor da moldura segundo a cor da sessão
+### Requirement: Border color following session color
 
-A moldura do painel SHALL ser pintada com a cor da sessão quando houver uma, e com a cor do tema quando não houver.
+The panel border SHALL be painted with the session color when one is set, and with the theme color when none is set.
 
-A cor da sessão SHALL vir de duas fontes, nesta precedência: a escolha feita no console do painel, válida apenas para a execução corrente; e, na ausência dela, a cor que a sessão observada registrou no transcript. O console SHALL oferecer como desfazer a escolha e voltar a seguir o transcript.
+The session color SHALL come from two sources, in this precedence order: the choice made in the panel console, valid only for the current run; and, in its absence, the color recorded by the observed session in the transcript. The console SHALL provide a way to clear the override and resume following the transcript.
 
-Uma cor explicitamente redefinida para o padrão SHALL usar a cor do tema, e SHALL ser distinta de nunca ter havido escolha. Um nome de cor que o painel não conhece SHALL usar a cor do tema e SHALL NOT ser trocado por outra cor.
+A color explicitly reset to the default SHALL use the theme color, and SHALL be distinct from never having made a choice. A color name unknown to the panel SHALL use the theme color and SHALL NOT be replaced by another color.
 
-A cor em efeito SHALL estar disponível **em texto** na barra de status, incluindo o caso em que o painel não pinta aquela cor e mantém a do tema.
+The active color SHALL be available **as text** in the status bar, including the case where the panel does not paint that color and keeps the theme color.
 
-#### Scenario: Cor registrada pela sessão observada
+#### Scenario: Color recorded by the observed session
 
-- **WHEN** a sessão observada registrou uma cor conhecida e o usuário não escolheu nenhuma no console
-- **THEN** a moldura é desenhada nessa cor e a barra de status nomeia a cor em texto
+- **WHEN** the observed session recorded a known color and the user has not chosen one in the console
+- **THEN** the border is drawn in that color and the status bar names the color in text
 
-#### Scenario: Escolha do painel sobrepõe a da sessão
+#### Scenario: Panel choice overrides the session color
 
-- **WHEN** a sessão observada registrou uma cor e o usuário escolhe outra no console
-- **THEN** a moldura passa a usar a cor escolhida no console
+- **WHEN** the observed session recorded a color and the user chooses another in the console
+- **THEN** the border switches to the color chosen in the console
 
-#### Scenario: Voltar a seguir a sessão observada
+#### Scenario: Resume following the observed session
 
-- **WHEN** o usuário desfaz, no console, a escolha de cor do painel
-- **THEN** a moldura volta à cor registrada pela sessão observada, ou à do tema se não houver
+- **WHEN** the user clears the panel color override in the console
+- **THEN** the border returns to the color recorded by the observed session, or to the theme color if none exists
 
-#### Scenario: Nome de cor desconhecido no transcript
+#### Scenario: Unknown color name in the transcript
 
-- **WHEN** a sessão observada registrou um nome de cor que o painel não conhece
-- **THEN** a moldura usa a cor do tema, o painel continua observando sem erro, e a barra de status mostra o nome registrado indicando que não foi aplicado
+- **WHEN** the observed session recorded a color name unknown to the panel
+- **THEN** the border uses the theme color, the panel keeps observing without error, and the status bar shows the recorded name indicating that it was not applied
 
 ## MODIFIED Requirements
 
-### Requirement: Atalhos de teclado
+### Requirement: Keyboard shortcuts
 
-A interface SHALL oferecer, no mínimo, atalhos para encerrar o observador, pausar e retomar a rolagem automática do log, alternar a exibição de ajuda com a lista de atalhos, mover a divisória entre o grafo e o log para cima e para baixo, e abrir o console de comandos do painel.
+The interface SHALL provide, at a minimum, shortcuts to quit the observer, pause and resume automatic log scrolling, toggle the help display listing shortcuts, move the divider between the graph and the log up and down, and open the panel command console.
 
-As teclas da divisória SHALL ser `[` (subir uma linha), `]` (descer uma linha), `{` (subir cinco linhas) e `}` (descer cinco linhas). A tecla do console SHALL ser `/`.
+The divider keys SHALL be `[` (up one row), `]` (down one row), `{` (up five rows), and `}` (down five rows). The console key SHALL be `/`.
 
-#### Scenario: Encerrar
+#### Scenario: Quit
 
-- **WHEN** o usuário aciona o atalho de encerrar
-- **THEN** o observador restaura o terminal ao estado anterior e encerra com código de saída zero
+- **WHEN** the user triggers the quit shortcut
+- **THEN** the observer restores the terminal to its previous state and exits with exit code zero
 
-#### Scenario: Rolagem pausada
+#### Scenario: Paused scrolling
 
-- **WHEN** o usuário pausa a rolagem automática
-- **THEN** novas entradas continuam sendo acumuladas, a posição de leitura não se move, e a interface indica que a rolagem está pausada
+- **WHEN** the user pauses automatic scrolling
+- **THEN** new entries continue to be accumulated, the reading position does not move, and the interface indicates that scrolling is paused
 
-#### Scenario: Mover a divisória pelo teclado
+#### Scenario: Move the divider via keyboard
 
-- **WHEN** o usuário aciona `[` ou `]`
-- **THEN** a altura do grafo muda em uma linha na direção pedida, respeitando as alturas mínimas, e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user triggers `[` or `]`
+- **THEN** the graph height changes by one row in the requested direction, respecting minimum heights, and the shortcut appears in the list shown by help
 
-#### Scenario: Mover a divisória de cinco em cinco linhas
+#### Scenario: Move the divider five rows at a time
 
-- **WHEN** o usuário aciona `{` ou `}`
-- **THEN** a altura do grafo muda em cinco linhas na direção pedida, respeitando as alturas mínimas, e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user triggers `{` or `}`
+- **THEN** the graph height changes by five rows in the requested direction, respecting minimum heights, and the shortcut appears in the list shown by help
 
-#### Scenario: Abrir o console
+#### Scenario: Open the console
 
-- **WHEN** o usuário aciona `/`
-- **THEN** o console de comandos do painel abre e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user triggers `/`
+- **THEN** the panel command console opens and the shortcut appears in the list shown by help
 
-### Requirement: Rodapé com barra de status
+### Requirement: Footer with status bar
 
-O rodapé SHALL exibir uma barra de status com, no mínimo: a contagem de agentes em execução, a contagem de agentes concluídos, o estado da sessão, e os totais de tokens acumulados, separada do painel de log por uma régua.
+The footer SHALL display a status bar with, at a minimum: the count of running agents, the count of completed agents, the session state, and the accumulated token totals, separated from the log panel by a rule.
 
-O rodapé SHALL NOT exibir a linha de comando da sessão observada.
+The footer SHALL NOT display the observed session's command line.
 
-A interface SHALL NOT oferecer campo de entrada de prompt da sessão observada nem qualquer forma de enviar comandos, texto ou sinal para ela. O console de comandos do painel SHALL ser a única entrada de texto, SHALL alterar apenas a apresentação do painel, e SHALL aparecer apenas enquanto estiver aberto.
+The interface SHALL NOT provide a prompt input field for the observed session nor any way to send commands, text, or signals to it. The panel command console SHALL be the only text input, SHALL alter only the panel's presentation, and SHALL appear only while open.
 
-Enquanto o console está aberto, ele SHALL ocupar a linha da barra de status e SHALL NOT alterar a altura de nenhuma região da tela.
+While the console is open, it SHALL occupy the status bar row and SHALL NOT change the height of any screen region.
 
-#### Scenario: Usuário digita na tela
+#### Scenario: User types on screen
 
-- **WHEN** o console está fechado e o usuário digita texto que não corresponde a um atalho
-- **THEN** nada é enviado à sessão observada e nenhum campo de entrada aparece
+- **WHEN** the console is closed and the user types text that does not match a shortcut
+- **THEN** nothing is sent to the observed session and no input field appears
 
-#### Scenario: Console não desloca a tela
+#### Scenario: Console does not shift the screen
 
-- **WHEN** o console é aberto e fechado
-- **THEN** as cinco regiões mantêm as mesmas alturas, e a barra de status reaparece ao fechar
+- **WHEN** the console is opened and closed
+- **THEN** all five regions keep the same heights, and the status bar reappears upon closing
 
-#### Scenario: Estado agregado visível
+#### Scenario: Aggregate state visible
 
-- **WHEN** há sub-agentes em execução
-- **THEN** a barra de status mostra quantos estão em execução e quantos já concluíram, e indica que a sessão está ocupada
+- **WHEN** there are running sub-agents
+- **THEN** the status bar shows how many are running and how many have already completed, and indicates that the session is busy
 
-#### Scenario: Agentes concluídos continuam contados
+#### Scenario: Completed agents remain counted
 
-- **WHEN** todos os sub-agentes terminaram e saíram da árvore
-- **THEN** a barra de status continua mostrando quantos concluíram, e a árvore mostra só a sessão principal
+- **WHEN** all sub-agents have finished and left the tree
+- **THEN** the status bar continues showing how many completed, and the tree shows only the main session
 
-### Requirement: Tema aplicado à interface
+### Requirement: Theme applied to the interface
 
-A interface SHALL obter todas as suas cores do tema resolvido pela configuração, e SHALL NOT depender de cores fixas no código.
+The interface SHALL obtain all of its colors from the theme resolved by configuration, and SHALL NOT rely on hard-coded colors.
 
-A **única exceção** SHALL ser a cor da moldura quando há cor de sessão em efeito, conforme "Cor da moldura segundo a cor da sessão": nesse caso a cor vem da sessão observada ou do console do painel, e prevalece sobre a do tema. Sem cor de sessão, a moldura volta ao tema.
+The **only exception** SHALL be the border color when a session color is in effect, per "Border color following session color": in that case the color comes from the observed session or from the panel console, and takes precedence over the theme's border color. Without a session color, the border returns to the theme.
 
-Uma troca do tema do terminal ou da configuração SHALL se refletir no painel sem alteração de código.
+Changing the terminal theme or the configuration SHALL be reflected in the panel without code changes.
 
-Um aviso de problema na configuração de tema SHALL aparecer na própria interface, em uma linha legível, sem impedir a observação.
+A warning about a problem in the theme configuration SHALL appear in the interface itself, on a readable line, without preventing observation.
 
-Sem tema configurado, a interface SHALL herdar frente e fundo do terminal em todas as regiões, **com uma exceção**: a barra de título e a barra de status SHALL receber um fundo próprio, para que os rótulos dessas barras se destaquem do corpo do painel. Esse fundo SHALL ser uma cor **ANSI nomeada**, nunca indexada nem RGB, de modo a continuar vindo da paleta do usuário; e o texto sobre ele SHALL usar uma cor ANSI clara, nunca a cor de reset, porque a cor de reset é escura em terminal de fundo claro e o texto desapareceria. Nenhuma outra região SHALL impor fundo.
+With no configured theme, the interface SHALL inherit foreground and background from the terminal in all regions, **with one exception**: the title bar and the status bar SHALL receive their own background so their labels stand out from the body of the panel. That background SHALL be a **named ANSI** color, never indexed or RGB, so it still comes from the user's palette; and text on top of it SHALL use a bright ANSI color, never the reset color, because the reset color is dark on a light-background terminal and the text would disappear. No other region SHALL impose a background.
 
-#### Scenario: Painel segue o terminal
+#### Scenario: Panel follows the terminal
 
-- **WHEN** o usuário não configurou tema algum
-- **THEN** o painel é desenhado com as cores do terminal, e nenhuma região impõe fundo próprio além da barra de título e da barra de status
+- **WHEN** the user has not configured any theme
+- **THEN** the panel is drawn with the terminal's colors, and no region imposes its own background other than the title bar and the status bar
 
-#### Scenario: Faixa das barras legível em terminal claro e escuro
+#### Scenario: Bar strips legible on light and dark terminals
 
-- **WHEN** o usuário não configurou tema algum e observa o painel
-- **THEN** a barra de título e a barra de status aparecem com fundo em cor ANSI nomeada e texto em cor ANSI clara, legíveis tanto em terminal de fundo claro quanto escuro, e o restante do painel permanece com o fundo do terminal
+- **WHEN** the user has not configured any theme and observes the panel
+- **THEN** the title bar and the status bar appear with a named ANSI background and bright ANSI text, legible on both light- and dark-background terminals, while the rest of the panel keeps the terminal background
 
-#### Scenario: Tema do usuário em vigor
+#### Scenario: User theme in effect
 
-- **WHEN** há um tema ativo válido na configuração
-- **THEN** as cores desse tema aparecem no grafo, no log e na legenda, de forma consistente entre as três regiões
+- **WHEN** there is a valid active theme in configuration
+- **THEN** that theme's colors appear in the graph, log, and legend consistently across all three regions
 
-#### Scenario: Cor de sessão prevalece sobre a do tema
+#### Scenario: Session color takes precedence over theme border
 
-- **WHEN** há cor de sessão em efeito e o tema declara outra cor de moldura
-- **THEN** a moldura usa a cor da sessão, e as demais cores continuam vindo do tema
+- **WHEN** a session color is in effect and the theme declares another border color
+- **THEN** the border uses the session color, while all other colors still come from the theme
 
-#### Scenario: Configuração problemática
+#### Scenario: Problematic configuration
 
-- **WHEN** a configuração de tema não pôde ser aplicada
-- **THEN** o painel continua observando a sessão, com o tema do terminal, e exibe uma linha explicando o problema
+- **WHEN** the theme configuration could not be applied
+- **THEN** the panel continues observing the session using the terminal theme, and displays a line explaining the problem

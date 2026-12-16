@@ -1,87 +1,83 @@
 ## Why
 
-Este diretório tem o contrato (3 capabilities, 21 requisitos, 71 cenários), as fixtures e
-as 19 armadilhas já descobertas — e nenhuma linha de código. O port existe por dois
-motivos, e o segundo é o mais forte:
+This directory holds the contract (3 capabilities, 21 requirements, 71 scenarios), the fixtures,
+and the 19 pitfalls already uncovered — and not a single line of code. The port exists for two
+reasons, and the second is the stronger one:
 
-1. **Binário único, sem runtime.** Um observador de sessão instalado com um arquivo.
-2. **Seis dos 19 achados deixam de ser testes de regressão e passam a ser escolha de
-   representação.** Estado de agente derivado em vez de acumulado torna os achados 1, 2 e
-   3 inexprimíveis; `DateTime<Utc>` torna o 4 um erro de compilação; o laço próprio da TUI
-   dispensa o temporizador do 14; contador de revisão mata o 8. Não é "o mesmo painel mais
-   rápido": é o mesmo comportamento com uma classe de bug removida do espaço de estados.
+1. **Single binary, no runtime.** A session observer installed as one file.
+2. **Six of the 19 findings stop being regression tests and become representation choices.**
+   Derived instead of accumulated agent state makes findings 1, 2, and 3 unrepresentable;
+   `DateTime<Utc>` turns finding 4 into a compile error; the TUI's own event loop eliminates the
+   timer from finding 14; a revision counter kills finding 8. It is not "the same panel, faster":
+   it is the same behavior with an entire class of bugs removed from the state space.
 
-O desempenho entra como **resultado medido**, não como premissa: o número do Python
-(~11% de um núcleo, dos quais 0,87% é leitura) é o ponto de comparação, e esta change
-estabelece a medição do lado Rust com o mesmo método.
+Performance enters as a **measured result**, not a premise: the Python figure (~11% of one core,
+of which 0.87% is reading) is the comparison point, and this change establishes measurement on the
+Rust side using the same method.
 
-Esta é a primeira de duas ou três changes. Ela cobre `session-source` inteira, **sem
-terminal** — a capability onde moram 12 dos 19 achados e que as 10 fixtures já cobrem.
-A TUI, a árvore e o tema vêm depois.
+This is the first of two or three changes. It covers all of `session-source`, **without a
+terminal** — the capability where 12 of the 19 findings live and which the 10 fixtures already
+cover. The TUI, tree, and theme come next.
 
 ## What Changes
 
-- **Workspace Cargo com dois crates**, e a direção da dependência como fato do
-  `Cargo.toml`: `core/` (deps: `std`, `chrono`) não consegue nomear `ratatui`, `serde_json`
-  nem tocar o filesystem; `app/` depende de `core` e concentra os adapters.
-- **Camada anticorrupção**: linha de transcript → evento de um vocabulário próprio de oito
-  eventos. Nenhum consumidor a jusante vê linha bruta. É o que o `PLATAFORMA.md` exige por
-  o formato ser interno e mudar entre versões.
-- **Estado de agente derivado, não acumulado**: `f(snapshot do meta, mtime do transcript,
-  mtime do meta, agora, intervalo de obsolescência) → estado`. Função pura, sem memória,
-  recalculada a cada rodada.
-- **Identidade do nó vinda do disco**: a chave é o `<id>` do nome `agent-<id>.jsonl`
-  (667/667 nas medições), nunca o `toolUseId` (666/667). O evento `Agent` apenas enriquece
-  o nó com o parentesco; não cria nó.
-- **Fronteira entre derivar e acumular**: derivar do que é reescrito (`meta.json`),
-  acumular só sobre o que é append-only (`.jsonl`). Tokens, log, contador de linhas não
-  reconhecidas e turno aberto/fechado são fold; estado de agente, parentesco e contagens
-  são derivados.
-- **Leitura incremental por sondagem a 200 ms**, com retenção de linha incompleta e
-  reinício da leitura quando o arquivo encolhe ou é substituído. A medição do original
-  mostra que a leitura custa menos de 1% de um núcleo; `notify` não se paga.
-- **Medição de CPU headless**, com o mesmo método do Python (CPU do processo sobre tempo de
-  parede, percentual de um núcleo), sobre uma fixture com muitos agentes.
-- **Commit de linha de base** antes de qualquer teste de regressão (achado 19): hoje não há
-  repositório git, e sem ele nenhum teste consegue provar que falhava antes.
-- **Não entra nesta change**: TUI, árvore de agentes, tema, taxa de quadros e o indicador
-  de CPU na tela. Taxa de quadros e indicador de CPU não existem em nenhuma spec hoje e
-  serão delta de `observer-tui` na change da TUI.
+- **Cargo workspace with two crates**, and dependency direction as a fact of `Cargo.toml`:
+  `core/` (deps: `std`, `chrono`) cannot name `ratatui`, `serde_json`, or touch the filesystem;
+  `app/` depends on `core` and concentrates the adapters.
+- **Anti-corruption layer**: transcript line → event from a dedicated eight-event vocabulary. No
+  downstream consumer sees raw lines. This is what `PLATFORM.md` demands because the format is
+  internal and changes between versions.
+- **Derived agent state, not accumulated**: `f(meta_snapshot, transcript_mtime, meta_mtime, now,
+  staleness_interval) → state`. Pure, stateless function recomputed every round.
+- **Node identity from disk**: the key is the `<id>` from the filename `agent-<id>.jsonl`
+  (667/667 in measurements), never `toolUseId` (666/667). The `Agent` event only enriches the node
+  with parentage; it does not create a node.
+- **Boundary between deriving and accumulating**: derive from what is rewritten (`meta.json`),
+  accumulate only over what is append-only (`.jsonl`). Tokens, log, unrecognized-line counter, and
+  open/closed turn are folded; agent state, parentage, and counts are derived.
+- **Incremental reading by polling at 200 ms**, retaining incomplete trailing lines and restarting
+  from the beginning when the file shrinks or is replaced. Measurement of the original shows
+  reading costs under 1% of one core; `notify` does not pay for itself.
+- **Headless CPU measurement**, using the same method as Python (process CPU over wall time,
+  percentage of one core), against a fixture with many agents.
+- **Baseline commit** before any regression test (finding 19): there is currently no git
+  repository, and without it no test can prove it failed beforehand.
+- **Excluded from this change**: TUI, agent tree, theme, frame rate, and on-screen CPU indicator.
+  Frame rate and CPU indicator do not exist in any spec today and will be a delta on `observer-tui`
+  in the TUI change.
 
 ## Capabilities
 
 ### New Capabilities
 
-Nenhuma. As três capabilities já existem e são o critério de aceite desta change.
+None. The three capabilities already exist and are the acceptance criteria for this change.
 
 ### Modified Capabilities
 
-- `session-source`: o **sinal de vida** de um sub-agente passa a ser o mais recente entre o
-  mtime do transcript e o mtime do `meta.json`, e não apenas o do transcript.
+- `session-source`: a sub-agent's **liveness signal** becomes the more recent of its transcript
+  mtime and its `meta.json` mtime, rather than the transcript mtime alone.
 
-  Hoje a spec se contradiz no caso do agente retomado: o requisito "Sub-agentes como nós
-  observáveis" manda um agente sem registro de conclusão com transcript frio há mais que o
-  intervalo de obsolescência passar a **desconhecido**, enquanto "Estado derivado da sessão"
-  manda um agente cujo meta deixou de registrar conclusão voltar a **em execução**. Um
-  agente retomado satisfaz os dois: o Claude Code reescreve o `meta.json` sem a chave de
-  conclusão e o agente ainda não escreveu no transcript. O `PLATAFORMA.md` (armadilha nº 2)
-  já registra que a reescrita do meta é, ela mesma, sinal de vida; a spec não diz isso.
+  Today the spec contradicts itself on the resumed-agent case: the requirement "Sub-agents as
+  observable nodes" states that an agent without a completion record whose transcript has been cold
+  for longer than the staleness interval must become **unknown**, whereas "Derived session state"
+  states that an agent whose meta stops recording completion must return to **running**. A resumed
+  agent satisfies both: Claude Code rewrites `meta.json` without the completion key while the agent
+  has not yet written to its transcript. `PLATFORM.md` (pitfall #2) already notes that rewriting
+  meta is itself a liveness signal; the spec did not say so.
 
-  O delta torna o sinal de vida explícito e resolve o conflito sem mudar nenhum dos quatro
-  estados nem o padrão de cinco minutos.
+  The delta makes the liveness signal explicit and resolves the conflict without changing any of
+  the four states or the five-minute default.
 
 ## Impact
 
-- **Novo**: `Cargo.toml` de workspace, `core/`, `app/`, e o repositório git do projeto.
-- **Dependências**: `chrono` no núcleo; `serde`/`serde_json`, `toml` e `libc` nos adapters.
-  Nenhum crate de medição de CPU: a `std` não expõe o equivalente de `getrusage`, então a
-  medição usa `libc::getrusage` no `app/` — a ligação com a chamada de sistema, não uma
-  biblioteca de métricas. O núcleo fica sem dependência nenhuma além de `std` e `chrono`.
-  `ratatui`/`crossterm` só entram na change da TUI.
-- **Specs**: um delta em `session-source`, sem efeito sobre `observer-tui` nem
-  `theme-config`.
-- **Fixtures**: as 10 existentes bastam para os cenários desta change; o caso do agente
-  retomado (meta com conclusão, depois meta sem ela) é uma mutação de fixture em tempo de
-  teste, não uma fixture nova.
-- **Sem migração**: projeto sem usuários e sem dados persistidos. O painel em Python
-  continua existindo e serve de referência para a comparação de CPU.
+- **New**: workspace `Cargo.toml`, `core/`, `app/`, and the project git repository.
+- **Dependencies**: `chrono` in the core; `serde`/`serde_json`, `toml`, and `libc` in the adapters.
+  No CPU-metrics crate: `std` does not expose an equivalent of `getrusage`, so measurement uses
+  `libc::getrusage` in `app/` — the binding to the system call, not a metrics library. The core has
+  no dependencies beyond `std` and `chrono`. `ratatui`/`crossterm` enter only in the TUI change.
+- **Specs**: one delta in `session-source`, with no effect on `observer-tui` or `theme-config`.
+- **Fixtures**: the 10 existing fixtures suffice for the scenarios in this change; the resumed-agent
+  case (meta with completion, then meta without it) is an in-test fixture mutation, not a new
+  fixture.
+- **No migration**: project has no users and no persisted data. The Python panel continues to exist
+  and serves as the reference for CPU comparison.

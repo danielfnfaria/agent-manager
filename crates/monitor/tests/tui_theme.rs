@@ -318,8 +318,7 @@ fn unreadable_file_warns_and_opens_normally() {
 // ------------------------------------------------------------ 8.5
 
 fn drawn(q: &Frame) -> Buffer {
-    let mut terminal =
-        Terminal::new(TestBackend::new(q.width, q.height)).expect("terminal de teste");
+    let mut terminal = Terminal::new(TestBackend::new(q.width, q.height)).expect("test terminal");
     terminal.draw(|f| draw(f, q)).expect("draw");
     terminal.backend().buffer().clone()
 }
@@ -513,14 +512,14 @@ fn theme_warning_appears_on_one_line_without_removing_log_or_tree() {
         .with_config_warnings(warnings.iter().map(ToString::to_string).collect());
     let q = layout(&i, 100, 30);
     let footer = q.block(Region::Footer).expect("footer").lines.clone();
-    assert_eq!(footer.len(), 2, "aviso, status: {footer:?}");
+    assert_eq!(footer.len(), 2, "warning, status: {footer:?}");
     assert!(
         footer[0].starts_with("warning: invalid color in themes.t.opus"),
         "{footer:?}"
     );
     assert!(q.text(Region::Log).contains("work 1"));
     assert_eq!(q.graph.nodes.len(), 2, "the tree continues");
-    assert!(footer[1].starts_with("active 2"), "a barra de status segue");
+    assert!(footer[1].starts_with("active 2"), "the status bar stays");
 }
 
 #[test]

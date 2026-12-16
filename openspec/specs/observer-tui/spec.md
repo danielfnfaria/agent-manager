@@ -2,520 +2,520 @@
 
 ## Purpose
 
-Apresenta no terminal, ao vivo, o estado de uma sessão do Claude Code: o nó da sessão principal, os sub-agentes em execução, o log de eventos e uma barra de status, num painel denso que se lê de relance e que não aceita entrada de prompt.
+Displays the live state of a Claude Code session in the terminal: the main session node, running sub-agents, event log, and status bar, in a dense dashboard that can be read at a glance and does not accept prompt input.
 
 ## Requirements
 
-### Requirement: Composição da tela
+### Requirement: Screen composition
 
-A interface SHALL ocupar a tela inteira do terminal e SHALL apresentar, de cima para baixo, as seguintes regiões: uma barra de título com a identificação da sessão e da fonte observada (`Claude Code` ou `Antigravity`); uma legenda de cores; uma região de grafo com a árvore de agentes ativos, enraizada na sessão principal; uma divisória, em forma de régua, que separa o grafo do log; um painel de log de eventos; e um rodapé com a barra de status.
+The interface SHALL occupy the full terminal screen and SHALL present, from top to bottom, the following regions: a title bar identifying the session and the observed source (`Claude Code` or `Antigravity`); a color legend; a graph region with the tree of active agents, rooted at the main session; a divider, shaped as a horizontal rule, separating the graph from the log; an event log panel; and a footer with the status bar.
 
-#### Scenario: Sessão em andamento com sub-agentes
+#### Scenario: Active session with sub-agents
 
-- **WHEN** a sessão observada está ativa e tem sub-agentes em execução
-- **THEN** todas as regiões estão visíveis ao mesmo tempo, sem rolagem necessária para enxergar a raiz da árvore, os agentes ativos e a barra de status
+- **WHEN** the observed session is active and has running sub-agents
+- **THEN** all regions are visible at the same time, with no scrolling required to see the root of the tree, the active agents, and the status bar
 
-#### Scenario: Sessão sem sub-agentes
+#### Scenario: Session without sub-agents
 
-- **WHEN** a sessão não tem nenhum sub-agente em execução
-- **THEN** a região do grafo exibe a sessão principal com um estado vazio explícito e as demais regiões continuam visíveis
+- **WHEN** the session has no running sub-agents
+- **THEN** the graph region displays the main session with an explicit empty state and the remaining regions stay visible
 
-#### Scenario: Divisória entre grafo e log
+#### Scenario: Divider between graph and log
 
-- **WHEN** a interface é desenhada
-- **THEN** uma divisória ocupa a largura da tela entre a região do grafo e o painel de log
+- **WHEN** the interface is drawn
+- **THEN** a divider spans the screen width between the graph region and the log panel
 
-#### Scenario: Barra de título identifica sessão do Antigravity
+#### Scenario: Title bar identifies an Antigravity session
 
-- **WHEN** o painel observa uma sessão do Antigravity CLI
-- **THEN** a barra de título identifica a fonte como `Antigravity` em vez de `Claude Code`, e campos ausentes continuam tratados conforme o contrato (sem valores inventados)
+- **WHEN** the dashboard observes an Antigravity CLI session
+- **THEN** the title bar identifies the source as `Antigravity` instead of `Claude Code`, and missing fields continue to be handled according to the contract (with no fabricated values)
 
-### Requirement: Nó da sessão principal
+### Requirement: Main session node
 
-O nó da sessão principal SHALL exibir o modelo do turno mais recente, o nível de esforço, o modelo advisor quando houver, e se a sessão está ocupada ou ociosa.
+The main session node SHALL display the model of the most recent turn, the effort level, the advisor model when present, and whether the session is busy or idle.
 
-Um dado ausente no estado SHALL ser exibido como desconhecido, e nunca substituído por um valor padrão que o faça parecer conhecido.
+Any piece of data missing from state SHALL be displayed as unknown, and never replaced by a default value that makes it look known.
 
-#### Scenario: Turno com esforço e advisor
+#### Scenario: Turn with effort and advisor
 
-- **WHEN** o turno mais recente declara modelo, nível de esforço e modelo advisor
-- **THEN** o nó principal mostra os três, com o nível de esforço representado também de forma gráfica
+- **WHEN** the most recent turn declares a model, effort level, and advisor model
+- **THEN** the main node displays all three, with the effort level also represented graphically
 
-#### Scenario: Advisor ausente
+#### Scenario: Missing advisor
 
-- **WHEN** a sessão não usa modelo advisor
-- **THEN** o nó principal omite o advisor em vez de mostrar um valor vazio ou inventado
+- **WHEN** the session does not use an advisor model
+- **THEN** the main node omits the advisor instead of showing an empty or fabricated value
 
-### Requirement: Cores por papel
+### Requirement: Colors by role
 
-A interface SHALL atribuir uma cor a cada nó conforme a família do modelo que ele usa — cobrindo as famílias Claude (`opus`, `sonnet`, `haiku`), as famílias Gemini (`gemini-pro`, `gemini-flash`, `gemini`) e `unknown` — de forma consistente entre o grafo, o log e a legenda, e a legenda SHALL declarar o significado de cada cor em uso. As cores SHALL vir do tema resolvido, e não de constantes do código.
+The interface SHALL assign a color to each node according to the model family it uses — covering the Claude families (`opus`, `sonnet`, `haiku`), the Gemini families (`gemini-pro`, `gemini-flash`, `gemini`), and `unknown` — consistently across the graph, log, and legend, and the legend SHALL declare the meaning of each color in use. Colors SHALL come from the resolved theme, not from hardcoded constants.
 
-A informação transmitida pela cor SHALL estar também disponível em texto, para quem não distingue as cores ou usa um terminal monocromático.
+Information conveyed by color SHALL also be available in text, for users who cannot distinguish colors or use a monochrome terminal.
 
-#### Scenario: Legenda corresponde ao grafo
+#### Scenario: Legend matches the graph
 
-- **WHEN** a sessão usa mais de uma família de modelo
-- **THEN** a legenda lista cada família presente com a mesma cor usada nos nós e nas entradas de log correspondentes
+- **WHEN** the session uses more than one model family
+- **THEN** the legend lists each family present with the same color used on the nodes and corresponding log entries
 
-#### Scenario: Sessão Antigravity com modelos Gemini distintos
+#### Scenario: Antigravity session with distinct Gemini models
 
-- **WHEN** a sessão principal usa um modelo Gemini de camada Pro/Neon (como `gemini-4-neon-high`) e um sub-agente usa um modelo Gemini de camada Flash/Hydrogen (como `gemini-4-hydrogen-tiered-high`)
-- **THEN** cada nó recebe a cor da sua família (`gemini-pro` e `gemini-flash`), a legenda lista exatamente essas duas famílias com as mesmas cores, e os nomes de modelo aparecem de forma abreviada e legível em texto
+- **WHEN** the main session uses a Pro/Neon-tier Gemini model (such as `gemini-4-neon-high`) and a sub-agent uses a Flash/Hydrogen-tier Gemini model (such as `gemini-4-hydrogen-tiered-high`)
+- **THEN** each node receives its family's color (`gemini-pro` and `gemini-flash`), the legend lists exactly those two families with the same colors, and the model names appear abbreviated and readable in text
 
-#### Scenario: Terminal sem cor
+#### Scenario: Colorless terminal
 
-- **WHEN** o terminal não suporta cor ou a cor está desabilitada
-- **THEN** modelo e estado continuam legíveis em texto, sem perda de informação
+- **WHEN** the terminal does not support color or color is disabled
+- **THEN** model and state remain readable in text, with no loss of information
 
-#### Scenario: Troca de tema
+#### Scenario: Theme change
 
-- **WHEN** o tema ativo muda e a sessão é observada de novo
-- **THEN** a cor de cada família muda junto, e a legenda continua correspondendo ao que está desenhado
+- **WHEN** the active theme changes and the session is observed again
+- **THEN** the color of each family changes accordingly, and the legend continues to match what is drawn
 
-### Requirement: Painel de log de eventos
+### Requirement: Event log panel
 
-O log SHALL exibir as entradas mais recentes em ordem cronológica, cada uma com hora, ator, e um resumo de uma linha do evento, com rolagem automática para a entrada mais nova.
+The log SHALL display the most recent entries in chronological order, each with timestamp, actor, and a single-line summary of the event, auto-scrolling to the newest entry.
 
-O log SHALL incluir os eventos observados nos transcripts dos **sub-agentes**, e não apenas os da sessão principal, identificando o agente como ator da entrada. É nele que o trabalho de um sub-agente fica visível, já que o nó da árvore passou a ser compacto.
+The log SHALL include events observed in **sub-agent** transcripts, not only those from the main session, identifying the agent as the entry's actor. This is where a sub-agent's work becomes visible, since the tree node is compact.
 
-O log SHALL truncar o conteúdo de prompts e de resultados de ferramenta a um resumo de uma linha, e SHALL NOT exibir o corpo completo de um resultado.
+The log SHALL truncate the contents of prompts and tool results to a single-line summary, and SHALL NOT display the full body of a result.
 
-O log SHALL ser limitado a um número máximo de entradas em memória, descartando as mais antigas.
+The log SHALL be bounded to a maximum number of entries in memory, discarding the oldest ones.
 
-#### Scenario: Evento novo
+#### Scenario: New event
 
-- **WHEN** um evento novo é lido do transcript
-- **THEN** ele aparece no fim do log em até um segundo, com hora, ator colorido conforme o modelo e resumo de uma linha
+- **WHEN** a new event is read from the transcript
+- **THEN** it appears at the bottom of the log within one second, with timestamp, actor colored according to its model, and a single-line summary
 
-#### Scenario: Resultado de ferramenta extenso
+#### Scenario: Large tool result
 
-- **WHEN** um resultado de ferramenta tem muitas linhas
-- **THEN** o log mostra apenas um resumo de uma linha, indicando o tamanho omitido
+- **WHEN** a tool result has many lines
+- **THEN** the log shows only a single-line summary indicating the omitted size
 
-#### Scenario: Trabalho de um sub-agente
+#### Scenario: Sub-agent activity
 
-- **WHEN** um sub-agente em execução usa uma ferramenta
-- **THEN** o log recebe uma entrada com esse agente como ator e um resumo de uma linha do que ele fez
+- **WHEN** a running sub-agent invokes a tool
+- **THEN** the log receives an entry with that agent as the actor and a single-line summary of what it did
 
-### Requirement: Atalhos de teclado
+### Requirement: Keyboard shortcuts
 
-A interface SHALL oferecer, no mínimo, atalhos para encerrar o observador, pausar e retomar a rolagem automática do log, alternar a exibição de ajuda com a lista de atalhos, mover a divisória entre o grafo e o log para cima e para baixo, e abrir o console de comandos do painel.
+The interface SHALL provide, at minimum, shortcuts to quit the observer, pause and resume automatic log scrolling, toggle a help overlay listing shortcuts, move the divider between the graph and the log up and down, and open the panel command console.
 
-As teclas da divisória SHALL ser `[` (subir uma linha), `]` (descer uma linha), `{` (subir cinco linhas) e `}` (descer cinco linhas). A tecla do console SHALL ser `/`.
+The divider keys SHALL be `[` (up one line), `]` (down one line), `{` (up five lines), and `}` (down five lines). The console key SHALL be `/`.
 
-#### Scenario: Encerrar
+#### Scenario: Quit
 
-- **WHEN** o usuário aciona o atalho de encerrar
-- **THEN** o observador restaura o terminal ao estado anterior e encerra com código de saída zero
+- **WHEN** the user triggers the quit shortcut
+- **THEN** the observer restores the terminal to its previous state and exits with exit code zero
 
-#### Scenario: Rolagem pausada
+#### Scenario: Scrolling paused
 
-- **WHEN** o usuário pausa a rolagem automática
-- **THEN** novas entradas continuam sendo acumuladas, a posição de leitura não se move, e a interface indica que a rolagem está pausada
+- **WHEN** the user pauses automatic scrolling
+- **THEN** new entries continue to accumulate, the reading position does not move, and the interface indicates that scrolling is paused
 
-#### Scenario: Mover a divisória pelo teclado
+#### Scenario: Move the divider with the keyboard
 
-- **WHEN** o usuário aciona `[` ou `]`
-- **THEN** a altura do grafo muda em uma linha na direção pedida, respeitando as alturas mínimas, e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user presses `[` or `]`
+- **THEN** the graph height changes by one line in the requested direction, respecting minimum heights, and the shortcut is listed in help
 
-#### Scenario: Mover a divisória de cinco em cinco linhas
+#### Scenario: Move the divider five lines at a time
 
-- **WHEN** o usuário aciona `{` ou `}`
-- **THEN** a altura do grafo muda em cinco linhas na direção pedida, respeitando as alturas mínimas, e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user presses `{` or `}`
+- **THEN** the graph height changes by five lines in the requested direction, respecting minimum heights, and the shortcut is listed in help
 
-#### Scenario: Abrir o console
+#### Scenario: Open the console
 
-- **WHEN** o usuário aciona `/`
-- **THEN** o console de comandos do painel abre e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user presses `/`
+- **THEN** the panel command console opens and the shortcut is listed in help
 
-### Requirement: Comportamento em terminal pequeno
+### Requirement: Small terminal behavior
 
-A interface SHALL permanecer legível em terminais estreitos ou baixos, reduzindo regiões por ordem de prioridade em vez de cortar conteúdo de forma arbitrária, e SHALL reagir a redimensionamento sem reinício.
+The interface SHALL remain legible in narrow or short terminals, shrinking regions in priority order rather than clipping content arbitrarily, and SHALL react to resizing without restarting.
 
-Enquanto o usuário não ajustou a divisória, a árvore de agentes SHALL ter prioridade sobre o log na disputa por espaço vertical: o log SHALL encolher até um piso de **quatro linhas** antes de a árvore perder espaço, e a árvore SHALL NOT ser ocultada por falta de altura.
+As long as the user has not adjusted the divider, the agent tree SHALL have priority over the log when competing for vertical space: the log SHALL shrink down to a floor of **four lines** before the tree loses space, and the tree SHALL NOT be hidden due to lack of height.
 
-Quando o usuário ajustou a divisória, a altura do grafo SHALL ser a altura escolhida, reapertada contra os mínimos da área atual, e a escolha do usuário SHALL prevalecer sobre a prioridade automática da árvore.
+When the user has adjusted the divider, the graph height SHALL be the chosen height, clamped against the minimums of the current area, and the user's choice SHALL take precedence over the tree's automatic priority.
 
-Quando a área que o grafo e o log dividem não comportar os dois mínimos da divisória, a divisória SHALL sair de cena e valem as regras de redução automática acima: a divisória SHALL NOT criar caso novo de terminal pequeno.
+When the area shared by the graph and the log cannot fit both divider minimums, the divider SHALL step aside and the automatic shrinking rules above apply: the divider SHALL NOT introduce a new small-terminal failure mode.
 
-#### Scenario: Altura disputada
+#### Scenario: Contested height
 
-- **WHEN** a árvore precisa de mais altura do que sobra na tela
-- **THEN** o log encolhe até quatro linhas e a árvore ocupa o resto, em vez de a árvore ser recolhida
+- **WHEN** the tree needs more height than remains on screen
+- **THEN** the log shrinks down to four lines and the tree takes the rest, instead of the tree being collapsed
 
-#### Scenario: Árvore maior que a tela inteira
+#### Scenario: Tree taller than the entire screen
 
-- **WHEN** nem com o log no piso de quatro linhas a árvore cabe
-- **THEN** a árvore mostra o que cabe e indica quantos agentes ativos não estão sendo exibidos, permanecendo visível
+- **WHEN** even with the log at its four-line floor the tree does not fit
+- **THEN** the tree displays what fits and indicates how many active agents are not being shown, remaining visible
 
-#### Scenario: Terminal estreito
+#### Scenario: Narrow terminal
 
-- **WHEN** a largura do terminal fica abaixo do necessário para todas as colunas da árvore
-- **THEN** a árvore continua visível com as colunas mais próximas da raiz e o indicador de quantos agentes ativos ficaram de fora
+- **WHEN** the terminal width drops below what is needed for all tree columns
+- **THEN** the tree remains visible with the columns closest to the root and an indicator of how many active agents were omitted
 
-#### Scenario: Redimensionamento
+#### Scenario: Resizing
 
-- **WHEN** o terminal é redimensionado durante a observação
-- **THEN** o layout se reorganiza sem perder o estado da sessão nem o conteúdo do log, e a árvore é redesenhada na largura nova
+- **WHEN** the terminal is resized while observing
+- **THEN** the layout reorganizes without losing session state or log contents, and the tree is redrawn at the new width
 
-#### Scenario: Redimensionamento com divisória ajustada
+#### Scenario: Resizing with an adjusted divider
 
-- **WHEN** o usuário ajustou a divisória e o terminal é redimensionado
-- **THEN** o grafo mantém a mesma altura absoluta escolhida, reapertada contra os novos mínimos, sem reescalar em proporção
+- **WHEN** the user has adjusted the divider and the terminal is resized
+- **THEN** the graph keeps the same chosen absolute height, clamped against the new minimums, without scaling proportionally
 
-#### Scenario: Divisória ajustada em área menor que os dois mínimos
+#### Scenario: Adjusted divider in an area smaller than both minimums
 
-- **WHEN** o usuário ajustou a divisória e a área do grafo e do log fica menor que a soma dos dois mínimos
-- **THEN** valem as regras de redução automática, com o grafo na primeira linha e o log no piso, e a altura escolhida continua guardada para quando a área voltar a comportá-la
+- **WHEN** the user has adjusted the divider and the area for the graph and log becomes smaller than the sum of both minimums
+- **THEN** the automatic shrinking rules apply, with the graph on the first line and the log at its floor, and the chosen height remains remembered for when the area can fit it again
 
-### Requirement: Erros visíveis sem travar
+### Requirement: Visible errors without crashing
 
-Falhas de leitura, linhas não reconhecidas e perda do arquivo observado SHALL ser comunicadas na própria interface, sem derrubar a aplicação nem poluir a tela com rastreamento de pilha.
+Read failures, unrecognized lines, and loss of the observed file SHALL be communicated within the interface itself, without crashing the application or polluting the screen with stack traces.
 
-#### Scenario: Arquivo observado some
+#### Scenario: Observed file disappears
 
-- **WHEN** o transcript observado é removido durante a observação
-- **THEN** a interface indica que a sessão deixou de estar disponível, preserva o último estado exibido, e continua respondendo aos atalhos
+- **WHEN** the observed transcript is removed during observation
+- **THEN** the interface indicates that the session is no longer available, preserves the last displayed state, and continues responding to shortcuts
 
-#### Scenario: Linhas não reconhecidas
+#### Scenario: Unrecognized lines
 
-- **WHEN** o observador encontra linhas que não sabe interpretar
-- **THEN** a barra de status mostra um contador dessas linhas, sem interromper a atualização das demais regiões
+- **WHEN** the observer encounters lines it does not know how to interpret
+- **THEN** the status bar shows a counter of those lines, without interrupting updates to the other regions
 
-### Requirement: Árvore de agentes ativos
+### Requirement: Active agent tree
 
-A região do grafo SHALL apresentar os agentes **em execução** da sessão observada como uma árvore disposta na horizontal: a sessão principal na coluna mais à esquerda, e cada nível de delegação numa coluna à sua direita, ligados por conectores visíveis.
+The graph region SHALL present the **running** agents of the observed session as a horizontal tree: the main session in the leftmost column, and each delegation level in a column to its right, connected by visible connectors.
 
-A profundidade exibida SHALL ser a profundidade real: um agente disparado por outro agente SHALL aparecer na coluna seguinte à do agente que o disparou, e assim sucessivamente, sem limite fixo de níveis.
+The displayed depth SHALL be the true depth: an agent spawned by another agent SHALL appear in the column immediately following the agent that spawned it, and so on, with no fixed level limit.
 
-Cada nó da árvore SHALL ser compacto, com no máximo duas linhas de conteúdo, e SHALL apresentar:
+Each tree node SHALL be compact, with at most two lines of content, and SHALL present:
 
-1. no título da própria borda, o nome do agente acompanhado de um quadrado na cor da família do modelo e do nome do modelo em texto;
-2. como conteúdo, a descrição da tarefa, abreviada para caber, acompanhada de um indicador de execução.
+1. in the border title itself, the agent's name accompanied by a square in the model family's color and the model name in text;
+2. as content, the task description, abbreviated to fit, accompanied by a running indicator.
 
-O nó SHALL NOT exibir medidor de atividade, percentual, barra de progresso ou qualquer outro número que o Claude Code não forneça.
+A node SHALL NOT display an activity gauge, percentage, progress bar, or any other number that Claude Code does not provide.
 
-Quando o espaço não comportar todos os agentes em execução, o sistema SHALL reduzir a informação de cada nó por ordem de prioridade — primeiro o nome do agente e o modelo no título, depois o que mais for preciso — até restar apenas a descrição abreviada. A redução SHALL ser decidida posicionando de verdade cada etapa candidata e contando os agentes que cada uma esconde, e SHALL NOT ser decidida por estimativa de espaço. Esgotado isso, o sistema SHALL reduzir cada agente a uma **marca na cor da família do modelo**, sem caixa e sem texto, preservando as ligações da árvore. Só depois desse último degrau o sistema SHALL deixar de exibir agentes. A largura do nó SHALL encolher junto com a tela.
+When space cannot fit all running agents, the system SHALL reduce each node's information in priority order — first the agent name and model in the title, then whatever else is necessary — until only the abbreviated description remains. Degradation SHALL be decided by actually laying out each candidate stage and counting the agents each one hides, and SHALL NOT be decided by space estimation. Once that is exhausted, the system SHALL reduce each agent to a **mark in the model family's color**, with no box and no text, preserving the tree connections. Only after this final tier SHALL the system omit agents. Node width SHALL shrink along with the screen.
 
-Nesse último degrau a árvore comunica estrutura e quantidade, não identidade: a identificação de cada agente permanece disponível no log, e as contagens por estado, no rodapé. É a única situação em que a cor fica sem equivalente textual no próprio nó, e ela existe para caber mais agentes na tela em vez de escondê-los.
+In this final tier, the tree communicates structure and count, not identity: each agent's identity remains available in the log, and counts by state remain in the footer. This is the only situation where color has no textual equivalent on the node itself, and it exists so more agents fit on screen instead of being hidden.
 
-O sistema SHALL NOT deixar espaço livre suficiente para mais um nó enquanto houver agente em execução não exibido.
+The system SHALL NOT leave enough free space for another node while any running agent remains hidden.
 
-Um agente que deixou de estar em execução SHALL sair da árvore; o registro dele permanece no log e na contagem do rodapé.
+An agent that is no longer running SHALL leave the tree; its record remains in the log and in the footer count.
 
-Um agente já encerrado que ainda é caminho para um descendente em execução SHALL ser exibido como nó de passagem, visualmente distinto de um nó ativo, para que nenhum galho apareça solto.
+An already-finished agent that still lies on the path to a running descendant SHALL be displayed as a pass-through node, visually distinct from an active node, so that no branch appears detached.
 
-O nó raiz SHALL usar a **mesma indicação de movimento** dos nós em execução enquanto a sessão estiver ocupada, e indicação estática quando ela estiver ociosa: quem trabalha se mexe na tela, seja a sessão ou um agente.
+The root node SHALL use the **same motion indicator** as running nodes while the session is busy, and a static indicator when it is idle: whoever is working moves on screen, whether it is the session or an agent.
 
-#### Scenario: Delegação em três níveis
+#### Scenario: Three-level delegation
 
-- **WHEN** a sessão tem um sub-agente em execução que por sua vez disparou outro sub-agente em execução
-- **THEN** a árvore mostra três colunas — sessão principal, o sub-agente e o sub-sub-agente — com os conectores ligando cada nó ao que o disparou
+- **WHEN** the session has a running sub-agent that in turn spawned another running sub-agent
+- **THEN** the tree shows three columns — main session, the sub-agent, and the sub-sub-agent — with connectors linking each node to the one that spawned it
 
-#### Scenario: Agente conclui durante a observação
+#### Scenario: Agent completes during observation
 
-- **WHEN** um agente que estava na árvore termina
-- **THEN** ele desaparece da árvore em até um segundo, e a contagem de concluídos no rodapé aumenta
+- **WHEN** an agent that was in the tree finishes
+- **THEN** it disappears from the tree within one second, and the completed count in the footer increments
 
-#### Scenario: Ancestral encerrado com descendente vivo
+#### Scenario: Finished ancestor with a live descendant
 
-- **WHEN** um agente termina enquanto um descendente dele continua em execução
-- **THEN** o ancestral continua desenhado como nó de passagem, distinto de um nó ativo, e o descendente permanece ligado à sessão principal pela árvore
+- **WHEN** an agent finishes while one of its descendants is still running
+- **THEN** the ancestor remains drawn as a pass-through node, distinct from an active node, and the descendant stays connected to the main session through the tree
 
-#### Scenario: Nenhum agente em execução
+#### Scenario: No running agents
 
-- **WHEN** nenhum sub-agente está em execução
-- **THEN** a árvore mostra apenas a sessão principal e um estado vazio explícito, e as demais regiões continuam visíveis
+- **WHEN** no sub-agent is running
+- **THEN** the tree shows only the main session and an explicit empty state, and the other regions stay visible
 
-#### Scenario: Mais agentes ativos do que cabem
+#### Scenario: More active agents than fit
 
-- **WHEN** a quantidade de agentes em execução excede a área disponível
-- **THEN** são exibidos os níveis mais próximos da sessão principal e um indicador de quantos agentes ativos não estão sendo mostrados
+- **WHEN** the number of running agents exceeds the available area
+- **THEN** the levels closest to the main session are displayed along with an indicator of how many active agents are not being shown
 
-#### Scenario: Estado do agente não é binário
+#### Scenario: Agent state is not binary
 
-- **WHEN** um agente está interrompido, ou seu estado não pode ser determinado
-- **THEN** o nó mostra esse estado em texto, distinto de "em execução" e de "concluído", e não é tratado como ativo para efeito de permanência na árvore
+- **WHEN** an agent is interrupted, or its state cannot be determined
+- **THEN** the node shows that state in text, distinct from "running" and "completed", and it is not treated as active for the purpose of remaining in the tree
 
-#### Scenario: Nó compacto
+#### Scenario: Compact node
 
-- **WHEN** um agente em execução é exibido com espaço suficiente
-- **THEN** o nó mostra, no título da borda, o nome do agente com o quadrado na cor do modelo e o nome do modelo em texto e, como conteúdo, a descrição abreviada com o indicador de execução, e nada além disso
+- **WHEN** a running agent is displayed with sufficient space
+- **THEN** the node shows, in the border title, the agent name with the model-colored square and the model name in text, and as content, the abbreviated description with the running indicator, and nothing else
 
-#### Scenario: Muitos agentes na tela
+#### Scenario: Many agents on screen
 
-- **WHEN** a quantidade de agentes em execução não cabe com os nós completos
-- **THEN** os nós perdem o nome do agente e o modelo do título, e depois o que mais for necessário, até restar só a descrição abreviada — e apenas então o indicador de agentes não exibidos é usado
+- **WHEN** the number of running agents does not fit with full nodes
+- **THEN** nodes drop the agent name and model from the title, and then whatever else is necessary, until only the abbreviated description remains — and only then is the hidden-agents indicator used
 
-#### Scenario: Conector apontando para o nó
+#### Scenario: Connector pointing to the node
 
-- **WHEN** um nó é ligado ao que o disparou
-- **THEN** o conector termina numa seta destacada, alinhada ao centro vertical do nó de destino
+- **WHEN** a node is linked to the one that spawned it
+- **THEN** the connector ends in a highlighted arrow aligned with the vertical center of the target node
 
-### Requirement: Tema aplicado à interface
+### Requirement: Theme applied to the interface
 
-A interface SHALL obter todas as suas cores do tema resolvido pela configuração, e SHALL NOT depender de cores fixas no código.
+The interface SHALL obtain all of its colors from the theme resolved by configuration, and SHALL NOT rely on hardcoded colors in code.
 
-A **única exceção** SHALL ser a cor da moldura quando há cor de sessão em efeito, conforme "Cor da moldura segundo a cor da sessão": nesse caso a cor vem da sessão observada ou do console do painel, e prevalece sobre a do tema. Sem cor de sessão, a moldura volta ao tema.
+The **only exception** SHALL be the frame color when a session color is in effect, as specified in "Frame color following session color": in that case the color comes from the observed session or from the panel console, and takes precedence over the theme. Without a session color, the frame falls back to the theme.
 
-Uma troca do tema do terminal ou da configuração SHALL se refletir no painel sem alteração de código.
+Changing the terminal theme or configuration SHALL be reflected in the dashboard without code changes.
 
-Um aviso de problema na configuração de tema SHALL aparecer na própria interface, em uma linha legível, sem impedir a observação.
+A warning about a theme configuration problem SHALL appear inside the interface itself, on a readable line, without preventing observation.
 
-Sem tema configurado, a interface SHALL herdar frente e fundo do terminal em todas as regiões, **com uma exceção**: a barra de título e a barra de status SHALL receber um fundo próprio, para que os rótulos dessas barras se destaquem do corpo do painel. Esse fundo SHALL ser uma cor **ANSI nomeada**, nunca indexada nem RGB, de modo a continuar vindo da paleta do usuário; e o texto sobre ele SHALL usar uma cor ANSI clara, nunca a cor de reset, porque a cor de reset é escura em terminal de fundo claro e o texto desapareceria. Nenhuma outra região SHALL impor fundo.
+With no theme configured, the interface SHALL inherit foreground and background from the terminal in all regions, **with one exception**: the title bar and the status bar SHALL receive their own background so their labels stand out from the body of the dashboard. That background SHALL be a **named ANSI** color, never indexed or RGB, so it still comes from the user's palette; and text on top of it SHALL use a bright ANSI color, never the reset color, because the reset color is dark on a light-background terminal and text would disappear. No other region SHALL impose a background.
 
-#### Scenario: Painel segue o terminal
+#### Scenario: Dashboard follows the terminal
 
-- **WHEN** o usuário não configurou tema algum
-- **THEN** o painel é desenhado com as cores do terminal, e nenhuma região impõe fundo próprio além da barra de título e da barra de status
+- **WHEN** the user has not configured any theme
+- **THEN** the dashboard is drawn with the terminal's colors, and no region imposes its own background other than the title bar and the status bar
 
-#### Scenario: Faixa das barras legível em terminal claro e escuro
+#### Scenario: Bar strips readable on light and dark terminals
 
-- **WHEN** o usuário não configurou tema algum e observa o painel
-- **THEN** a barra de título e a barra de status aparecem com fundo em cor ANSI nomeada e texto em cor ANSI clara, legíveis tanto em terminal de fundo claro quanto escuro, e o restante do painel permanece com o fundo do terminal
+- **WHEN** the user has not configured any theme and observes the dashboard
+- **THEN** the title bar and status bar appear with a named ANSI background color and bright ANSI text color, readable on both light- and dark-background terminals, while the rest of the dashboard keeps the terminal background
 
-#### Scenario: Tema do usuário em vigor
+#### Scenario: User theme in effect
 
-- **WHEN** há um tema ativo válido na configuração
-- **THEN** as cores desse tema aparecem no grafo, no log e na legenda, de forma consistente entre as três regiões
+- **WHEN** a valid active theme is configured
+- **THEN** that theme's colors appear in the graph, log, and legend, consistently across all three regions
 
-#### Scenario: Cor de sessão prevalece sobre a do tema
+#### Scenario: Session color overrides theme color
 
-- **WHEN** há cor de sessão em efeito e o tema declara outra cor de moldura
-- **THEN** a moldura usa a cor da sessão, e as demais cores continuam vindo do tema
+- **WHEN** a session color is in effect and the theme declares a different frame color
+- **THEN** the frame uses the session color, while all other colors continue to come from the theme
 
-#### Scenario: Configuração problemática
+#### Scenario: Invalid configuration
 
-- **WHEN** a configuração de tema não pôde ser aplicada
-- **THEN** o painel continua observando a sessão, com o tema do terminal, e exibe uma linha explicando o problema
+- **WHEN** the theme configuration could not be applied
+- **THEN** the dashboard keeps observing the session with the terminal theme and displays a line explaining the problem
 
-### Requirement: Rodapé com barra de status
+### Requirement: Footer with status bar
 
-O rodapé SHALL exibir uma barra de status com, no mínimo: a contagem de agentes em execução, a contagem de agentes concluídos, o estado da sessão, e os totais de tokens acumulados, separada do painel de log por uma régua.
+The footer SHALL display a status bar containing, at minimum: the count of running agents, the count of completed agents, the session state, and the accumulated token totals, separated from the log panel by a horizontal rule.
 
-O rodapé SHALL NOT exibir a linha de comando da sessão observada.
+The footer SHALL NOT display the command line of the observed session.
 
-A interface SHALL NOT oferecer campo de entrada de prompt da sessão observada nem qualquer forma de enviar comandos, texto ou sinal para ela. O console de comandos do painel SHALL ser a única entrada de texto, SHALL alterar apenas a apresentação do painel, e SHALL aparecer apenas enquanto estiver aberto.
+The interface SHALL NOT provide a prompt input field for the observed session or any way to send commands, text, or signals to it. The panel command console SHALL be the only text input, SHALL modify only the dashboard's presentation, and SHALL appear only while open.
 
-Enquanto o console está aberto, ele SHALL ocupar a linha da barra de status e SHALL NOT alterar a altura de nenhuma região da tela.
+While the console is open, it SHALL occupy the status bar line and SHALL NOT alter the height of any screen region.
 
-#### Scenario: Usuário digita na tela
+#### Scenario: User types on screen
 
-- **WHEN** o console está fechado e o usuário digita texto que não corresponde a um atalho
-- **THEN** nada é enviado à sessão observada e nenhum campo de entrada aparece
+- **WHEN** the console is closed and the user types text that does not match a shortcut
+- **THEN** nothing is sent to the observed session and no input field appears
 
-#### Scenario: Console não desloca a tela
+#### Scenario: Console does not shift the screen
 
-- **WHEN** o console é aberto e fechado
-- **THEN** as cinco regiões mantêm as mesmas alturas, e a barra de status reaparece ao fechar
+- **WHEN** the console is opened and closed
+- **THEN** all five regions keep the same heights, and the status bar reappears upon closing
 
-#### Scenario: Estado agregado visível
+#### Scenario: Aggregate state visible
 
-- **WHEN** há sub-agentes em execução
-- **THEN** a barra de status mostra quantos estão em execução e quantos já concluíram, e indica que a sessão está ocupada
+- **WHEN** sub-agents are running
+- **THEN** the status bar shows how many are running and how many have completed, and indicates that the session is busy
 
-#### Scenario: Agentes concluídos continuam contados
+#### Scenario: Completed agents stay counted
 
-- **WHEN** todos os sub-agentes terminaram e saíram da árvore
-- **THEN** a barra de status continua mostrando quantos concluíram, e a árvore mostra só a sessão principal
+- **WHEN** all sub-agents have finished and left the tree
+- **THEN** the status bar continues to show how many completed, and the tree shows only the main session
 
-### Requirement: Taxa de quadros declarada e configurável
+### Requirement: Declared and configurable frame rate
 
-A interface SHALL ter uma **taxa de quadros declarada**, em quadros por segundo, com **padrão explícito de 4 quadros por segundo**, e esse valor SHALL ser configurável pelo usuário. A taxa SHALL NOT ser uma constante escondida: o valor em vigor e o padrão SHALL estar documentados onde o usuário consulta as opções.
+The interface SHALL have a **declared frame rate**, in frames per second, with an **explicit default of 4 frames per second**, and that value SHALL be configurable by the user. The rate SHALL NOT be a hidden constant: the active value and the default SHALL be documented where the user inspects options.
 
-A taxa de quadros SHALL ser o ritmo máximo da animação, isto é, do movimento que indica execução. Ela SHALL NOT limitar a latência com que uma mudança de estado chega à tela: uma mudança observada SHALL ser desenhada sem esperar o próximo quadro de animação.
+The frame rate SHALL be the maximum cadence of animation, i.e., the motion indicating execution. It SHALL NOT cap the latency with which a state change reaches the screen: an observed change SHALL be drawn without waiting for the next animation frame.
 
-A animação SHALL existir enquanto há **trabalho a mostrar**: a sessão ocupada **ou** pelo menos um agente em execução. O estado da sessão SHALL NOT parar a animação de um agente vivo — quem trabalha se move na tela, seja a sessão ou um agente.
+Animation SHALL run while there is **work to show**: the session is busy **or** at least one agent is running. The session's state SHALL NOT halt the animation of a live agent — whoever is working moves on screen, whether it is the session or an agent.
 
-A interface SHALL NOT redesenhar quando nada mudou e nada está animando. Uma região só SHALL ser redesenhada quando o estado exibido mudou, quando o terminal foi redimensionado, ou quando a animação em curso pede um novo quadro. Como consequência observável, o painel com a sessão ociosa e sem eventos novos SHALL custar perto de zero de CPU, e o custo com a sessão ocupada SHALL crescer com a taxa de quadros e com o que muda na tela, não com o tamanho da tela.
+The interface SHALL NOT redraw when nothing has changed and nothing is animating. A region SHALL only be redrawn when the displayed state changed, when the terminal was resized, or when an ongoing animation requests a new frame. As an observable consequence, the dashboard with an idle session and no new events SHALL cost near-zero CPU, and the cost with a busy session SHALL scale with the frame rate and with what changes on screen, not with the screen size.
 
-Um valor de taxa de quadros inválido (não numérico, zero, negativo ou fora da faixa aceita) SHALL ser ignorado, SHALL fazer a interface usar o padrão, e SHALL ser comunicado na própria interface em uma linha legível, sem impedir a observação.
+An invalid frame rate value (non-numeric, zero, negative, or out of the accepted range) SHALL be ignored, SHALL make the interface use the default, and SHALL be communicated within the interface on a readable line, without preventing observation.
 
-#### Scenario: Sessão ocupada anima ao ritmo declarado
+#### Scenario: Busy session animates at the declared rate
 
-- **WHEN** a sessão está ocupada e a taxa de quadros em vigor é N quadros por segundo
-- **THEN** a indicação de movimento do nó raiz e dos nós em execução avança, e o número de quadros de animação desenhados por segundo não excede N
+- **WHEN** the session is busy and the active frame rate is N frames per second
+- **THEN** the motion indicator of the root node and running nodes advances, and the number of animation frames drawn per second does not exceed N
 
-#### Scenario: Sessão ociosa com agentes em execução
+#### Scenario: Idle session with running agents
 
-- **WHEN** a sessão não está ocupada e há pelo menos um agente em execução
-- **THEN** a indicação de movimento dos nós em execução avança ao ritmo declarado, e o painel redesenha, apesar de a sessão estar ociosa
+- **WHEN** the session is not busy and at least one agent is running
+- **THEN** the motion indicator of the running nodes advances at the declared rate, and the dashboard redraws even though the session is idle
 
-#### Scenario: Sessão ociosa e sem agentes não redesenha
+#### Scenario: Idle session with no agents does not redraw
 
-- **WHEN** a sessão está ociosa, nenhum agente está em execução, a indicação é estática, e nenhum evento novo chega nem o terminal é redimensionado
-- **THEN** a interface não redesenha nenhuma região, e o custo de CPU medido do painel parado fica perto de zero
+- **WHEN** the session is idle, no agent is running, the indicator is static, and neither a new event arrives nor the terminal is resized
+- **THEN** the interface does not redraw any region, and the measured CPU cost of the stationary dashboard stays near zero
 
-#### Scenario: Mudança de estado com a sessão ociosa
+#### Scenario: State change while session is idle
 
-- **WHEN** a sessão está ociosa e um evento novo é lido, ou um agente muda de estado
-- **THEN** a região afetada é desenhada em até um segundo, apesar de nenhuma animação estar em curso
+- **WHEN** the session is idle and a new event is read, or an agent changes state
+- **THEN** the affected region is drawn within one second, even though no animation is running
 
-#### Scenario: Taxa diferente do padrão
+#### Scenario: Non-default frame rate
 
-- **WHEN** o usuário configura uma taxa de quadros válida diferente do padrão e observa uma sessão ocupada
-- **THEN** a animação passa a avançar à taxa configurada, e a taxa padrão deixa de valer
+- **WHEN** the user configures a valid frame rate different from the default and observes a busy session
+- **THEN** the animation advances at the configured rate, and the default rate no longer applies
 
-#### Scenario: Taxa sem configuração
+#### Scenario: Unconfigured frame rate
 
-- **WHEN** o usuário não configurou taxa de quadros
-- **THEN** a interface usa o padrão de 4 quadros por segundo e não exibe aviso
+- **WHEN** the user has not configured a frame rate
+- **THEN** the interface uses the default of 4 frames per second and shows no warning
 
-#### Scenario: Valor de taxa inválido
+#### Scenario: Invalid frame rate value
 
-- **WHEN** a configuração traz uma taxa de quadros inválida, como texto, zero ou um número negativo
-- **THEN** a observação continua normalmente com a taxa padrão, e a interface exibe uma linha explicando que o valor foi ignorado
+- **WHEN** the configuration specifies an invalid frame rate, such as text, zero, or a negative number
+- **THEN** observation continues normally at the default rate, and the interface displays a line explaining that the value was ignored
 
-### Requirement: Indicador de custo do próprio observador
+### Requirement: Self CPU cost indicator
 
-A interface SHALL exibir continuamente o **custo de CPU do próprio processo observador**, como percentual de **um núcleo**, medido como tempo de CPU consumido pelo processo sobre o tempo de parede decorrido, de modo que valores de execuções diferentes sejam comparáveis entre si. O indicador SHALL ficar na barra de título e SHALL se atualizar enquanto o painel estiver aberto, em intervalo declarado.
+The interface SHALL continuously display the **CPU cost of the observer process itself**, as a percentage of **one core**, measured as CPU time consumed by the process over elapsed wall-clock time, so values from different runs are comparable. The indicator SHALL sit in the title bar and SHALL update while the dashboard is open, at a declared interval.
 
-A medida SHALL ser obtida pelo próprio processo, sem depender de ferramenta externa instalada pelo usuário.
+The measurement SHALL be obtained by the process itself, without relying on any external tool installed by the user.
 
-O indicador SHALL ser identificado em texto de forma compacta (`cpu N.N%`), sem repetir a palavra "observador" nem a unidade na barra, desde que a **natureza e a unidade** da medida — custo de CPU **do próprio observador**, em percentual de **um núcleo** — estejam declaradas na ajuda da linha de comando (`--help`). O indicador SHALL NOT ser apresentado como progresso de tarefa, de agente ou de sessão: SHALL NOT usar barra, medidor nem percentual de conclusão, e SHALL NOT ser confundível com um número de progresso que o Claude Code não fornece.
+The indicator SHALL be labeled compactly in text (`cpu N.N%`), without repeating the word "observer" or the unit in the bar, provided the **nature and unit** of the measurement — CPU cost **of the observer itself**, as a percentage of **one core** — are documented in command-line help (`--help`). The indicator SHALL NOT be presented as task, agent, or session progress: it SHALL NOT use a bar, gauge, or completion percentage, and SHALL NOT be confusable with a progress number that Claude Code does not provide.
 
-Quando a medida não puder ser obtida, o indicador SHALL mostrar o valor como **desconhecido**, e SHALL NOT mostrar zero nem manter um valor antigo como se fosse atual.
+When the measurement cannot be obtained, the indicator SHALL display the value as **unknown**, and SHALL NOT show zero or keep a stale value as if it were current.
 
-#### Scenario: O valor aparece e se atualiza
+#### Scenario: Value appears and updates
 
-- **WHEN** o painel está aberto observando uma sessão
-- **THEN** a barra de título mostra o custo de CPU do observador como percentual de um núcleo, e o valor é recalculado no intervalo declarado enquanto o painel permanece aberto
+- **WHEN** the dashboard is open observing a session
+- **THEN** the title bar displays the observer's CPU cost as a percentage of one core, and the value is recalculated at the declared interval while the dashboard remains open
 
-#### Scenario: Valor reflete a carga
+#### Scenario: Value reflects load
 
-- **WHEN** o painel passa de sessão ociosa e sem eventos para sessão ocupada com muitos agentes
-- **THEN** o valor exibido acompanha a mudança de custo na atualização seguinte
+- **WHEN** the dashboard transitions from an idle session with no events to a busy session with many agents
+- **THEN** the displayed value reflects the cost change on the next update
 
-#### Scenario: Não é progresso de tarefa
+#### Scenario: Not task progress
 
-- **WHEN** o indicador é exibido ao lado do nó da sessão e dos nós de agentes
-- **THEN** ele aparece rotulado em texto compacto (`cpu N.N%`), sem barra nem medidor, e nenhum nó exibe esse valor como andamento de trabalho
+- **WHEN** the indicator is shown alongside the session node and agent nodes
+- **THEN** it appears labeled in compact text (`cpu N.N%`), with no bar or gauge, and no node displays that value as work progress
 
-#### Scenario: Medida indisponível
+#### Scenario: Measurement unavailable
 
-- **WHEN** o sistema operacional não permite obter o consumo de CPU do processo
-- **THEN** o indicador mostra o valor como desconhecido, nunca como zero, e o restante da interface continua atualizando normalmente
+- **WHEN** the operating system does not allow reading the process's CPU consumption
+- **THEN** the indicator shows the value as unknown, never as zero, and the rest of the interface keeps updating normally
 
-### Requirement: Divisória ajustável pelo usuário
+### Requirement: User-adjustable divider
 
-O usuário SHALL poder ajustar a divisória entre o grafo e o log arrastando-a com o mouse para cima ou para baixo. Arrastar SHALL mudar a altura da região do grafo, e o log SHALL ficar com o restante da altura.
+The user SHALL be able to adjust the divider between the graph and the log by dragging it up or down with the mouse. Dragging SHALL change the height of the graph region, and the log SHALL take the remaining height.
 
-As duas regiões SHALL ter altura mínima e a divisória SHALL NOT ultrapassá-las: o grafo SHALL manter ao menos **três linhas** e o log SHALL manter ao menos **três linhas**.
+Both regions SHALL have a minimum height and the divider SHALL NOT cross them: the graph SHALL keep at least **three lines** and the log SHALL keep at least **three lines**.
 
-Deve existir um equivalente de teclado para mover a divisória; o mouse SHALL NOT ser o único caminho.
+A keyboard equivalent SHALL exist for moving the divider; the mouse SHALL NOT be the only path.
 
-A altura escolhida SHALL ser lembrada durante a execução: depois de o terminal encolher e voltar ao tamanho anterior, o grafo SHALL recuperar a altura escolhida. A posição da divisória SHALL valer apenas para a execução atual e SHALL NOT ser persistida.
+The chosen height SHALL be remembered for the duration of the run: after the terminal shrinks and returns to its previous size, the graph SHALL recover the chosen height. The divider position SHALL apply only to the current run and SHALL NOT be persisted.
 
-Quando a altura do grafo mudar, quantos agentes cabem SHALL ser decidido por posicionamento real, como nos demais casos de degradação da árvore, e nunca por estimativa.
+When the graph height changes, how many agents fit SHALL be decided by real layout, as in all other tree degradation cases, and never by estimation.
 
-Eventos de arrasto SHALL ser coalescidos: durante um arrasto a interface SHALL redesenhar no máximo uma vez por quadro, sem exceder a taxa de quadros declarada.
+Drag events SHALL be coalesced: during a drag the interface SHALL redraw at most once per frame, without exceeding the declared frame rate.
 
-A captura de mouse SHALL estar ligada somente enquanto o painel roda e SHALL ser desligada em toda saída: encerramento pelo atalho, Ctrl-C como tecla, SIGINT ou SIGTERM externos e pânico.
+Mouse capture SHALL be enabled only while the dashboard is running and SHALL be disabled on every exit: quit shortcut, Ctrl-C as a key, external SIGINT or SIGTERM, and panic.
 
-#### Scenario: Arrastar para cima
+#### Scenario: Drag up
 
-- **WHEN** o usuário arrasta a divisória para cima
-- **THEN** a região do grafo fica mais baixa, o log fica mais alto, e a divisória acompanha o cursor
+- **WHEN** the user drags the divider upward
+- **THEN** the graph region becomes shorter, the log becomes taller, and the divider follows the cursor
 
-#### Scenario: Arrastar para baixo
+#### Scenario: Drag down
 
-- **WHEN** o usuário arrasta a divisória para baixo
-- **THEN** a região do grafo fica mais alta, o log fica mais baixo, e a divisória acompanha o cursor
+- **WHEN** the user drags the divider downward
+- **THEN** the graph region becomes taller, the log becomes shorter, and the divider follows the cursor
 
-#### Scenario: Limite mínimo do log
+#### Scenario: Log minimum limit
 
-- **WHEN** o usuário arrasta a divisória para baixo além do ponto em que o log teria menos de três linhas
-- **THEN** a divisória para onde o log tem três linhas e o log não fica menor que isso
+- **WHEN** the user drags the divider down past the point where the log would have fewer than three lines
+- **THEN** the divider stops where the log has three lines and the log does not become shorter than that
 
-#### Scenario: Limite mínimo do grafo
+#### Scenario: Graph minimum limit
 
-- **WHEN** o usuário arrasta a divisória para cima além do ponto em que o grafo teria menos de três linhas
-- **THEN** a divisória para onde o grafo tem três linhas e o grafo não fica menor que isso
+- **WHEN** the user drags the divider up past the point where the graph would have fewer than three lines
+- **THEN** the divider stops where the graph has three lines and the graph does not become shorter than that
 
-#### Scenario: Altura escolhida lembrada no redimensionamento
+#### Scenario: Chosen height remembered across resize
 
-- **WHEN** o usuário ajusta a divisória, o terminal encolhe de modo que a altura escolhida não cabe, e depois volta ao tamanho anterior
-- **THEN** durante o encolhimento o grafo é reapertado contra os mínimos, e ao voltar recupera exatamente a altura escolhida
+- **WHEN** the user adjusts the divider, the terminal shrinks so the chosen height cannot fit, and then returns to its previous size
+- **THEN** during shrinking the graph is clamped against the minimums, and upon returning it recovers the exact chosen height
 
-#### Scenario: Teclado como alternativa ao mouse
+#### Scenario: Keyboard alternative to mouse
 
-- **WHEN** o terminal não oferece mouse e o usuário aciona os atalhos de mover a divisória
-- **THEN** a divisória se move entre os mesmos limites do arrasto
+- **WHEN** the terminal does not support mouse input and the user uses the divider movement shortcuts
+- **THEN** the divider moves within the same limits as dragging
 
-#### Scenario: Árvore redistribuída pela nova altura
+#### Scenario: Tree redistributed for the new height
 
-- **WHEN** a altura do grafo muda e a quantidade de agentes em execução deixa de caber, ou passa a caber
-- **THEN** a árvore é reposicionada de fato e o indicador de agentes não exibidos reflete o resultado
+- **WHEN** the graph height changes and the running agents no longer fit, or now fit
+- **THEN** the tree is actually laid out again and the hidden-agents indicator reflects the result
 
-#### Scenario: Rajada de arrasto
+#### Scenario: Burst of drag events
 
-- **WHEN** chegam muitos eventos de arrasto dentro do intervalo de um quadro
-- **THEN** a interface redesenha no máximo uma vez nesse quadro, com a posição mais recente do cursor
+- **WHEN** many drag events arrive within a single frame interval
+- **THEN** the interface redraws at most once in that frame, using the latest cursor position
 
-#### Scenario: Posição não persiste
+#### Scenario: Position is not persisted
 
-- **WHEN** o observador é encerrado e iniciado de novo
-- **THEN** a divisória começa na altura automática, sem lembrar o ajuste anterior
+- **WHEN** the observer is closed and started again
+- **THEN** the divider starts at the automatic height, without remembering the previous adjustment
 
-#### Scenario: Terminal restaurado após encerrar
+#### Scenario: Terminal restored after exit
 
-- **WHEN** o observador encerra por `q`, por Ctrl-C como tecla, por SIGINT ou SIGTERM externos, ou por pânico
-- **THEN** a captura de mouse está desligada e o terminal volta ao estado anterior, sem emitir escapes de mouse a cada movimento
+- **WHEN** the observer exits via `q`, Ctrl-C as a key, external SIGINT or SIGTERM, or panic
+- **THEN** mouse capture is disabled and the terminal returns to its previous state, without emitting mouse escape sequences on every movement
 
-### Requirement: Console de comandos do painel
+### Requirement: Panel command console
 
-A interface SHALL oferecer um console de comandos **do painel**, aberto pela tecla `/`, que altera apenas a apresentação do painel e SHALL NOT enviar nada à sessão observada.
+The interface SHALL provide a **panel** command console, opened with the `/` key, that modifies only the dashboard's presentation and SHALL NOT send anything to the observed session.
 
-Enquanto o console está aberto, as teclas digitadas SHALL ir para a linha de comando e SHALL NOT acionar atalhos. O console SHALL fechar por `Esc`, por confirmação de uma linha vazia e por apagar com a linha já vazia, e o atalho de encerrar o observador SHALL continuar disponível de dentro dele.
+While the console is open, typed keys SHALL go to the command line and SHALL NOT trigger shortcuts. The console SHALL close on `Esc`, on confirming an empty line, and on backspace when the line is already empty, while the shortcut to quit the observer SHALL remain available from within it.
 
-Um comando desconhecido ou um argumento recusado SHALL manter o console aberto com uma mensagem legível e SHALL NOT alterar nada.
+An unknown command or rejected argument SHALL keep the console open with a readable message and SHALL NOT change anything.
 
-#### Scenario: Abrir e digitar
+#### Scenario: Open and type
 
-- **WHEN** o usuário aciona `/` e digita texto
-- **THEN** uma linha de comando aparece com o que foi digitado, nenhum atalho é acionado e nada é enviado à sessão observada
+- **WHEN** the user presses `/` and types text
+- **THEN** a command line appears showing what was typed, no shortcut is triggered, and nothing is sent to the observed session
 
-#### Scenario: Sair de dentro do console
+#### Scenario: Quit from inside the console
 
-- **WHEN** o console está aberto e o usuário aciona o atalho de encerrar o observador
-- **THEN** o observador restaura o terminal e encerra com código de saída zero
+- **WHEN** the console is open and the user triggers the observer quit shortcut
+- **THEN** the observer restores the terminal and exits with exit code zero
 
-#### Scenario: Fechar sem executar
+#### Scenario: Close without executing
 
-- **WHEN** o console está aberto e o usuário aciona `Esc`
-- **THEN** o console fecha, o que foi digitado é descartado e nada no painel muda
+- **WHEN** the console is open and the user presses `Esc`
+- **THEN** the console closes, what was typed is discarded, and nothing in the dashboard changes
 
-#### Scenario: Comando recusado
+#### Scenario: Rejected command
 
-- **WHEN** o usuário confirma um comando que o painel não reconhece
-- **THEN** o console continua aberto, exibe uma mensagem dizendo o que foi recusado, e nenhuma cor nem estado do painel muda
+- **WHEN** the user confirms a command the dashboard does not recognize
+- **THEN** the console stays open, displays a message stating what was rejected, and no color or dashboard state changes
 
-### Requirement: Cor da moldura segundo a cor da sessão
+### Requirement: Frame color following session color
 
-A moldura do painel SHALL ser pintada com a cor da sessão quando houver uma, e com a cor do tema quando não houver.
+The dashboard frame SHALL be painted with the session color when one is present, and with the theme color when none is present.
 
-A cor da sessão SHALL vir de duas fontes, nesta precedência: a escolha feita no console do painel, válida apenas para a execução corrente; e, na ausência dela, a cor que a sessão observada registrou no transcript. O console SHALL oferecer como desfazer a escolha e voltar a seguir o transcript.
+The session color SHALL come from two sources, in this order of precedence: the choice made in the panel console, valid only for the current run; and, in its absence, the color recorded by the observed session in the transcript. The console SHALL provide a way to clear the choice and resume following the transcript.
 
-Uma cor explicitamente redefinida para o padrão SHALL usar a cor do tema, e SHALL ser distinta de nunca ter havido escolha. Um nome de cor que o painel não conhece SHALL usar a cor do tema e SHALL NOT ser trocado por outra cor.
+A color explicitly reset to default SHALL use the theme color, and SHALL be distinct from never having made a choice. A color name that the dashboard does not recognize SHALL use the theme color and SHALL NOT be substituted with another color.
 
-A cor em efeito SHALL estar disponível **em texto** na barra de status, incluindo o caso em que o painel não pinta aquela cor e mantém a do tema.
+The active color SHALL be available **in text** in the status bar, including the case where the dashboard does not paint that color and keeps the theme color.
 
-#### Scenario: Cor registrada pela sessão observada
+#### Scenario: Color recorded by the observed session
 
-- **WHEN** a sessão observada registrou uma cor conhecida e o usuário não escolheu nenhuma no console
-- **THEN** a moldura é desenhada nessa cor e a barra de status nomeia a cor em texto
+- **WHEN** the observed session recorded a known color and the user has not chosen one in the console
+- **THEN** the frame is drawn in that color and the status bar names the color in text
 
-#### Scenario: Escolha do painel sobrepõe a da sessão
+#### Scenario: Panel choice overrides session color
 
-- **WHEN** a sessão observada registrou uma cor e o usuário escolhe outra no console
-- **THEN** a moldura passa a usar a cor escolhida no console
+- **WHEN** the observed session recorded a color and the user chooses another one in the console
+- **THEN** the frame switches to the color chosen in the console
 
-#### Scenario: Voltar a seguir a sessão observada
+#### Scenario: Resume following the observed session
 
-- **WHEN** o usuário desfaz, no console, a escolha de cor do painel
-- **THEN** a moldura volta à cor registrada pela sessão observada, ou à do tema se não houver
+- **WHEN** the user clears the panel color choice in the console
+- **THEN** the frame reverts to the color recorded by the observed session, or to the theme color if there is none
 
-#### Scenario: Nome de cor desconhecido no transcript
+#### Scenario: Unknown color name in the transcript
 
-- **WHEN** a sessão observada registrou um nome de cor que o painel não conhece
-- **THEN** a moldura usa a cor do tema, o painel continua observando sem erro, e a barra de status mostra o nome registrado indicando que não foi aplicado
+- **WHEN** the observed session recorded a color name the dashboard does not recognize
+- **THEN** the frame uses the theme color, the dashboard continues observing without error, and the status bar shows the recorded name indicating it was not applied

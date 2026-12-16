@@ -34,7 +34,7 @@ fn meter_with(reads: Vec<Option<Duration>>) -> Meter<impl FnMut() -> Option<Dura
 fn fifty_ms_of_cpu_in_one_second_is_five_percent_of_one_core() {
     let mut m = meter_with(vec![Some(ms(100)), Some(ms(150))]);
     assert_eq!(m.sample(s(0)), None, "a single sample measures nothing");
-    let v = m.sample(s(1)).expect("valor");
+    let v = m.sample(s(1)).expect("value");
     assert!((v - 5.0).abs() < 1e-9, "{v}");
     assert_eq!(m.value(), Some(v));
 }
@@ -78,7 +78,7 @@ fn failure_after_a_good_read_becomes_unknown_and_not_the_old_value() {
         Some(ms(400)), // back: 300 ms in 2 s since the last good read
     ]);
     m.sample(s(0));
-    let good = m.sample(s(1)).expect("valor");
+    let good = m.sample(s(1)).expect("value");
     assert!((good - 10.0).abs() < 1e-9);
     assert_eq!(m.sample(s(2)), None, "failed: unknown, not the old 10%");
     assert_eq!(m.value(), None);
@@ -91,8 +91,8 @@ fn failure_after_a_good_read_becomes_unknown_and_not_the_old_value() {
 
 #[test]
 fn system_reader_returns_some_and_is_monotonic() {
-    let a = process_cpu_time().expect("getrusage responde");
-    let b = process_cpu_time().expect("getrusage responde");
+    let a = process_cpu_time().expect("getrusage responds");
+    let b = process_cpu_time().expect("getrusage responds");
     assert!(b >= a);
 }
 
@@ -179,7 +179,7 @@ fn the_indicator_survives_the_cut_of_the_narrow_title_bar() {
     for wide in [60u16, 70, 90] {
         let mut i = synthetic::snapshot(&[]);
         i.cpu = Some(5.0);
-        i.session.directory = Some("/Users/alguem/um/diretorio/bem/comprido/de/projeto".into());
+        i.session.directory = Some("/Users/someone/a/very/long/directory/path/project".into());
         let t = layout(&i, wide, 20).text(Region::Title);
         assert!(t.ends_with("cpu 5.0%"), "{wide}: {t}");
         assert!(monitor::tui::frame::width_by_grapheme(&t) <= wide as usize);
@@ -217,8 +217,8 @@ fn compact_indicator_exact_text_available_and_unavailable_and_fits_in_80_columns
     for (cpu, end) in [(Some(0.4), "cpu 0.4%"), (None, "cpu unknown")] {
         let mut i = synthetic::snapshot(&[]);
         i.cpu = cpu;
-        i.session.directory = Some("/Users/alguem/um/diretorio/bem/comprido/de/projeto".into());
-        i.session.git_branch = Some("feature/um-ramo-com-nome-longo".into());
+        i.session.directory = Some("/Users/someone/a/very/long/directory/path/project".into());
+        i.session.git_branch = Some("feature/a-branch-with-a-long-name".into());
         i.session.version = Some("2.1.329".into());
         let title = layout(&i, 80, 24).text(Region::Title);
         assert!(title.ends_with(end), "{title}");
@@ -237,8 +237,8 @@ fn compact_indicator_exact_text_available_and_unavailable_and_fits_in_80_columns
 fn cpu_is_the_last_field_to_drop_and_no_label_is_left_orphaned_from_20_to_100_columns() {
     let mut i = synthetic::snapshot(&[]);
     i.cpu = Some(0.4);
-    i.session.directory = Some("/Users/alguem/um/diretorio/bem/comprido/de/projeto".into());
-    i.session.git_branch = Some("feature/um-ramo-com-nome-longo".into());
+    i.session.directory = Some("/Users/someone/a/very/long/directory/path/project".into());
+    i.session.git_branch = Some("feature/a-branch-with-a-long-name".into());
     i.session.version = Some("2.1.329".into());
     for wide in 20u16..=100 {
         let t = layout(&i, wide, 20).text(Region::Title);

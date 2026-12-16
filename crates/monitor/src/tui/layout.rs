@@ -33,7 +33,7 @@ use ratatui::style::Color;
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Floor of the log in the vertical contest (spec: "Altura disputada", contested height).
+/// Floor of the log in the vertical contest (spec: "Contested height").
 pub const LOG_FLOOR: u16 = 4;
 /// Default number of visible log entry lines targeted by dynamic auto-resize.
 pub const DEFAULT_TARGET_LOG_LINES: u16 = 5;

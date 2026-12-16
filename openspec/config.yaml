@@ -1,38 +1,38 @@
 schema: spec-driven
 
 context: |
-  Port em Rust do opencow: painel de terminal que observa, somente leitura, uma sessão
-  do Claude Code lendo os transcripts de ~/.claude/projects/.
+  Rust port of opencow: a read-only terminal dashboard that observes a Claude Code
+  session by reading transcripts from ~/.claude/projects/.
 
-  Stack: Rust, ratatui + crossterm, serde_json. Binário único, sem runtime.
+  Stack: Rust, ratatui + crossterm, serde_json. Single binary, no runtime.
 
-  LEIA ANTES DE PLANEJAR:
-  - docs/PLATAFORMA.md — o que o Claude Code grava em disco, medido, e as armadilhas do
-    formato. A principal: a chave `finished` do meta.json de sub-agente só existe depois
-    que ele termina, então ausência significa EM EXECUÇÃO, não estado indeterminado.
-  - docs/ACHADOS.md — os 19 defeitos que a implementação em Python cometeu, cada um com
-    o teste que o pega. Um port não herda o código, mas herda as armadilhas.
-  - docs/DESEMPENHO.md — por que este port existe: ~11% de um núcleo, dos quais ~10% são
-    renderização e menos de 1% é leitura. Alvo: abaixo de 3%.
-  - openspec/specs/ — o contrato de comportamento, já escrito e validado.
+  READ BEFORE PLANNING:
+  - docs/PLATFORM.md — what Claude Code writes to disk, measured, and the format
+    pitfalls. The main one: the `finished` key in a sub-agent's meta.json only exists
+    after it finishes, so absence means RUNNING, not an indeterminate state.
+  - docs/FINDINGS.md — the 19 defects the Python implementation made, each with the
+    test that catches it. A port does not inherit the code, but it inherits the pitfalls.
+  - docs/PERFORMANCE.md — why this port exists: ~11% of one core, of which ~10% is
+    rendering and less than 1% is reading. Target: under 3%.
+  - openspec/specs/ — the behavior contract, already written and validated.
 
-  As specs vieram da implementação em Python e são agnósticas de linguagem: descrevem
-  comportamento observável, não implementação. Trate-as como critério de aceite, e
-  proponha delta quando o port precisar divergir.
+  The specs came from the Python implementation and are language-agnostic: they describe
+  observable behavior, not implementation. Treat them as acceptance criteria, and
+  propose a delta when the port needs to diverge.
 
-  Dados de teste: tests/fixtures/ traz transcripts reais anonimizados, incluindo
-  hierarquia de três níveis, agente interrompido, agente sem metadados, JSON inválido,
-  linha truncada e tipo de linha desconhecido.
+  Test data: tests/fixtures/ contains real anonymized transcripts, including a
+  three-level hierarchy, an interrupted agent, an agent without metadata, invalid JSON,
+  a truncated line, and an unknown line type.
 
-  Invariantes que valem em qualquer linguagem:
-  - somente leitura; nunca escrever sob ~/.claude;
-  - nenhum número de progresso: o Claude Code não fornece esse dado;
-  - campo ausente aparece como desconhecido, nunca com padrão disfarçado de real;
-  - a cor nunca é a única portadora de informação;
-  - prompts e resultados de ferramenta entram no log como resumo de uma linha.
+  Invariants that hold in any language:
+  - read-only; never write under ~/.claude;
+  - no progress numbers: Claude Code does not provide that data;
+  - missing fields appear as unknown, never as a default disguised as real data;
+  - color is never the sole carrier of information;
+  - prompts and tool results enter the log as a single-line summary.
 
 rules:
   design:
-    - Registre a medição de CPU antes e depois de qualquer decisão de desempenho
+    - Record CPU measurements before and after any performance decision
   tasks:
-    - Cada tarefa declara como verificar, com comando ou comportamento observável
+    - Each task declares how to verify it, with a command or observable behavior

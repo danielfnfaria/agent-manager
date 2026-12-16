@@ -31,7 +31,7 @@ pub fn generate(root: &Path) -> PathBuf {
         .expect("meta template");
 
     let existing = fs::read_dir(&dir)
-        .expect("ler subagents")
+        .expect("read subagents")
         .filter(|e| {
             e.as_ref()
                 .ok()
@@ -52,7 +52,7 @@ pub fn generate(root: &Path) -> PathBuf {
         fs::write(dir.join(format!("agent-{id}.meta.json")), meta).expect("write meta");
     }
 
-    let mut body = fs::read_to_string(&transcript).expect("ler principal");
+    let mut body = fs::read_to_string(&transcript).expect("read main");
     if !body.ends_with('\n') {
         body.push('\n');
     }

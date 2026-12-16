@@ -131,7 +131,7 @@ pub fn cool_agent(transcript: &Path, id: &str) {
 pub fn rewrite_meta(transcript: &Path, id: &str, f: impl FnOnce(&mut serde_json::Value)) {
     let path = agent_meta(transcript, id);
     let mut value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).expect("ler meta")).expect("valid meta");
+        serde_json::from_str(&fs::read_to_string(&path).expect("read meta")).expect("valid meta");
     f(&mut value);
     fs::write(
         &path,
@@ -141,7 +141,7 @@ pub fn rewrite_meta(transcript: &Path, id: &str, f: impl FnOnce(&mut serde_json:
 }
 
 pub fn replace_file(file: &Path, new: &str) {
-    let temp_file = file.with_extension("novo");
+    let temp_file = file.with_extension("new");
     fs::write(&temp_file, new).expect("write temporary file");
     fs::rename(&temp_file, file).expect("replace");
 }

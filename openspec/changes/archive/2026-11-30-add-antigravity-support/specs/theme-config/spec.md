@@ -1,22 +1,22 @@
 ## MODIFIED Requirements
 
-### Requirement: Temas declarados pelo usuário
+### Requirement: User-declared themes
 
-O sistema SHALL permitir declarar temas no arquivo de configuração e escolher qual fica ativo. Cada tema SHALL permitir definir, no mínimo, a cor de cada família de modelo (`opus`, `sonnet`, `haiku`, `gemini_pro`, `gemini_flash`, `gemini`, `unknown`) e as cores de estado (erro, em execução, concluído), aceitando tanto nomes de cor do terminal quanto valores hexadecimais.
+The system SHALL allow declaring themes in the configuration file and selecting which one is active. Each theme SHALL allow defining, at a minimum, the color of each model family (`opus`, `sonnet`, `haiku`, `gemini_pro`, `gemini_flash`, `gemini`, `unknown`) and state colors (error, running, completed), accepting both terminal color names and hexadecimal values.
 
-Um tema SHALL poder ser parcial: toda cor que ele não declarar SHALL continuar vindo do tema padrão herdado do terminal, sem aviso nem erro.
+A theme SHALL be allowed to be partial: any color it does not declare SHALL continue coming from the default theme inherited from the terminal, without warning or error.
 
-#### Scenario: Tema completo
+#### Scenario: Complete theme
 
-- **WHEN** a configuração declara um tema com todas as cores e o indica como ativo
-- **THEN** o painel usa exatamente essas cores no grafo, no log e na legenda
+- **WHEN** configuration declares a theme with all colors and sets it as active
+- **THEN** the panel uses those exact colors across the graph, log, and legend
 
-#### Scenario: Tema parcial
+#### Scenario: Partial theme
 
-- **WHEN** o tema ativo declara apenas a cor de uma família de modelo (por exemplo apenas `opus`, ou apenas `gemini_pro`)
-- **THEN** essa família usa a cor declarada e todas as demais continuam vindo do padrão herdado do terminal
+- **WHEN** the active theme declares only one model family's color (for example only `opus`, or only `gemini_pro`)
+- **THEN** that family uses the declared color and all other colors continue coming from the terminal-inherited default
 
-#### Scenario: Tema ativo inexistente
+#### Scenario: Missing active theme
 
-- **WHEN** a configuração indica como ativo um tema que não está declarado
-- **THEN** o painel usa o tema do terminal e mostra um aviso legível dizendo qual tema não foi encontrado
+- **WHEN** configuration selects an active theme that is not declared
+- **THEN** the panel uses the terminal theme and displays a legible warning stating which theme was not found

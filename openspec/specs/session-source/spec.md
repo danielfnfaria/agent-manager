@@ -2,299 +2,299 @@
 
 ## Purpose
 
-Descobre qual sessão do Claude Code observar, lê os transcripts dessa sessão e dos seus sub-agentes enquanto são escritos, e expõe um fluxo de eventos estável mais o estado derivado da sessão, isolando o resto do sistema do formato interno e instável desses arquivos.
+Discovers which Claude Code session to observe, reads the transcripts of that session and its sub-agents as they are written, and exposes a stable event stream plus derived session state, isolating the rest of the system from the unstable internal format of those files.
 
 ## Requirements
 
-### Requirement: Descoberta da sessão alvo
+### Requirement: Target session discovery
 
-O sistema SHALL resolver, na inicialização, exatamente um transcript de sessão para observar, a partir de — em ordem de precedência — um caminho de arquivo explícito, um identificador de sessão explícito, um diretório de projeto explícito, ou o diretório de trabalho corrente.
+On startup, the system SHALL resolve exactly one session transcript to observe, from — in order of precedence — an explicit file path, an explicit session identifier, an explicit project directory, or the current working directory.
 
-O sistema SHALL suportar duas fontes de sessão: **Claude Code** (raiz padrão `~/.claude`) e **Antigravity CLI** (`agy`, raiz padrão `~/.gemini/antigravity-cli`), com seleção controlável por `--source auto|claude|antigravity` e padrão `auto`.
+The system SHALL support two session sources: **Claude Code** (default root `~/.claude`) and **Antigravity CLI** (`agy`, default root `~/.gemini/antigravity-cli`), selectable via `--source auto|claude|antigravity` with default `auto`.
 
-Ao resolver pelo diretório de trabalho ou por um diretório de projeto:
-- para Claude Code, o sistema SHALL aplicar a mesma convenção de nomes que o Claude Code usa para derivar o diretório do projeto a partir do caminho, escolhendo a sessão modificada mais recentemente;
-- para Antigravity CLI, o sistema SHALL localizar as sessões associadas ao diretório do projeto a partir de `history.jsonl` e `brain/<id>/.system_generated/logs/transcript.jsonl` (incluindo conversas de primeiro turno cujo registro em `history.jsonl` ainda não traz `conversationId`), escolhendo a sessão cujo transcript foi modificado mais recentemente;
-- no modo `auto`, quando ambas as fontes tiverem sessões para o projeto, o sistema SHALL escolher a sessão modificada mais recentemente entre as duas fontes.
+When resolving by the current working directory or a project directory:
+- for Claude Code, the system SHALL apply the same naming convention Claude Code uses to derive the project directory from the path, choosing the most recently modified session;
+- for Antigravity CLI, the system SHALL locate sessions associated with the project directory from `history.jsonl` and `brain/<id>/.system_generated/logs/transcript.jsonl` (including first-turn conversations whose entry in `history.jsonl` does not yet include `conversationId`), choosing the session whose transcript was modified most recently;
+- in `auto` mode, when both sources have sessions for the project, the system SHALL choose the most recently modified session across both sources.
 
-Ao resolver por arquivo explícito (`--file`), o sistema SHALL identificar o formato do transcript (Claude Code ou Antigravity CLI) sem exigir `--source`.
+When resolving by an explicit file (`--file`), the system SHALL identify the transcript format (Claude Code or Antigravity CLI) without requiring `--source`.
 
-O sistema SHALL aceitar a opção `--auto` para detectar automaticamente a fonte ativa (**Claude Code** ou **Antigravity CLI**) e a melhor sessão correspondente ao diretório de trabalho corrente (ou ao diretório informado por `--project`) e conectar-se imediatamente a ela, sem exigir seleção manual.
+The system SHALL accept the `--auto` option to automatically detect the active source (**Claude Code** or **Antigravity CLI**) and the best matching session for the current working directory (or the directory specified by `--project`) and connect to it immediately, without requiring manual selection.
 
-No modo `--auto`:
-- o sistema SHALL normalizar e canonicalizar o diretório alvo (resolvendo links simbólicos e barras finais) para encontrar sessões registradas pelo caminho literal ou canônico;
-- caso o diretório alvo não tenha sessão direta, o sistema SHALL percorrer diretórios ancestrais até o ancestral mais próximo que possua sessões, parando na raiz do repositório Git (`.git`, inclusive) quando dentro de um repositório e mantendo a busca estritamente abaixo de `$HOME` (sem subir para `$HOME` a partir de um subdiretório);
-- o sistema SHALL priorizar sessões ativamente em execução — com turno aberto no transcript principal ou com sub-agente em execução, dentro do intervalo de obsolescência — sobre sessões ociosas modificadas mais recentemente; na ausência de sessão ativa, SHALL recorrer à sessão modificada mais recentemente entre as candidatas encontradas;
-- `--auto` SHALL ser combinável com `--source auto|claude|antigravity`, `--project DIR`, `--root DIR`, `--headless` (e suas opções) e `--stats`;
-- o sistema SHALL NOT aceitar `--auto` combinado com um alvo explícito (`--file`, `--session` ou argumento posicional `TARGET`): nessa combinação, SHALL informar erro de uso com o resumo de uso e encerrar com código de saída `2`.
+In `--auto` mode:
+- the system SHALL normalize and canonicalize the target directory (resolving symlinks and trailing slashes) to find sessions recorded under either the literal or canonical path;
+- if the target directory has no direct session, the system SHALL walk up ancestor directories to the nearest ancestor that has sessions, stopping at the Git repository root (`.git`, inclusive) when inside a repository and keeping the search strictly below `$HOME` (never climbing up to `$HOME` from a subdirectory);
+- the system SHALL prioritize actively running sessions — with an open turn in the main transcript or a running sub-agent, within the staleness threshold — over idle sessions modified more recently; when no active session exists, it SHALL fall back to the most recently modified session among the candidates found;
+- `--auto` SHALL be combinable with `--source auto|claude|antigravity`, `--project DIR`, `--root DIR`, `--headless` (and its options), and `--stats`;
+- the system SHALL NOT accept `--auto` combined with an explicit target (`--file`, `--session`, or positional `TARGET` argument): in that combination, it SHALL report a usage error with the usage summary and exit with exit code `2`.
 
-#### Scenario: Resolve pelo diretório corrente
+#### Scenario: Resolve by current directory
 
-- **WHEN** o usuário inicia o observador sem argumentos, dentro de um diretório que tem sessões gravadas
-- **THEN** o observador passa a acompanhar a sessão desse projeto com a modificação mais recente e exibe qual sessão escolheu
+- **WHEN** the user starts the observer without arguments inside a directory that has recorded sessions
+- **THEN** the observer attaches to that project's most recently modified session and displays which session it chose
 
-#### Scenario: Modo auto escolhe a sessão mais recente entre Claude Code e Antigravity
+#### Scenario: Auto mode picks the most recent session between Claude Code and Antigravity
 
-- **WHEN** o usuário inicia o observador sem `--source` (ou com `--source auto`) num diretório que tem tanto sessões do Claude Code quanto do Antigravity CLI
-- **THEN** o observador acompanha a sessão com o transcript modificado mais recentemente entre as duas fontes
+- **WHEN** the user starts the observer without `--source` (or with `--source auto`) in a directory that has sessions from both Claude Code and Antigravity CLI
+- **THEN** the observer attaches to the session with the most recently modified transcript across both sources
 
-#### Scenario: Seleção explícita de fonte
+#### Scenario: Explicit source selection
 
-- **WHEN** o usuário informa `--source antigravity` (ou `--source claude`) num diretório que tem sessões das duas fontes
-- **THEN** o observador considera apenas a fonte pedida e nunca cai para a outra fonte
+- **WHEN** the user passes `--source antigravity` (or `--source claude`) in a directory that has sessions from both sources
+- **THEN** the observer considers only the requested source and never falls back to the other source
 
-#### Scenario: Primeira conversa do Antigravity sem conversationId no history
+#### Scenario: First Antigravity conversation without conversationId in history
 
-- **WHEN** uma conversa nova do Antigravity CLI tem apenas um turno e a linha correspondente em `history.jsonl` traz `workspace`, `display` e `timestamp` sem `conversationId`
-- **THEN** o observador correlaciona essa entrada ao transcript correspondente sob `brain/` pelo instante de criação e texto inicial do primeiro passo, e passa a acompanhá-la normalmente
+- **WHEN** a new Antigravity CLI conversation has only one turn and its corresponding line in `history.jsonl` has `workspace`, `display`, and `timestamp` without `conversationId`
+- **THEN** the observer correlates that entry to the corresponding transcript under `brain/` by creation timestamp and initial first-step text, and attaches to it normally
 
-#### Scenario: Identificador de sessão explícito
+#### Scenario: Explicit session identifier
 
-- **WHEN** o usuário informa um identificador de sessão
-- **THEN** o observador acompanha exatamente essa sessão — no Claude Code ou no Antigravity CLI, conforme a fonte ativa — mesmo que não seja a mais recente nem a do diretório corrente
+- **WHEN** the user provides a session identifier
+- **THEN** the observer attaches to that exact session — in Claude Code or Antigravity CLI, according to the active source — even if it is neither the most recent nor in the current directory
 
-#### Scenario: Nenhuma sessão encontrada
+#### Scenario: No session found
 
-- **WHEN** não existe transcript para o alvo resolvido
-- **THEN** o observador informa, em texto legível, que não há sessão para observar, indica onde procurou, e encerra com código de saída diferente de zero
+- **WHEN** no transcript exists for the resolved target
+- **THEN** the observer reports in readable text that there is no session to observe, indicates where it searched, and exits with a non-zero exit code
 
-#### Scenario: Alvo explícito inexistente
+#### Scenario: Non-existent explicit target
 
-- **WHEN** o usuário informa um arquivo, identificador ou diretório que não existe
-- **THEN** o observador relata o alvo inválido e encerra com código de saída diferente de zero, sem cair para outra sessão
+- **WHEN** the user provides a file, identifier, or directory that does not exist
+- **THEN** the observer reports the invalid target and exits with a non-zero exit code, without falling back to another session
 
-#### Scenario: Modo --auto detecta fonte e sessão no diretório corrente e conecta imediatamente
+#### Scenario: --auto mode detects source and session in current directory and connects immediately
 
-- **WHEN** o usuário inicia o observador com `--auto` em um diretório que possui sessão do Claude Code ou do Antigravity CLI
-- **THEN** o observador detecta automaticamente a fonte ativa e a melhor sessão correspondente e conecta-se imediatamente a ela, sem exigir seleção manual
+- **WHEN** the user starts the observer with `--auto` in a directory that has a Claude Code or Antigravity CLI session
+- **THEN** the observer automatically detects the active source and best matching session and connects immediately without requiring manual selection
 
-#### Scenario: Modo --auto prioriza sessão em execução sobre sessão ociosa mais recente
+#### Scenario: --auto mode prioritizes running session over more recent idle session
 
-- **WHEN** o usuário inicia o observador com `--auto` em um diretório que tem uma sessão ociosa modificada recentemente e outra sessão com turno aberto ou sub-agente em execução dentro do intervalo de obsolescência
-- **THEN** o observador escolhe e acompanha a sessão ativamente em execução, mesmo que o transcript principal da sessão ociosa tenha data de modificação mais recente
+- **WHEN** the user starts the observer with `--auto` in a directory that has a recently modified idle session and another session with an open turn or running sub-agent within the staleness threshold
+- **THEN** the observer selects and attaches to the actively running session, even if the idle session's main transcript has a newer modification time
 
-#### Scenario: Modo --auto resolve links simbólicos e subdiretórios até a raiz do repositório
+#### Scenario: --auto mode resolves symlinks and subdirectories up to the repository root
 
-- **WHEN** o usuário inicia o observador com `--auto` a partir de um subdiretório ou caminho com link simbólico dentro de um repositório Git (`.git`) cuja sessão está registrada no diretório raiz do repositório
-- **THEN** o observador canonicaliza o caminho, sobe na hierarquia até o ancestral correspondente dentro da raiz do repositório e estritamente abaixo de `$HOME`, e acompanha a sessão desse projeto
+- **WHEN** the user starts the observer with `--auto` from a subdirectory or symlinked path inside a Git repository (`.git`) whose session is recorded at the repository root
+- **THEN** the observer canonicalizes the path, climbs up to the matching ancestor within the repository root and strictly below `$HOME`, and attaches to that project's session
 
-#### Scenario: Modo --auto não sobe até $HOME a partir de um subdiretório sem sessão
+#### Scenario: --auto mode does not climb to $HOME from a subdirectory without sessions
 
-- **WHEN** o usuário inicia o observador com `--auto` em um subdiretório abaixo de `$HOME` sem sessão própria nem em ancestrais abaixo de `$HOME`, mesmo que `$HOME` possua sessões registradas
-- **THEN** o observador não herda a sessão de `$HOME` e encerra com erro informando que nenhuma sessão foi encontrada
+- **WHEN** the user starts the observer with `--auto` in a subdirectory below `$HOME` with no sessions of its own or in ancestors below `$HOME`, even if `$HOME` has recorded sessions
+- **THEN** the observer does not inherit `$HOME`'s session and exits with an error reporting that no session was found
 
-#### Scenario: Modo --auto rejeita combinação com alvo explícito
+#### Scenario: --auto mode rejects combination with an explicit target
 
-- **WHEN** o usuário inicia o observador combinando `--auto` com `--file`, `--session` ou um argumento posicional `TARGET`
-- **THEN** o observador recusa a combinação com mensagem de erro de uso acompanhada do resumo de uso e encerra com código de saída `2`
+- **WHEN** the user starts the observer combining `--auto` with `--file`, `--session`, or a positional `TARGET` argument
+- **THEN** the observer rejects the combination with a usage error message accompanied by the usage summary and exits with exit code `2`
 
-#### Scenario: Modo --auto combinado com filtros e modos de execução
+#### Scenario: --auto mode combined with filters and execution modes
 
-- **WHEN** o usuário inicia o observador combinando `--auto` com `--source`, `--project`, `--root`, `--headless` ou `--stats`
-- **THEN** o observador aceita a combinação, aplica a descoberta automática respeitando a fonte, o diretório e a raiz informados, e executa no modo solicitado
+- **WHEN** the user starts the observer combining `--auto` with `--source`, `--project`, `--root`, `--headless`, or `--stats`
+- **THEN** the observer accepts the combination, applies automatic discovery respecting the specified source, directory, and root, and runs in the requested mode
 
-### Requirement: Leitura incremental ao vivo
+### Requirement: Live incremental reading
 
-O sistema SHALL ler o transcript da sessão de forma incremental, entregando novos eventos enquanto o arquivo cresce, sem reler o que já foi processado.
+The system SHALL read the session transcript incrementally, delivering new events as the file grows, without re-reading what has already been processed.
 
-Uma linha ainda incompleta no fim do arquivo SHALL ser retida e reprocessada quando completar, nunca entregue parcialmente nem descartada.
+An incomplete line at the end of the file SHALL be buffered and reprocessed once complete, never emitted partially or discarded.
 
-O atraso entre uma linha ser gravada e o evento correspondente ficar disponível SHALL ser de no máximo um segundo em condições normais.
+The delay between a line being written and the corresponding event becoming available SHALL be at most one second under normal conditions.
 
-#### Scenario: Novas linhas durante a sessão
+#### Scenario: New lines during the session
 
-- **WHEN** a sessão observada grava novas linhas no transcript
-- **THEN** os eventos correspondentes ficam disponíveis em até um segundo, uma única vez cada
+- **WHEN** the observed session writes new lines to the transcript
+- **THEN** the corresponding events become available within one second, each exactly once
 
-#### Scenario: Linha gravada pela metade
+#### Scenario: Partially written line
 
-- **WHEN** o observador lê o arquivo no instante em que uma linha está parcialmente gravada
-- **THEN** nenhum evento é emitido para essa linha, e o evento completo é emitido assim que o restante da linha é gravado
+- **WHEN** the observer reads the file at the moment a line is only partially written
+- **THEN** no event is emitted for that line, and the full event is emitted as soon as the remainder of the line is written
 
-#### Scenario: Transcript truncado ou substituído
+#### Scenario: Truncated or replaced transcript
 
-- **WHEN** o arquivo observado diminui de tamanho ou é substituído
-- **THEN** o observador reinicia a leitura do arquivo a partir do começo e reconstrói o estado, sem travar nem encerrar
+- **WHEN** the observed file shrinks or is replaced
+- **THEN** the observer restarts reading the file from the beginning and rebuilds state, without freezing or exiting
 
-### Requirement: Carga do histórico ao iniciar
+### Requirement: History load on startup
 
-Ao iniciar sobre uma sessão já em andamento ou já encerrada, o sistema SHALL processar o conteúdo existente do transcript antes de entrar em modo de acompanhamento, de modo que o estado exibido reflita a sessão inteira e não apenas o que acontecer dali em diante.
+When starting on a session that is already in progress or already finished, the system SHALL process the existing transcript content before entering follow mode, so that the displayed state reflects the entire session rather than only what happens from that point onward.
 
-#### Scenario: Sessão já em andamento
+#### Scenario: Session already in progress
 
-- **WHEN** o observador é iniciado sobre uma sessão que já tem histórico
-- **THEN** o estado inicial exibido já contém os sub-agentes, as estatísticas e as últimas entradas de log do histórico, antes de qualquer evento novo
+- **WHEN** the observer starts on a session that already has history
+- **THEN** the initial displayed state already contains the sub-agents, statistics, and latest log entries from history before any new event arrives
 
-### Requirement: Tradução para um vocabulário de eventos estável
+### Requirement: Translation to a stable event vocabulary
 
-O sistema SHALL traduzir cada linha reconhecida do transcript — seja no formato do Claude Code ou no formato JSONL do Antigravity CLI — num evento de um vocabulário próprio, que no mínimo cobre: início de sessão, prompt do usuário, turno do assistente, início de uso de ferramenta, resultado de ferramenta, início de sub-agente, fim de sub-agente, e fim de turno.
+The system SHALL translate each recognized transcript line — whether in Claude Code format or Antigravity CLI JSONL format — into an event from its own vocabulary, which at minimum covers: session start, user prompt, assistant turn, tool use start, tool result, sub-agent start, sub-agent end, and turn end.
 
-Nenhum consumidor do fluxo de eventos SHALL depender da forma bruta das linhas do transcript.
+No consumer of the event stream SHALL depend on the raw shape of transcript lines.
 
-No formato do Antigravity CLI:
-- uma linha `PLANNER_RESPONSE` com múltiplas entradas em `tool_calls` SHALL emitir um evento por chamada sem multiplicar a contagem de tokens daquele passo;
-- uma linha `PLANNER_RESPONSE` com `status` concluído e sem `tool_calls` SHALL encerrar o turno;
-- campos que o transcript do Antigravity CLI não fornece (como `advisor`, `gitBranch` e versão, ou `effort` quando o identificador do modelo não traz sufixo explícito de nível) SHALL permanecer marcados como ausentes e nunca ser inventados.
+In Antigravity CLI format:
+- a `PLANNER_RESPONSE` line with multiple entries in `tool_calls` SHALL emit one event per call without multiplying the token count for that step;
+- a `PLANNER_RESPONSE` line with a completed `status` and no `tool_calls` SHALL end the turn;
+- fields that the Antigravity CLI transcript does not provide (such as `advisor`, `gitBranch`, and version, or `effort` when the model identifier carries no explicit level suffix) SHALL remain marked as missing and never be fabricated.
 
-#### Scenario: Linha de tipo desconhecido
+#### Scenario: Unknown line type
 
-- **WHEN** o transcript contém uma linha de um tipo que o observador não reconhece
-- **THEN** a linha é ignorada sem erro, sem interromper a leitura, e é contabilizada num contador de linhas não reconhecidas
+- **WHEN** the transcript contains a line of a type the observer does not recognize
+- **THEN** the line is ignored without error, without interrupting reading, and is counted in an unrecognized-lines counter
 
-#### Scenario: Linha malformada
+#### Scenario: Malformed line
 
-- **WHEN** uma linha do transcript não é JSON válido ou não tem os campos esperados para o seu tipo
-- **THEN** o observador a descarta, segue lendo as linhas seguintes, e registra a ocorrência
+- **WHEN** a transcript line is not valid JSON or lacks the expected fields for its type
+- **THEN** the observer discards it, continues reading subsequent lines, and records the occurrence
 
-#### Scenario: Campo esperado ausente
+#### Scenario: Expected field missing
 
-- **WHEN** um evento reconhecido não traz um campo opcional (por exemplo o nível de esforço ou o modelo advisor)
-- **THEN** o evento é emitido com esse dado marcado como ausente, e nunca com um valor inventado
+- **WHEN** a recognized event lacks an optional field (for example, effort level or advisor model)
+- **THEN** the event is emitted with that field marked as missing, never with a fabricated value
 
-#### Scenario: Passo do Antigravity com múltiplas ferramentas não multiplica tokens
+#### Scenario: Antigravity step with multiple tools does not multiply tokens
 
-- **WHEN** um transcript do Antigravity CLI contém uma linha `PLANNER_RESPONSE` com três entradas em `tool_calls` e contadores de tokens
-- **THEN** os três usos de ferramenta são emitidos e os tokens desse `step_index` são somados uma única vez
+- **WHEN** an Antigravity CLI transcript contains a `PLANNER_RESPONSE` line with three entries in `tool_calls` and token counters
+- **THEN** all three tool uses are emitted and the tokens for that `step_index` are summed only once
 
-#### Scenario: Fim de turno no Antigravity
+#### Scenario: End of turn in Antigravity
 
-- **WHEN** um transcript do Antigravity CLI recebe `USER_INPUT`, seguido de passos com `tool_calls` e por fim um `PLANNER_RESPONSE` com `status: "DONE"` e sem `tool_calls`
-- **THEN** a sessão fica ocupada durante os passos intermediários e passa a ociosa ao observar o `PLANNER_RESPONSE` final sem `tool_calls`
+- **WHEN** an Antigravity CLI transcript receives `USER_INPUT`, followed by steps with `tool_calls`, and finally a `PLANNER_RESPONSE` with `status: "DONE"` and no `tool_calls`
+- **THEN** the session is busy during the intermediate steps and transitions to idle upon observing the final `PLANNER_RESPONSE` without `tool_calls`
 
-### Requirement: Sub-agentes como nós observáveis
+### Requirement: Sub-agents as observable nodes
 
-O sistema SHALL detectar os sub-agentes da sessão observada — no Claude Code a partir dos transcripts de sub-agente e dos metadados que os acompanham, e no Antigravity CLI a partir das chamadas `invoke_subagent` e dos transcripts irmãos sob `brain/<id>/.system_generated/logs/transcript.jsonl` — e SHALL expor para cada um: identificador, tipo do agente, descrição da tarefa, modelo, profundidade, identificador do agente que o disparou, instante de início, estado e volume de atividade observada.
+The system SHALL detect the sub-agents of the observed session — in Claude Code from sub-agent transcripts and their accompanying metadata, and in Antigravity CLI from `invoke_subagent` calls and sibling transcripts under `brain/<id>/.system_generated/logs/transcript.jsonl` — and SHALL expose for each one: identifier, agent type, task description, model, depth, spawning agent identifier, start time, state, and observed activity volume.
 
-O estado de um sub-agente SHALL ser um de quatro valores: **em execução**, **concluído**, **interrompido** (quando os metadados ou sinais do pai indicam interrupção pelo usuário) e **desconhecido**.
+A sub-agent's state SHALL be one of four values: **running**, **completed**, **interrupted** (when metadata or parent signals indicate user interruption), and **unknown**.
 
-No Claude Code, os metadados só registram a conclusão **depois** que o agente termina: enquanto ele roda, o campo de conclusão não existe, portanto a ausência desse campo SHALL ser lida como agente **em execução**, e não como estado indeterminado. O sinal de vida SHALL ser o mais recente entre o instante da última escrita no transcript dele e o instante da última escrita nos metadados dele.
+In Claude Code, metadata records completion only **after** the agent finishes: while it is running, the completion field does not exist, so the absence of that field SHALL be read as **running**, not as an indeterminate state. The liveness signal SHALL be the more recent of the last write timestamp on its transcript and the last write timestamp on its metadata.
 
-No Antigravity CLI, o estado de cada sub-agente SHALL ser derivado do estado de turno do próprio transcript dele, dos sinais de cancelamento/encerramento explícito (`manage_subagents` com `kill`/`kill_all` ou passo cancelado) e da data de modificação do transcript:
-- sub-agente com turno encerrado (`PLANNER_RESPONSE` concluído sem `tool_calls`, sem novo estímulo posterior) SHALL aparecer como **concluído**;
-- sub-agente com turno aberto e sinal de vida dentro do intervalo de obsolescência SHALL aparecer como **em execução**;
-- sub-agente retomado (por exemplo após `send_message` abrir novo passo no transcript dele) SHALL voltar a **em execução**;
-- sub-agente interrompido SHALL aparecer como **interrompido**.
+In Antigravity CLI, each sub-agent's state SHALL be derived from the turn state of its own transcript, explicit cancellation/termination signals (`manage_subagents` with `kill`/`kill_all` or a cancelled step), and the transcript's modification time:
+- a sub-agent with a closed turn (completed `PLANNER_RESPONSE` without `tool_calls` and no subsequent stimulus) SHALL appear as **completed**;
+- a sub-agent with an open turn and a liveness signal within the staleness threshold SHALL appear as **running**;
+- a resumed sub-agent (for example after `send_message` opens a new step in its transcript) SHALL return to **running**;
+- an interrupted sub-agent SHALL appear as **interrupted**.
 
-Um agente sem registro de conclusão cujo sinal de vida é mais antigo que o **intervalo de obsolescência** SHALL passar a **desconhecido**, para que um agente que morreu sem registrar o fim não permaneça indefinidamente como ativo. O intervalo de obsolescência SHALL ser configurável e SHALL ter como padrão cinco minutos.
+An agent without a completion record whose liveness signal is older than the **staleness threshold** SHALL transition to **unknown**, so that an agent that died without recording completion does not remain active indefinitely. The staleness threshold SHALL be configurable and SHALL default to five minutes.
 
-O sistema SHALL NOT tratar estado desconhecido como "em execução".
+The system SHALL NOT treat the unknown state as "running".
 
-O identificador do agente que o disparou SHALL vir dos metadados quando eles o trouxerem e, na ausência deles, da correlação entre a chamada de ferramenta que criou o agente e o transcript em que essa chamada aparece; um agente cuja chamada aparece no transcript principal SHALL ter a sessão principal como pai.
+The spawning agent identifier SHALL come from metadata when present and, in its absence, from correlating the tool call that created the agent with the transcript in which that call appears; an agent whose call appears in the main transcript SHALL have the main session as its parent.
 
-Sub-agentes que surgirem durante a observação SHALL aparecer sem reinício do observador, em qualquer profundidade.
+Sub-agents that appear during observation SHALL show up without restarting the observer, at any depth.
 
-#### Scenario: Sub-agente novo durante a sessão
+#### Scenario: New sub-agent during the session
 
-- **WHEN** a sessão observada dispara um sub-agente
-- **THEN** em até um segundo o sub-agente aparece no estado da sessão, com tipo, descrição e modelo, no estado "em execução"
+- **WHEN** the observed session spawns a sub-agent
+- **THEN** within one second the sub-agent appears in session state, with type, description, and model, in the "running" state
 
-#### Scenario: Sub-agente conclui
+#### Scenario: Sub-agent completes
 
-- **WHEN** o sub-agente termina
-- **THEN** o estado dele passa a "concluído" e seu volume de atividade para de crescer
+- **WHEN** the sub-agent finishes
+- **THEN** its state transitions to "completed" and its activity volume stops growing
 
-#### Scenario: Metadados ainda não gravados
+#### Scenario: Metadata not yet written
 
-- **WHEN** o transcript de um sub-agente já existe mas seus metadados ainda não
-- **THEN** o sub-agente aparece com identificador e estado "em execução", com os campos ainda desconhecidos marcados como ausentes, e é completado quando os metadados aparecem
+- **WHEN** a sub-agent's transcript already exists but its metadata does not yet
+- **THEN** the sub-agent appears with its identifier and "running" state, with still-unknown fields marked as missing, and is populated once metadata appears
 
-#### Scenario: Sub-agente de sub-agente
+#### Scenario: Sub-agent of a sub-agent
 
-- **WHEN** um sub-agente dispara outro sub-agente
-- **THEN** o novo agente é exposto com profundidade maior e com o identificador do agente que o disparou, não o da sessão principal
+- **WHEN** a sub-agent spawns another sub-agent
+- **THEN** the new agent is exposed with greater depth and with the spawning agent's identifier, not the main session's
 
-#### Scenario: Sub-agente do Antigravity com aninhamento e retomada
+#### Scenario: Antigravity sub-agent with nesting and resumption
 
-- **WHEN** uma sessão do Antigravity CLI dispara um sub-agente via `invoke_subagent`, este conclui seu turno e depois recebe uma nova mensagem que reabre seu transcript
-- **THEN** o sub-agente passa de "em execução" para "concluído" ao fechar o turno e volta a "em execução" ao ser retomado, mantendo o parentesco real na árvore
+- **WHEN** an Antigravity CLI session spawns a sub-agent via `invoke_subagent`, it finishes its turn, and later receives a new message that reopens its transcript
+- **THEN** the sub-agent transitions from "running" to "completed" when closing its turn and back to "running" when resumed, preserving its true parentage in the tree
 
-#### Scenario: Interrompido pelo usuário
+#### Scenario: Interrupted by the user
 
-- **WHEN** os metadados do sub-agente (ou a chamada `manage_subagents` de `kill`/`kill_all` no Antigravity CLI) indicam que ele foi interrompido
-- **THEN** o estado exposto é "interrompido", distinto de "concluído"
+- **WHEN** the sub-agent's metadata (or a `manage_subagents` `kill`/`kill_all` call in Antigravity CLI) indicates it was interrupted
+- **THEN** the exposed state is "interrupted", distinct from "completed"
 
-#### Scenario: Agente ainda rodando
+#### Scenario: Agent still running
 
-- **WHEN** o sub-agente não tem registro de conclusão e seu sinal de vida está dentro do intervalo de obsolescência
-- **THEN** o estado exposto é "em execução", e o agente é contado como ativo
+- **WHEN** the sub-agent has no completion record and its liveness signal is within the staleness threshold
+- **THEN** the exposed state is "running", and the agent is counted as active
 
-#### Scenario: Agente sem sinal de vida
+#### Scenario: Agent with no liveness signal
 
-- **WHEN** o sub-agente não tem registro de conclusão e seu sinal de vida é mais antigo que o intervalo de obsolescência
-- **THEN** o estado exposto é "desconhecido", e o agente não é contado como em execução
+- **WHEN** the sub-agent has no completion record and its liveness signal is older than the staleness threshold
+- **THEN** the exposed state is "unknown", and the agent is not counted as running
 
-#### Scenario: Agente retomado
+#### Scenario: Resumed agent
 
-- **WHEN** os metadados de um sub-agente já concluído são reescritos sem o registro de conclusão e o transcript dele não recebe escrita há mais que o intervalo de obsolescência, mas a reescrita dos metadados está dentro desse intervalo
-- **THEN** o estado exposto é "em execução", e o agente é contado como ativo
+- **WHEN** a previously completed sub-agent's metadata is rewritten without the completion record and its transcript has not been written to for longer than the staleness threshold, but the metadata rewrite is within that threshold
+- **THEN** the exposed state is "running", and the agent is counted as active
 
-### Requirement: Estado derivado da sessão
+### Requirement: Derived session state
 
-O sistema SHALL manter, a partir do fluxo de eventos, um estado consultável da sessão contendo no mínimo: identificador da sessão, diretório de trabalho, ramo git quando houver, modelo e nível de esforço do turno mais recente, modelo advisor quando houver, se a sessão está ocupada ou ociosa, totais acumulados de tokens, contagem de sub-agentes por estado, a relação de parentesco entre os agentes, e as entradas de log mais recentes.
+From the event stream, the system SHALL maintain a queryable session state containing at minimum: session identifier, working directory, git branch when present, model and effort level of the most recent turn, advisor model when present, whether the session is busy or idle, accumulated token totals, sub-agent counts by state, parent-child relationships between agents, and the most recent log entries.
 
-A sessão SHALL ser considerada ocupada enquanto houver um turno em andamento, e SHALL deixar de ser ocupada ao ser observado um fim de turno. A ausência de eventos por si só SHALL NOT tornar a sessão ociosa dentro do intervalo de obsolescência.
+The session SHALL be considered busy while a turn is in progress, and SHALL cease to be busy when a turn end is observed. The mere absence of events SHALL NOT make the session idle within the staleness threshold.
 
-Um agente cujos metadados deixarem de registrar conclusão depois de já terem registrado SHALL voltar ao estado em execução: é assim que um agente retomado se apresenta.
+An agent whose metadata stops recording completion after having previously recorded it SHALL return to the running state: this is how a resumed agent appears.
 
-O sistema SHALL expor o parentesco de forma que seja possível percorrer os agentes como árvore enraizada na sessão principal, em qualquer profundidade, e identificar os ancestrais encerrados que ainda são caminho para um agente em execução.
+The system SHALL expose parentage so that agents can be traversed as a tree rooted at the main session, at any depth, and so that finished ancestors still on the path to a running agent can be identified.
 
-O sistema SHALL NOT apresentar como progresso qualquer número que o Claude Code não forneça; medidas derivadas pelo próprio observador SHALL ser identificadas como atividade, não como progresso.
+The system SHALL NOT present as progress any number that Claude Code does not provide; metrics derived by the observer itself SHALL be identified as activity, not progress.
 
-#### Scenario: Turno em andamento
+#### Scenario: Turn in progress
 
-- **WHEN** o último evento é um prompt do usuário, um turno do assistente, ou um uso de ferramenta sem resultado correspondente
-- **THEN** o estado da sessão é "ocupada"
+- **WHEN** the last event is a user prompt, an assistant turn, or a tool use without a matching result
+- **THEN** the session state is "busy"
 
-#### Scenario: Silêncio não é ociosidade
+#### Scenario: Silence is not idleness
 
-- **WHEN** há um turno em andamento e nenhum evento reconhecível é gravado por um longo intervalo, menor que o intervalo de obsolescência
-- **THEN** o estado da sessão continua "ocupada", porque entre o prompt e a resposta o Claude Code pode passar minutos sem gravar nada que o observador reconheça
+- **WHEN** a turn is in progress and no recognizable event is written for a long interval shorter than the staleness threshold
+- **THEN** the session state remains "busy", because between prompt and response Claude Code may go minutes without writing anything the observer recognizes
 
-#### Scenario: Sessão ociosa
+#### Scenario: Idle session
 
-- **WHEN** um fim de turno é observado
-- **THEN** o estado da sessão é "ociosa"
+- **WHEN** a turn end is observed
+- **THEN** the session state is "idle"
 
-#### Scenario: Sessão que nunca registrou fim de turno
+#### Scenario: Session that never recorded a turn end
 
-- **WHEN** há um turno em andamento e o transcript não recebe escrita há mais que o intervalo de obsolescência
-- **THEN** o estado da sessão é "ociosa", como salvaguarda para a sessão que terminou sem registrar o fim
+- **WHEN** a turn is in progress and the transcript has not been written to for longer than the staleness threshold
+- **THEN** the session state is "idle", as a safeguard for a session that ended without recording a turn end
 
-#### Scenario: Progresso não disponível
+#### Scenario: Progress unavailable
 
-- **WHEN** um consumidor pede o progresso de um sub-agente
-- **THEN** o estado expõe apenas volume de atividade e tempo decorrido, e nenhuma fração de conclusão
+- **WHEN** a consumer asks for a sub-agent's progress
+- **THEN** state exposes only activity volume and elapsed time, and no completion fraction
 
-#### Scenario: Árvore percorrível
+#### Scenario: Traversable tree
 
-- **WHEN** a sessão tem agentes em três níveis de profundidade
-- **THEN** o estado permite obter os filhos de cada agente e chegar da sessão principal a qualquer um deles
+- **WHEN** the session has agents across three levels of depth
+- **THEN** state allows retrieving each agent's children and reaching any of them from the main session
 
-#### Scenario: Pai desconhecido
+#### Scenario: Unknown parent
 
-- **WHEN** não é possível determinar quem disparou um agente
-- **THEN** ele é exposto como filho da sessão principal, e o parentesco desconhecido é sinalizado em vez de inventado
+- **WHEN** it is not possible to determine who spawned an agent
+- **THEN** it is exposed as a child of the main session, and the unknown parentage is flagged rather than fabricated
 
-#### Scenario: Caminho até um agente vivo
+#### Scenario: Path to a live agent
 
-- **WHEN** um agente em execução tem ancestrais já encerrados
-- **THEN** o estado permite identificar esses ancestrais como caminho, distinguindo-os dos agentes em execução
+- **WHEN** a running agent has already-finished ancestors
+- **THEN** state allows identifying those ancestors as pass-through nodes, distinguishing them from running agents
 
-### Requirement: Observação sem efeito colateral
+### Requirement: Side-effect-free observation
 
-O sistema SHALL abrir todos os arquivos de sessão somente para leitura, SHALL NOT criar, alterar, mover ou remover qualquer arquivo sob o diretório de dados do Claude Code nem sob o diretório de dados do Antigravity CLI (incluindo nunca criar arquivos `-wal`/`-shm` de bancos SQLite), e SHALL NOT realizar qualquer acesso de rede.
+The system SHALL open all session files read-only, SHALL NOT create, modify, move, or remove any file under the Claude Code data directory or under the Antigravity CLI data directory (including never creating SQLite `-wal`/`-shm` files), and SHALL NOT perform any network access.
 
-#### Scenario: Diretório de dados intacto
+#### Scenario: Data directory untouched
 
-- **WHEN** o observador roda durante uma sessão inteira
-- **THEN** nenhum arquivo sob o diretório de dados do Claude Code é criado, modificado ou removido pelo observador
+- **WHEN** the observer runs throughout an entire session
+- **THEN** no file under the Claude Code data directory is created, modified, or removed by the observer
 
-#### Scenario: Transcript sem permissão de leitura
+#### Scenario: Unreadable transcript
 
-- **WHEN** o transcript alvo não pode ser lido por falta de permissão
-- **THEN** o observador relata o erro de forma legível e encerra com código de saída diferente de zero, sem tentar alterar permissões
+- **WHEN** the target transcript cannot be read due to missing permissions
+- **THEN** the observer reports the error in readable form and exits with a non-zero exit code, without attempting to change permissions
 
-#### Scenario: Nenhuma escrita sob o diretório do Antigravity CLI
+#### Scenario: No writes under the Antigravity CLI directory
 
-- **WHEN** o observador acompanha uma cópia estática de um diretório do Antigravity CLI contendo `history.jsonl`, `brain/` e `conversation_summaries.db`
-- **THEN** ao final da observação a árvore de arquivos, seus tamanhos e suas datas de modificação permanecem idênticos, sem criação de arquivos auxiliares
+- **WHEN** the observer follows a static copy of an Antigravity CLI directory containing `history.jsonl`, `brain/`, and `conversation_summaries.db`
+- **THEN** at the end of observation the file tree, file sizes, and modification timestamps remain identical, with no auxiliary files created

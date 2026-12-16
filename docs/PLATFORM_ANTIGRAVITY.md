@@ -4,7 +4,7 @@ Everything here was **verified on disk** on a machine running Antigravity CLI (`
 not deduced from documentation. Where measurement and assumptions diverged, measurement wins.
 
 > ⚠️ **None of this is a contract.** Antigravity's on-disk layout and transcript JSONL fields are
-> internal and can change between releases. As with Claude Code (see [PLATAFORMA.md](PLATAFORMA.md)),
+> internal and can change between releases. As with Claude Code (see [PLATFORM.md](PLATFORM.md)),
 > all format translation must be confined to an anti-corruption adapter covered by captured
 > fixtures: when the format changes, the dashboard shows *less*, never breaks.
 

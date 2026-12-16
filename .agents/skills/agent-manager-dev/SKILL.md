@@ -36,8 +36,8 @@ Keep these non-negotiable constraints in mind while editing:
 - **Data honesty**: Missing fields remain unknown (never fake defaults), never
   invent task progress percentages, and never rely on color as the sole carrier
   of state.
-- **Language**: Write code, comments, UI text, and `README.md` in English. Keep
-  `openspec/` specs and proposals in Portuguese when touching them.
+- **Language**: Write code, comments, UI text, docs, `openspec/` specs/proposals,
+  and `README.md` in English.
 - **Testing discipline**: Add or update unit/integration tests covering every
   new behavior or bug fix.
 

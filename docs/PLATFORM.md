@@ -3,7 +3,7 @@
 Everything here was **verified on disk** on a machine running Claude Code **2.1.329**, not
 deduced from the documentation. Where measurement and documentation diverged, the
 measurement wins — and the point is marked. (For Antigravity CLI `agy`, see
-[PLATAFORMA_ANTIGRAVITY.md](PLATAFORMA_ANTIGRAVITY.md).)
+[PLATFORM_ANTIGRAVITY.md](PLATFORM_ANTIGRAVITY.md).)
 
 > ⚠️ **None of this is a contract.** The official documentation says, in so many words,
 > that the transcript format is internal and changes between versions. That is why the
@@ -14,12 +14,12 @@ measurement wins — and the point is marked. (For Antigravity CLI `agy`, see
 ## Where the files are
 
 ```
-~/.claude/projects/<projeto>/<session-id>.jsonl                    ← session transcript
-~/.claude/projects/<projeto>/<session-id>/subagents/agent-<id>.jsonl       ← per sub-agent
-~/.claude/projects/<projeto>/<session-id>/subagents/agent-<id>.meta.json   ← metadata
+~/.claude/projects/<project>/<session-id>.jsonl                    ← session transcript
+~/.claude/projects/<project>/<session-id>/subagents/agent-<id>.jsonl       ← per sub-agent
+~/.claude/projects/<project>/<session-id>/subagents/agent-<id>.meta.json   ← metadata
 ```
 
-`<projeto>` is the working path with **every non-alphanumeric character replaced by `-`**.
+`<project>` is the working path with **every non-alphanumeric character replaced by `-`**.
 Example: `/Users/dev/proj.demo` → `-Users-dev-proj-demo`.
 
 Sub-agent transcripts all sit **side by side**, whatever the depth. The hierarchy is in the
@@ -31,7 +31,7 @@ Fields observed in 667 real files:
 
 | Field | Presence | Note |
 | --- | --- | --- |
-| `agentType` | 667/667 | `executor`, `revisor`, `general-purpose`… |
+| `agentType` | 667/667 | `executor`, `reviewer`, `general-purpose`… |
 | `description` | 667/667 | the task, in one line |
 | `toolUseId` | 666/667 | id of the `Agent` call that created the agent |
 | `spawnDepth` | 667/667 | **1: 414, 2: 245, 3: 8** |

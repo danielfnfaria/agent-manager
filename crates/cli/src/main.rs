@@ -585,7 +585,7 @@ fn prepare_panel(target: &Target, opts: &PanelOptions) -> Result<PreparedPanel, 
 
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let configuracao = config_from_environment(xdg.as_deref(), home.as_deref());
+    let config = config_from_environment(xdg.as_deref(), home.as_deref());
 
     // Snapshot pre-existing sessions for `--follow` (and live `/follow on`) before
     // entering the terminal loop so sibling sessions in the same project are never jumped to.
@@ -610,7 +610,7 @@ fn prepare_panel(target: &Target, opts: &PanelOptions) -> Result<PreparedPanel, 
         }
     };
 
-    let mut parameters = Parameters::from_config(configuracao);
+    let mut parameters = Parameters::from_config(config);
     if opts.logs {
         parameters.initial_view.boxes_only = false;
     } else if opts.boxes_only {

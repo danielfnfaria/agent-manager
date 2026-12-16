@@ -166,7 +166,7 @@ fn dragging_the_divider_changes_the_drawn_frame() {
     // And the degradation came from the usual placer (`Graph::compose`): with
     // less height it falls to a more compact step, instead of the height
     // being estimated outside it.
-    let with_boxes = |g: &[String]| g.iter().any(|l| l.contains("╭ geral"));
+    let with_boxes = |g: &[String]| g.iter().any(|l| l.contains("╭ general"));
     assert!(
         with_boxes(&g_before) && !with_boxes(&g_after),
         "with the graph lower the placer must choose another step\ngraph after:\n{}",

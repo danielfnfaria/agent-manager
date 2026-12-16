@@ -494,7 +494,7 @@ fn status_bar_widget_merge_and_toggle_keybinding_are_idempotent_and_safe() {
     assert_eq!(parse_pane_memory_flag(""), None);
     assert_eq!(parse_pane_memory_flag("maybe"), None);
 
-    // Dedicated standalone status bar: clean left badge, Fluxo B + shortcut hints on right,
+    // Dedicated standalone status bar: clean left badge, agent flow + shortcut hints on right,
     // and every command strictly session-scoped (`-t $3`, never `-g` or `-s`).
     let mut opts = base_opts(LaunchAgent::Antigravity);
     opts.current_dir = PathBuf::from("/Users/dev/my-project");

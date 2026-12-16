@@ -1,59 +1,59 @@
 ## MODIFIED Requirements
 
-### Requirement: Sub-agentes como nós observáveis
+### Requirement: Sub-agents as observable nodes
 
-O sistema SHALL detectar os sub-agentes da sessão observada a partir dos transcripts de sub-agente e dos metadados que os acompanham, e SHALL expor para cada um: identificador, tipo do agente, descrição da tarefa, modelo, profundidade, identificador do agente que o disparou, instante de início, estado e volume de atividade observada.
+The system SHALL detect the observed session's sub-agents from sub-agent transcripts and their accompanying metadata, and SHALL expose for each one: identifier, agent type, task description, model, depth, identifier of the spawning agent, start timestamp, state, and observed activity volume.
 
-O estado de um sub-agente SHALL ser um de quatro valores: **em execução**, **concluído**, **interrompido** (quando os metadados indicam interrupção pelo usuário) e **desconhecido**.
+A sub-agent's state SHALL be one of four values: **running**, **completed**, **stopped** (when metadata indicates user interruption), and **unknown**.
 
-Os metadados do Claude Code só registram a conclusão **depois** que o agente termina: enquanto ele roda, o campo de conclusão não existe. Portanto a ausência desse campo SHALL ser lida como agente **em execução**, e não como estado indeterminado.
+Claude Code's metadata records completion only **after** the agent finishes: while it is running, the completion field does not exist. Therefore, the absence of that field SHALL be interpreted as the agent **running**, not as an indeterminate state.
 
-O **sinal de vida** de um sub-agente SHALL ser o mais recente entre o instante da última escrita no transcript dele e o instante da última escrita nos metadados dele. A reescrita dos metadados é, em si, sinal de vida: o Claude Code reescreve os metadados sem o campo de conclusão quando retoma um agente, antes de ele voltar a escrever no transcript.
+A sub-agent's **liveness signal** SHALL be the more recent of the timestamp of the last write to its transcript and the timestamp of the last write to its metadata. Rewriting metadata is itself a liveness signal: Claude Code rewrites metadata without the completion field when resuming an agent, before it writes to its transcript again.
 
-Um agente sem registro de conclusão cujo sinal de vida é mais antigo que o **intervalo de obsolescência** SHALL passar a **desconhecido**, para que um agente que morreu sem registrar o fim não permaneça indefinidamente como ativo. O intervalo de obsolescência SHALL ser configurável e SHALL ter como padrão cinco minutos.
+An agent without a completion record whose liveness signal is older than the **staleness interval** SHALL transition to **unknown**, so that an agent that died without recording its end does not remain indefinitely active. The staleness interval SHALL be configurable and SHALL default to five minutes.
 
-O sistema SHALL NOT tratar estado desconhecido como "em execução".
+The system SHALL NOT treat the unknown state as "running".
 
-O identificador do agente que o disparou SHALL vir dos metadados quando eles o trouxerem e, na ausência deles, da correlação entre a chamada de ferramenta que criou o agente e o transcript em que essa chamada aparece; um agente cuja chamada aparece no transcript principal SHALL ter a sessão principal como pai.
+The identifier of the spawning agent SHALL come from metadata when present and, in its absence, from correlating the tool call that created the agent with the transcript in which that call appears; an agent whose call appears in the main transcript SHALL have the main session as its parent.
 
-Sub-agentes que surgirem durante a observação SHALL aparecer sem reinício do observador, em qualquer profundidade.
+Sub-agents appearing during observation SHALL show up without restarting the observer, at any depth.
 
-#### Scenario: Sub-agente novo durante a sessão
+#### Scenario: New sub-agent during the session
 
-- **WHEN** a sessão observada dispara um sub-agente
-- **THEN** em até um segundo o sub-agente aparece no estado da sessão, com tipo, descrição e modelo, no estado "em execução"
+- **WHEN** the observed session spawns a sub-agent
+- **THEN** within one second the sub-agent appears in the session state, with type, description, and model, in the "running" state
 
-#### Scenario: Sub-agente conclui
+#### Scenario: Sub-agent completes
 
-- **WHEN** o sub-agente termina
-- **THEN** o estado dele passa a "concluído" e seu volume de atividade para de crescer
+- **WHEN** the sub-agent finishes
+- **THEN** its state transitions to "completed" and its activity volume stops growing
 
-#### Scenario: Metadados ainda não gravados
+#### Scenario: Metadata not yet written
 
-- **WHEN** o transcript de um sub-agente já existe mas seus metadados ainda não
-- **THEN** o sub-agente aparece com identificador e estado "em execução", com os campos ainda desconhecidos marcados como ausentes, e é completado quando os metadados aparecem
+- **WHEN** a sub-agent's transcript already exists but its metadata does not yet exist
+- **THEN** the sub-agent appears with its identifier and "running" state, with still-unknown fields marked as missing, and is filled in once the metadata appears
 
-#### Scenario: Sub-agente de sub-agente
+#### Scenario: Sub-agent of sub-agent
 
-- **WHEN** um sub-agente dispara outro sub-agente
-- **THEN** o novo agente é exposto com profundidade maior e com o identificador do agente que o disparou, não o da sessão principal
+- **WHEN** a sub-agent spawns another sub-agent
+- **THEN** the new agent is exposed with greater depth and with the identifier of the agent that spawned it, not the main session
 
-#### Scenario: Interrompido pelo usuário
+#### Scenario: Stopped by user
 
-- **WHEN** os metadados do sub-agente indicam que ele foi interrompido
-- **THEN** o estado exposto é "interrompido", distinto de "concluído"
+- **WHEN** the sub-agent's metadata indicates that it was interrupted by the user
+- **THEN** the exposed state is "stopped", distinct from "completed"
 
-#### Scenario: Agente ainda rodando
+#### Scenario: Agent still running
 
-- **WHEN** os metadados do sub-agente não registram conclusão e o sinal de vida dele (a escrita mais recente entre transcript e metadados) está dentro do intervalo de obsolescência
-- **THEN** o estado exposto é "em execução", e o agente é contado como ativo
+- **WHEN** the sub-agent's metadata does not record completion and its liveness signal (the most recent write between transcript and metadata) is within the staleness interval
+- **THEN** the exposed state is "running", and the agent is counted as active
 
-#### Scenario: Agente sem sinal de vida
+#### Scenario: Agent with no liveness signal
 
-- **WHEN** os metadados do sub-agente não registram conclusão e nem o transcript nem os metadados dele recebem escrita há mais que o intervalo de obsolescência
-- **THEN** o estado exposto é "desconhecido", e o agente não é contado como em execução
+- **WHEN** the sub-agent's metadata does not record completion and neither its transcript nor its metadata has received a write for longer than the staleness interval
+- **THEN** the exposed state is "unknown", and the agent is not counted as running
 
-#### Scenario: Agente retomado
+#### Scenario: Resumed agent
 
-- **WHEN** os metadados de um sub-agente já concluído são reescritos sem o registro de conclusão e o transcript dele não recebe escrita há mais que o intervalo de obsolescência, mas a reescrita dos metadados está dentro desse intervalo
-- **THEN** o estado exposto é "em execução", e o agente é contado como ativo
+- **WHEN** the metadata of an already completed sub-agent is rewritten without a completion record and its transcript has not received a write for longer than the staleness interval, while the metadata rewrite is within that interval
+- **THEN** the exposed state is "running", and the agent is counted as active

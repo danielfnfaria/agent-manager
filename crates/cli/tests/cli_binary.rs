@@ -1555,7 +1555,7 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
         )
         .unwrap();
 
-    // 1. Default output includes Fluxo B + session metadata + memory summary.
+    // 1. Default output includes agent flow + session metadata + memory summary.
     let out = binary()
         .args([
             "tmux-status",
@@ -1620,7 +1620,7 @@ fn tmux_status_binary_reports_session_and_memory_info_read_only() {
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     assert_eq!(line, "claude ○ │ mem ✓ · ↓1 · 3 notes ⚑1");
 
-    // 4. `--no-session --no-memory` emits pure compact Fluxo B.
+    // 4. `--no-session --no-memory` emits pure compact agent flow.
     let out = binary()
         .args([
             "tmux-status",

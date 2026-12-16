@@ -196,7 +196,7 @@ pub struct TmuxOpenOptions {
     pub height: String,
 }
 
-/// Color mode for `agent-manager tmux-status` (Fluxo B).
+/// Color mode for `agent-manager tmux-status`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StatusColorMode {
     /// Color dots by agent state (`Running`=green, `Completed`=dim, `Interrupted`=red, `Unknown`=yellow).
@@ -277,7 +277,7 @@ pub enum Command {
     TmuxTerm(TmuxTermOptions),
     /// Opens a Markdown (`.md` / `.markdown`) hyperlink or path in a floating `glow -p` tmux popup.
     TmuxOpen(TmuxOpenOptions),
-    /// Prints a compact one-line Fluxo B agent flow widget for the tmux status bar.
+    /// Prints a compact one-line agent flow widget for the tmux status bar.
     TmuxStatus(TmuxStatusOptions),
 }
 

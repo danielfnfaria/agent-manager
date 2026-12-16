@@ -394,7 +394,7 @@ pub fn build_shortcut_hints(opts: &LaunchOptions, prefix_hint: &str) -> String {
 }
 
 /// Builds `status-right` for a dedicated standalone `agent-manager launch` session:
-/// the live Fluxo B widget followed by subtle shortcut hints.
+/// the live agent flow widget followed by subtle shortcut hints.
 pub fn build_dedicated_status_right(
     monitor_bin: &Path,
     opts: &LaunchOptions,

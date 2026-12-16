@@ -671,7 +671,7 @@ fn collect_antigravity_workspace_ids(
     }
 
     // Correlate brand-new 1-turn conversations whose first history.jsonl line
-    // omitted `conversationId` (pitfall 2 in PLATAFORMA_ANTIGRAVITY.md).
+    // omitted `conversationId` (pitfall 2 in PLATFORM_ANTIGRAVITY.md).
     if !pending_first_turns.is_empty() {
         for dir in list_directories(brain)? {
             let Some(id) = dir.file_name().and_then(|n| n.to_str()) else {

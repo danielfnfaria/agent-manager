@@ -1,154 +1,154 @@
 ## MODIFIED Requirements
 
-### Requirement: Composição da tela
+### Requirement: Screen composition
 
-A interface SHALL ocupar a tela inteira do terminal e SHALL apresentar, de cima para baixo, as seguintes regiões: uma barra de título com a identificação da sessão; uma legenda de cores; uma região de grafo com a árvore de agentes ativos, enraizada na sessão principal; uma divisória, em forma de régua, que separa o grafo do log; um painel de log de eventos; e um rodapé com a barra de status.
+The interface SHALL occupy the full terminal screen and SHALL present, from top to bottom, the following regions: a title bar identifying the session; a color legend; a graph region showing the tree of active agents rooted at the main session; a divider, shaped as a rule, separating the graph from the log; an event log panel; and a footer with the status bar.
 
-#### Scenario: Sessão em andamento com sub-agentes
+#### Scenario: Ongoing session with sub-agents
 
-- **WHEN** a sessão observada está ativa e tem sub-agentes em execução
-- **THEN** todas as regiões estão visíveis ao mesmo tempo, sem rolagem necessária para enxergar a raiz da árvore, os agentes ativos e a barra de status
+- **WHEN** the observed session is active and has running sub-agents
+- **THEN** all regions are visible at the same time, with no scrolling needed to see the root of the tree, the active agents, and the status bar
 
-#### Scenario: Sessão sem sub-agentes
+#### Scenario: Session without sub-agents
 
-- **WHEN** a sessão não tem nenhum sub-agente em execução
-- **THEN** a região do grafo exibe a sessão principal com um estado vazio explícito e as demais regiões continuam visíveis
+- **WHEN** the session has no running sub-agents
+- **THEN** the graph region displays the main session with an explicit empty state and the remaining regions stay visible
 
-#### Scenario: Divisória entre grafo e log
+#### Scenario: Divider between graph and log
 
-- **WHEN** a interface é desenhada
-- **THEN** uma divisória ocupa a largura da tela entre a região do grafo e o painel de log
+- **WHEN** the interface is drawn
+- **THEN** a divider spans the width of the screen between the graph region and the log panel
 
-### Requirement: Atalhos de teclado
+### Requirement: Keyboard shortcuts
 
-A interface SHALL oferecer, no mínimo, atalhos para encerrar o observador, pausar e retomar a rolagem automática do log, alternar a exibição de ajuda com a lista de atalhos, e mover a divisória entre o grafo e o log para cima e para baixo.
+The interface SHALL provide, at a minimum, shortcuts to quit the observer, pause and resume automatic log scrolling, toggle the help display listing shortcuts, and move the divider between the graph and the log up and down.
 
-As teclas da divisória SHALL ser `[` (subir uma linha), `]` (descer uma linha), `{` (subir cinco linhas) e `}` (descer cinco linhas).
+The divider keys SHALL be `[` (up one row), `]` (down one row), `{` (up five rows), and `}` (down five rows).
 
-#### Scenario: Encerrar
+#### Scenario: Quit
 
-- **WHEN** o usuário aciona o atalho de encerrar
-- **THEN** o observador restaura o terminal ao estado anterior e encerra com código de saída zero
+- **WHEN** the user triggers the quit shortcut
+- **THEN** the observer restores the terminal to its previous state and exits with exit code zero
 
-#### Scenario: Rolagem pausada
+#### Scenario: Paused scrolling
 
-- **WHEN** o usuário pausa a rolagem automática
-- **THEN** novas entradas continuam sendo acumuladas, a posição de leitura não se move, e a interface indica que a rolagem está pausada
+- **WHEN** the user pauses automatic scrolling
+- **THEN** new entries continue to be accumulated, the reading position does not move, and the interface indicates that scrolling is paused
 
-#### Scenario: Mover a divisória pelo teclado
+#### Scenario: Move the divider via keyboard
 
-- **WHEN** o usuário aciona `[` ou `]`
-- **THEN** a altura do grafo muda em uma linha na direção pedida, respeitando as alturas mínimas, e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user triggers `[` or `]`
+- **THEN** the graph height changes by one row in the requested direction, respecting minimum heights, and the shortcut appears in the list shown by help
 
-#### Scenario: Mover a divisória de cinco em cinco linhas
+#### Scenario: Move the divider five rows at a time
 
-- **WHEN** o usuário aciona `{` ou `}`
-- **THEN** a altura do grafo muda em cinco linhas na direção pedida, respeitando as alturas mínimas, e o atalho consta na lista exibida pela ajuda
+- **WHEN** the user triggers `{` or `}`
+- **THEN** the graph height changes by five rows in the requested direction, respecting minimum heights, and the shortcut appears in the list shown by help
 
-### Requirement: Comportamento em terminal pequeno
+### Requirement: Small terminal behavior
 
-A interface SHALL permanecer legível em terminais estreitos ou baixos, reduzindo regiões por ordem de prioridade em vez de cortar conteúdo de forma arbitrária, e SHALL reagir a redimensionamento sem reinício.
+The interface SHALL remain legible in narrow or short terminals, shrinking regions in priority order instead of arbitrarily clipping content, and SHALL react to resizing without restarting.
 
-Enquanto o usuário não ajustou a divisória, a árvore de agentes SHALL ter prioridade sobre o log na disputa por espaço vertical: o log SHALL encolher até um piso de **quatro linhas** antes de a árvore perder espaço, e a árvore SHALL NOT ser ocultada por falta de altura.
+While the user has not adjusted the divider, the agent tree SHALL take priority over the log in the competition for vertical space: the log SHALL shrink down to a floor of **four rows** before the tree loses space, and the tree SHALL NOT be hidden due to lack of height.
 
-Quando o usuário ajustou a divisória, a altura do grafo SHALL ser a altura escolhida, reapertada contra os mínimos da área atual, e a escolha do usuário SHALL prevalecer sobre a prioridade automática da árvore.
+When the user has adjusted the divider, the graph height SHALL be the chosen height, clamped against the minimums of the current area, and the user's choice SHALL take precedence over the tree's automatic priority.
 
-Quando a área que o grafo e o log dividem não comportar os dois mínimos da divisória, a divisória SHALL sair de cena e valem as regras de redução automática acima: a divisória SHALL NOT criar caso novo de terminal pequeno.
+When the area shared by the graph and the log cannot fit both divider minimums, the divider SHALL step out of the way and the automatic reduction rules above apply: the divider SHALL NOT introduce a new small-terminal case.
 
-#### Scenario: Altura disputada
+#### Scenario: Contested height
 
-- **WHEN** a árvore precisa de mais altura do que sobra na tela
-- **THEN** o log encolhe até quatro linhas e a árvore ocupa o resto, em vez de a árvore ser recolhida
+- **WHEN** the tree needs more height than remains on screen
+- **THEN** the log shrinks down to four rows and the tree takes the rest, instead of the tree being collapsed
 
-#### Scenario: Árvore maior que a tela inteira
+#### Scenario: Tree taller than the entire screen
 
-- **WHEN** nem com o log no piso de quatro linhas a árvore cabe
-- **THEN** a árvore mostra o que cabe e indica quantos agentes ativos não estão sendo exibidos, permanecendo visível
+- **WHEN** even with the log at the four-row floor the tree does not fit
+- **THEN** the tree displays what fits and indicates how many active agents are not being shown, remaining visible
 
-#### Scenario: Terminal estreito
+#### Scenario: Narrow terminal
 
-- **WHEN** a largura do terminal fica abaixo do necessário para todas as colunas da árvore
-- **THEN** a árvore continua visível com as colunas mais próximas da raiz e o indicador de quantos agentes ativos ficaram de fora
+- **WHEN** the terminal width drops below what is needed for all tree columns
+- **THEN** the tree remains visible with the columns closest to the root and the indicator of how many active agents were left out
 
-#### Scenario: Redimensionamento
+#### Scenario: Resizing
 
-- **WHEN** o terminal é redimensionado durante a observação
-- **THEN** o layout se reorganiza sem perder o estado da sessão nem o conteúdo do log, e a árvore é redesenhada na largura nova
+- **WHEN** the terminal is resized during observation
+- **THEN** the layout reorganizes without losing session state or log content, and the tree is redrawn at the new width
 
-#### Scenario: Redimensionamento com divisória ajustada
+#### Scenario: Resizing with an adjusted divider
 
-- **WHEN** o usuário ajustou a divisória e o terminal é redimensionado
-- **THEN** o grafo mantém a mesma altura absoluta escolhida, reapertada contra os novos mínimos, sem reescalar em proporção
+- **WHEN** the user adjusted the divider and the terminal is resized
+- **THEN** the graph keeps the same chosen absolute height, clamped against the new minimums, without scaling proportionally
 
-#### Scenario: Divisória ajustada em área menor que os dois mínimos
+#### Scenario: Adjusted divider in an area smaller than both minimums
 
-- **WHEN** o usuário ajustou a divisória e a área do grafo e do log fica menor que a soma dos dois mínimos
-- **THEN** valem as regras de redução automática, com o grafo na primeira linha e o log no piso, e a altura escolhida continua guardada para quando a área voltar a comportá-la
+- **WHEN** the user adjusted the divider and the graph+log area becomes smaller than the sum of both minimums
+- **THEN** the automatic reduction rules apply, with the graph on the first row and the log at the floor, and the chosen height remains stored for when the area can fit it again
 
 ## ADDED Requirements
 
-### Requirement: Divisória ajustável pelo usuário
+### Requirement: User-adjustable divider
 
-O usuário SHALL poder ajustar a divisória entre o grafo e o log arrastando-a com o mouse para cima ou para baixo. Arrastar SHALL mudar a altura da região do grafo, e o log SHALL ficar com o restante da altura.
+The user SHALL be able to adjust the divider between the graph and the log by dragging it up or down with the mouse. Dragging SHALL change the height of the graph region, and the log SHALL take the remaining height.
 
-As duas regiões SHALL ter altura mínima e a divisória SHALL NOT ultrapassá-las: o grafo SHALL manter ao menos **três linhas** e o log SHALL manter ao menos **três linhas**.
+Both regions SHALL have a minimum height and the divider SHALL NOT cross them: the graph SHALL keep at least **three rows** and the log SHALL keep at least **three rows**.
 
-Deve existir um equivalente de teclado para mover a divisória; o mouse SHALL NOT ser o único caminho.
+A keyboard equivalent SHALL exist for moving the divider; the mouse SHALL NOT be the only path.
 
-A altura escolhida SHALL ser lembrada durante a execução: depois de o terminal encolher e voltar ao tamanho anterior, o grafo SHALL recuperar a altura escolhida. A posição da divisória SHALL valer apenas para a execução atual e SHALL NOT ser persistida.
+The chosen height SHALL be remembered during the run: after the terminal shrinks and returns to its previous size, the graph SHALL recover the chosen height. The divider position SHALL apply only to the current run and SHALL NOT be persisted.
 
-Quando a altura do grafo mudar, quantos agentes cabem SHALL ser decidido por posicionamento real, como nos demais casos de degradação da árvore, e nunca por estimativa.
+When the graph height changes, how many agents fit SHALL be decided by real placement, as in the other tree degradation cases, and never by estimation.
 
-Eventos de arrasto SHALL ser coalescidos: durante um arrasto a interface SHALL redesenhar no máximo uma vez por quadro, sem exceder a taxa de quadros declarada.
+Drag events SHALL be coalesced: during a drag the interface SHALL redraw at most once per frame, without exceeding the declared frame rate.
 
-A captura de mouse SHALL estar ligada somente enquanto o painel roda e SHALL ser desligada em toda saída: encerramento pelo atalho, Ctrl-C como tecla, SIGINT ou SIGTERM externos e pânico.
+Mouse capture SHALL be enabled only while the panel is running and SHALL be disabled on every exit: quitting via shortcut, Ctrl-C as a key, external SIGINT or SIGTERM, and panic.
 
-#### Scenario: Arrastar para cima
+#### Scenario: Drag up
 
-- **WHEN** o usuário arrasta a divisória para cima
-- **THEN** a região do grafo fica mais baixa, o log fica mais alto, e a divisória acompanha o cursor
+- **WHEN** the user drags the divider upward
+- **THEN** the graph region becomes shorter, the log becomes taller, and the divider follows the cursor
 
-#### Scenario: Arrastar para baixo
+#### Scenario: Drag down
 
-- **WHEN** o usuário arrasta a divisória para baixo
-- **THEN** a região do grafo fica mais alta, o log fica mais baixo, e a divisória acompanha o cursor
+- **WHEN** the user drags the divider downward
+- **THEN** the graph region becomes taller, the log becomes shorter, and the divider follows the cursor
 
-#### Scenario: Limite mínimo do log
+#### Scenario: Log minimum bound
 
-- **WHEN** o usuário arrasta a divisória para baixo além do ponto em que o log teria menos de três linhas
-- **THEN** a divisória para onde o log tem três linhas e o log não fica menor que isso
+- **WHEN** the user drags the divider downward past the point where the log would have fewer than three rows
+- **THEN** the divider stops where the log has three rows and the log does not become smaller than that
 
-#### Scenario: Limite mínimo do grafo
+#### Scenario: Graph minimum bound
 
-- **WHEN** o usuário arrasta a divisória para cima além do ponto em que o grafo teria menos de três linhas
-- **THEN** a divisória para onde o grafo tem três linhas e o grafo não fica menor que isso
+- **WHEN** the user drags the divider upward past the point where the graph would have fewer than three rows
+- **THEN** the divider stops where the graph has three rows and the graph does not become smaller than that
 
-#### Scenario: Altura escolhida lembrada no redimensionamento
+#### Scenario: Chosen height remembered across resize
 
-- **WHEN** o usuário ajusta a divisória, o terminal encolhe de modo que a altura escolhida não cabe, e depois volta ao tamanho anterior
-- **THEN** durante o encolhimento o grafo é reapertado contra os mínimos, e ao voltar recupera exatamente a altura escolhida
+- **WHEN** the user adjusts the divider, the terminal shrinks so that the chosen height does not fit, and then returns to its previous size
+- **THEN** while shrunk the graph is clamped against the minimums, and upon returning it recovers the exact chosen height
 
-#### Scenario: Teclado como alternativa ao mouse
+#### Scenario: Keyboard as an alternative to mouse
 
-- **WHEN** o terminal não oferece mouse e o usuário aciona os atalhos de mover a divisória
-- **THEN** a divisória se move entre os mesmos limites do arrasto
+- **WHEN** the terminal does not support mouse input and the user triggers the divider movement shortcuts
+- **THEN** the divider moves within the same bounds as dragging
 
-#### Scenario: Árvore redistribuída pela nova altura
+#### Scenario: Tree redistributed for the new height
 
-- **WHEN** a altura do grafo muda e a quantidade de agentes em execução deixa de caber, ou passa a caber
-- **THEN** a árvore é reposicionada de fato e o indicador de agentes não exibidos reflete o resultado
+- **WHEN** the graph height changes and the number of running agents no longer fits, or now fits
+- **THEN** the tree is actually repositioned and the hidden-agents indicator reflects the result
 
-#### Scenario: Rajada de arrasto
+#### Scenario: Drag burst
 
-- **WHEN** chegam muitos eventos de arrasto dentro do intervalo de um quadro
-- **THEN** a interface redesenha no máximo uma vez nesse quadro, com a posição mais recente do cursor
+- **WHEN** many drag events arrive within a single frame interval
+- **THEN** the interface redraws at most once in that frame, using the most recent cursor position
 
-#### Scenario: Posição não persiste
+#### Scenario: Position is not persisted
 
-- **WHEN** o observador é encerrado e iniciado de novo
-- **THEN** a divisória começa na altura automática, sem lembrar o ajuste anterior
+- **WHEN** the observer is closed and started again
+- **THEN** the divider starts at the automatic height, without remembering the previous adjustment
 
-#### Scenario: Terminal restaurado após encerrar
+#### Scenario: Terminal restored after exiting
 
-- **WHEN** o observador encerra por `q`, por Ctrl-C como tecla, por SIGINT ou SIGTERM externos, ou por pânico
-- **THEN** a captura de mouse está desligada e o terminal volta ao estado anterior, sem emitir escapes de mouse a cada movimento
+- **WHEN** the observer exits via `q`, Ctrl-C as a key, external SIGINT or SIGTERM, or panic
+- **THEN** mouse capture is disabled and the terminal returns to its previous state, without emitting mouse escape sequences on every movement

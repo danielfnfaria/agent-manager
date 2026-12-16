@@ -282,11 +282,15 @@ mod tests {
 
     #[test]
     fn backspace_removes_one_grapheme_not_one_byte() {
-        let (console, _) = typed(Console::open(), "cor ação");
+        let (console, _) = typed(Console::open(), "color café!");
         let (console, _) = step(console, Key::Backspace, false);
-        assert_eq!(input_of(&console), "cor açã");
+        assert_eq!(input_of(&console), "color café");
         let (console, _) = step(console, Key::Backspace, false);
-        assert_eq!(input_of(&console), "cor aç", "the multi-byte ã went whole");
+        assert_eq!(
+            input_of(&console),
+            "color caf",
+            "the multi-byte é went whole"
+        );
     }
 
     #[test]

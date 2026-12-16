@@ -325,10 +325,10 @@ fn parse_pbtxt_title_handles_spaces_escapes_utf8_octal_and_malformed() {
         ),
         Some("Real \"Quoted\" \\ Path Line2".into())
     );
-    // Protobuf TextFormat encodes UTF-8 accents as 3-digit octal bytes (`ã` = 0xC3 0xA3 = \303\243).
+    // Protobuf TextFormat encodes UTF-8 accents as 3-digit octal bytes (`é` = 0xC3 0xA9 = \303\251).
     assert_eq!(
-        parse_pbtxt_title("title: \"Sess\\303\\243o Principal\""),
-        Some("Sessão Principal".into())
+        parse_pbtxt_title("title: \"Main Caf\\303\\251\""),
+        Some("Main Café".into())
     );
     assert_eq!(
         parse_pbtxt_title("title: \"Part 1\" \" Part 2\""),
@@ -344,8 +344,8 @@ fn parse_pbtxt_title_handles_spaces_escapes_utf8_octal_and_malformed() {
         Some("foox—bar".into())
     );
     assert_eq!(
-        parse_pbtxt_title("title: \"foo\\xaã\""),
-        Some("fooxaã".into())
+        parse_pbtxt_title("title: \"foo\\xaé\""),
+        Some("fooxaé".into())
     );
     assert_eq!(parse_pbtxt_title("title: \"   \""), None);
     assert_eq!(parse_pbtxt_title("title: \"unterminated"), None);
@@ -583,14 +583,11 @@ fn claude_ai_title_renders_on_border_and_explicit_rename_always_beats_subsequent
     append(
         &transcript,
         &format!(
-            "{{\"type\":\"ai-title\",\"sessionId\":\"{session_id}\",\"aiTitle\":\"Ferramentas MCP do pravawiki\"}}\n"
+            "{{\"type\":\"ai-title\",\"sessionId\":\"{session_id}\",\"aiTitle\":\"pravawiki MCP Tools\"}}\n"
         ),
     );
     observer.update_result(poller.poll());
-    assert_eq!(
-        observer.session_title(),
-        Some("Ferramentas MCP do pravawiki")
-    );
+    assert_eq!(observer.session_title(), Some("pravawiki MCP Tools"));
     let snap1 = Snapshot::from_observer(
         &observer,
         Theme::default(),
@@ -608,7 +605,7 @@ fn claude_ai_title_renders_on_border_and_explicit_rename_always_beats_subsequent
             .top
             .as_deref()
             .unwrap()
-            .starts_with("╭─ Ferramentas MCP do pravawiki ─"),
+            .starts_with("╭─ pravawiki MCP Tools ─"),
         "ai-title must render on border: {:?}",
         f1.outline_text.top
     );
@@ -616,30 +613,30 @@ fn claude_ai_title_renders_on_border_and_explicit_rename_always_beats_subsequent
     append(
         &transcript,
         &format!(
-            "{{\"type\":\"ai-title\",\"sessionId\":\"{session_id}\",\"aiTitle\":\"MCP Refinado\"}}\n"
+            "{{\"type\":\"ai-title\",\"sessionId\":\"{session_id}\",\"aiTitle\":\"Refined MCP\"}}\n"
         ),
     );
     observer.update_result(poller.poll());
-    assert_eq!(observer.session_title(), Some("MCP Refinado"));
+    assert_eq!(observer.session_title(), Some("Refined MCP"));
 
     // User runs `/rename` (`custom-title`) -> overrides `ai-title`, and later `ai-title` NEVER overwrites it.
     append(
         &transcript,
         &format!(
-            "{{\"type\":\"custom-title\",\"sessionId\":\"{session_id}\",\"customTitle\":\"Meu Nome Manual\"}}\n"
+            "{{\"type\":\"custom-title\",\"sessionId\":\"{session_id}\",\"customTitle\":\"My Manual Name\"}}\n"
         ),
     );
     observer.update_result(poller.poll());
-    assert_eq!(observer.session_title(), Some("Meu Nome Manual"));
+    assert_eq!(observer.session_title(), Some("My Manual Name"));
 
     append(
         &transcript,
         &format!(
-            "{{\"type\":\"ai-title\",\"sessionId\":\"{session_id}\",\"aiTitle\":\"Auto Repetido No Proximo Turno\"}}\n"
+            "{{\"type\":\"ai-title\",\"sessionId\":\"{session_id}\",\"aiTitle\":\"Auto Repeated Next Turn\"}}\n"
         ),
     );
     observer.update_result(poller.poll());
-    assert_eq!(observer.session_title(), Some("Meu Nome Manual"));
+    assert_eq!(observer.session_title(), Some("My Manual Name"));
     let snap2 = Snapshot::from_observer(
         &observer,
         Theme::default(),
@@ -657,7 +654,7 @@ fn claude_ai_title_renders_on_border_and_explicit_rename_always_beats_subsequent
             .top
             .as_deref()
             .unwrap()
-            .starts_with("╭─ Meu Nome Manual ─"),
+            .starts_with("╭─ My Manual Name ─"),
         "explicit rename must survive subsequent ai-title: {:?}",
         f2.outline_text.top
     );

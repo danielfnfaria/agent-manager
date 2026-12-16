@@ -1,187 +1,187 @@
 ## ADDED Requirements
 
-### Requirement: Taxa de quadros declarada e configurável
+### Requirement: Declared and configurable frame rate
 
-A interface SHALL ter uma **taxa de quadros declarada**, em quadros por segundo, com **padrão explícito de 4 quadros por segundo**, e esse valor SHALL ser configurável pelo usuário. A taxa SHALL NOT ser uma constante escondida: o valor em vigor e o padrão SHALL estar documentados onde o usuário consulta as opções.
+The interface SHALL have a **declared frame rate**, in frames per second, with an **explicit default of 4 frames per second**, and that value SHALL be user-configurable. The rate SHALL NOT be a hidden constant: the active value and the default SHALL be documented wherever the user consults options.
 
-A taxa de quadros SHALL ser o ritmo máximo da animação, isto é, do movimento que indica execução. Ela SHALL NOT limitar a latência com que uma mudança de estado chega à tela: uma mudança observada SHALL ser desenhada sem esperar o próximo quadro de animação.
+The frame rate SHALL cap the maximum animation pace — that is, the motion indicating execution. It SHALL NOT limit the latency with which a state change reaches the screen: an observed change SHALL be drawn without waiting for the next animation frame.
 
-A animação SHALL existir enquanto há **trabalho a mostrar**: a sessão ocupada **ou** pelo menos um agente em execução. O estado da sessão SHALL NOT parar a animação de um agente vivo — quem trabalha se move na tela, seja a sessão ou um agente.
+Animation SHALL run whenever there is **work to show**: the session is busy **or** at least one agent is running. The session's state SHALL NOT stop a live agent's animation — whoever is working moves on screen, whether the session or an agent.
 
-A interface SHALL NOT redesenhar quando nada mudou e nada está animando. Uma região só SHALL ser redesenhada quando o estado exibido mudou, quando o terminal foi redimensionado, ou quando a animação em curso pede um novo quadro. Como consequência observável, o painel com a sessão ociosa e sem eventos novos SHALL custar perto de zero de CPU, e o custo com a sessão ocupada SHALL crescer com a taxa de quadros e com o que muda na tela, não com o tamanho da tela.
+The interface SHALL NOT redraw when nothing has changed and nothing is animating. A region SHALL only be redrawn when the displayed state changed, when the terminal was resized, or when an ongoing animation requests a new frame. As an observable consequence, an idle panel with no new events SHALL cost near-zero CPU, and the cost while busy SHALL scale with the frame rate and with what changes on screen, not with screen size.
 
-Um valor de taxa de quadros inválido (não numérico, zero, negativo ou fora da faixa aceita) SHALL ser ignorado, SHALL fazer a interface usar o padrão, e SHALL ser comunicado na própria interface em uma linha legível, sem impedir a observação.
+An invalid frame rate value (non-numeric, zero, negative, or out of accepted range) SHALL be ignored, SHALL cause the interface to fall back to the default, and SHALL be communicated in the interface itself in one legible line, without impeding observation.
 
-#### Scenario: Sessão ocupada anima ao ritmo declarado
+#### Scenario: Busy session animates at declared rate
 
-- **WHEN** a sessão está ocupada e a taxa de quadros em vigor é N quadros por segundo
-- **THEN** a indicação de movimento do nó raiz e dos nós em execução avança, e o número de quadros de animação desenhados por segundo não excede N
+- **WHEN** the session is busy and the active frame rate is N frames per second
+- **THEN** the motion indicator on the root node and running nodes advances, and the number of animation frames drawn per second does not exceed N
 
-#### Scenario: Sessão ociosa com agentes em execução
+#### Scenario: Idle session with running agents
 
-- **WHEN** a sessão não está ocupada e há pelo menos um agente em execução
-- **THEN** a indicação de movimento dos nós em execução avança ao ritmo declarado, e o painel redesenha, apesar de a sessão estar ociosa
+- **WHEN** the session is not busy and at least one agent is running
+- **THEN** the motion indicator on running nodes advances at the declared rate, and the panel redraws even though the session is idle
 
-#### Scenario: Sessão ociosa e sem agentes não redesenha
+#### Scenario: Idle session with no running agents does not redraw
 
-- **WHEN** a sessão está ociosa, nenhum agente está em execução, a indicação é estática, e nenhum evento novo chega nem o terminal é redimensionado
-- **THEN** a interface não redesenha nenhuma região, e o custo de CPU medido do painel parado fica perto de zero
+- **WHEN** the session is idle, no agent is running, the indicator is static, and neither a new event arrives nor the terminal is resized
+- **THEN** the interface redraws no region, and the measured CPU cost of the stationary panel stays near zero
 
-#### Scenario: Mudança de estado com a sessão ociosa
+#### Scenario: State change while session is idle
 
-- **WHEN** a sessão está ociosa e um evento novo é lido, ou um agente muda de estado
-- **THEN** a região afetada é desenhada em até um segundo, apesar de nenhuma animação estar em curso
+- **WHEN** the session is idle and a new event is read, or an agent changes state
+- **THEN** the affected region is drawn within one second, even though no animation is running
 
-#### Scenario: Taxa diferente do padrão
+#### Scenario: Non-default frame rate
 
-- **WHEN** o usuário configura uma taxa de quadros válida diferente do padrão e observa uma sessão ocupada
-- **THEN** a animação passa a avançar à taxa configurada, e a taxa padrão deixa de valer
+- **WHEN** the user configures a valid frame rate different from the default and observes a busy session
+- **THEN** animation advances at the configured rate, and the default rate no longer applies
 
-#### Scenario: Taxa sem configuração
+#### Scenario: Unconfigured frame rate
 
-- **WHEN** o usuário não configurou taxa de quadros
-- **THEN** a interface usa o padrão de 4 quadros por segundo e não exibe aviso
+- **WHEN** the user has not configured a frame rate
+- **THEN** the interface uses the default of 4 frames per second and displays no warning
 
-#### Scenario: Valor de taxa inválido
+#### Scenario: Invalid frame rate value
 
-- **WHEN** a configuração traz uma taxa de quadros inválida, como texto, zero ou um número negativo
-- **THEN** a observação continua normalmente com a taxa padrão, e a interface exibe uma linha explicando que o valor foi ignorado
+- **WHEN** configuration supplies an invalid frame rate, such as text, zero, or a negative number
+- **THEN** observation continues normally at the default rate, and the interface displays a line explaining that the value was ignored
 
-### Requirement: Indicador de custo do próprio observador
+### Requirement: Own-observer cost indicator
 
-A interface SHALL exibir continuamente o **custo de CPU do próprio processo observador**, como percentual de **um núcleo**, medido como tempo de CPU consumido pelo processo sobre o tempo de parede decorrido, de modo que valores de execuções diferentes sejam comparáveis entre si. O indicador SHALL ficar na barra de título e SHALL se atualizar enquanto o painel estiver aberto, em intervalo declarado.
+The interface SHALL continuously display the **CPU cost of the observer process itself**, as a percentage of **one core**, measured as CPU time consumed by the process divided by elapsed wall-clock time, so values from different runs are comparable. The indicator SHALL sit in the title bar and SHALL update while the panel stays open, at a declared interval.
 
-A medida SHALL ser obtida pelo próprio processo, sem depender de ferramenta externa instalada pelo usuário.
+The measurement SHALL be obtained by the process itself, without depending on any external tool installed by the user.
 
-O indicador SHALL ser identificado em texto de forma compacta (`cpu N.N%`), sem repetir a palavra "observador" nem a unidade na barra, desde que a **natureza e a unidade** da medida — custo de CPU **do próprio observador**, em percentual de **um núcleo** — estejam declaradas na ajuda da linha de comando (`--help`). O indicador SHALL NOT ser apresentado como progresso de tarefa, de agente ou de sessão: SHALL NOT usar barra, medidor nem percentual de conclusão, e SHALL NOT ser confundível com um número de progresso que o Claude Code não fornece.
+The indicator SHALL be identified in compact text (`cpu N.N%`), without repeating the word "observer" or the unit in the bar, provided that the **nature and unit** of the measurement — CPU cost **of the observer itself**, as a percentage of **one core** — are declared in command-line help (`--help`). The indicator SHALL NOT be presented as task, agent, or session progress: it SHALL NOT use a bar, gauge, or completion percentage, and SHALL NOT be confusable with a progress number that Claude Code does not provide.
 
-Quando a medida não puder ser obtida, o indicador SHALL mostrar o valor como **desconhecido**, e SHALL NOT mostrar zero nem manter um valor antigo como se fosse atual.
+When the measurement cannot be obtained, the indicator SHALL show the value as **unknown**, and SHALL NOT display zero or keep a stale value as if it were current.
 
-#### Scenario: O valor aparece e se atualiza
+#### Scenario: Value appears and updates
 
-- **WHEN** o painel está aberto observando uma sessão
-- **THEN** a barra de título mostra o custo de CPU do observador como percentual de um núcleo, e o valor é recalculado no intervalo declarado enquanto o painel permanece aberto
+- **WHEN** the panel is open observing a session
+- **THEN** the title bar displays the observer's CPU cost as a percentage of one core, and the value is recomputed at the declared interval while the panel remains open
 
-#### Scenario: Valor reflete a carga
+#### Scenario: Value reflects load
 
-- **WHEN** o painel passa de sessão ociosa e sem eventos para sessão ocupada com muitos agentes
-- **THEN** o valor exibido acompanha a mudança de custo na atualização seguinte
+- **WHEN** the panel transitions from an idle session with no events to a busy session with many agents
+- **THEN** the displayed value tracks the change in cost on the next update
 
-#### Scenario: Não é progresso de tarefa
+#### Scenario: Not task progress
 
-- **WHEN** o indicador é exibido ao lado do nó da sessão e dos nós de agentes
-- **THEN** ele aparece rotulado em texto compacto (`cpu N.N%`), sem barra nem medidor, e nenhum nó exibe esse valor como andamento de trabalho
+- **WHEN** the indicator is displayed alongside the session node and agent nodes
+- **THEN** it appears labeled in compact text (`cpu N.N%`), with no bar or gauge, and no node displays this value as work progress
 
-#### Scenario: Medida indisponível
+#### Scenario: Measurement unavailable
 
-- **WHEN** o sistema operacional não permite obter o consumo de CPU do processo
-- **THEN** o indicador mostra o valor como desconhecido, nunca como zero, e o restante da interface continua atualizando normalmente
+- **WHEN** the operating system does not allow reading the process's CPU usage
+- **THEN** the indicator displays the value as unknown, never as zero, and the rest of the interface continues updating normally
 
 ## MODIFIED Requirements
 
-### Requirement: Árvore de agentes ativos
+### Requirement: Active agents tree
 
-A região do grafo SHALL apresentar os agentes **em execução** da sessão observada como uma árvore disposta na horizontal: a sessão principal na coluna mais à esquerda, e cada nível de delegação numa coluna à sua direita, ligados por conectores visíveis.
+The graph region SHALL display the **running** agents of the observed session as a horizontally arranged tree: the main session in the leftmost column, and each level of delegation in a column to its right, linked by visible connectors.
 
-A profundidade exibida SHALL ser a profundidade real: um agente disparado por outro agente SHALL aparecer na coluna seguinte à do agente que o disparou, e assim sucessivamente, sem limite fixo de níveis.
+The displayed depth SHALL be the actual depth: an agent spawned by another agent SHALL appear in the column after the agent that spawned it, and so on, with no fixed limit on levels.
 
-Cada nó da árvore SHALL ser compacto, com no máximo duas linhas de conteúdo, e SHALL apresentar:
+Each node in the tree SHALL be compact, with at most two content lines, and SHALL display:
 
-1. no título da própria borda, o nome do agente acompanhado de um quadrado na cor da família do modelo e do nome do modelo em texto;
-2. como conteúdo, a descrição da tarefa, abreviada para caber, acompanhada de um indicador de execução.
+1. in the border title itself, the agent name accompanied by a square in the model family's color and the model name in text;
+2. as content, the task description, abbreviated to fit, accompanied by a running indicator.
 
-O nó SHALL NOT exibir medidor de atividade, percentual, barra de progresso ou qualquer outro número que o Claude Code não forneça.
+The node SHALL NOT display an activity gauge, percentage, progress bar, or any other number that Claude Code does not provide.
 
-Quando o espaço não comportar todos os agentes em execução, o sistema SHALL reduzir a informação de cada nó por ordem de prioridade — primeiro o nome do agente e o modelo no título, depois o que mais for preciso — até restar apenas a descrição abreviada. A redução SHALL ser decidida posicionando de verdade cada etapa candidata e contando os agentes que cada uma esconde, e SHALL NOT ser decidida por estimativa de espaço. Esgotado isso, o sistema SHALL reduzir cada agente a uma **marca na cor da família do modelo**, sem caixa e sem texto, preservando as ligações da árvore. Só depois desse último degrau o sistema SHALL deixar de exibir agentes. A largura do nó SHALL encolher junto com a tela.
+When space cannot fit all running agents, the system SHALL reduce the information on each node in priority order — first the agent name and model in the title, then whatever else is needed — until only the abbreviated description remains. Reduction SHALL be decided by actually placing each candidate stage and counting the agents each hides, and SHALL NOT be decided by estimating space. Once that is exhausted, the system SHALL reduce each agent to a **mark in the model family's color**, with no box and no text, preserving the tree's links. Only after this final step SHALL the system stop displaying agents. Node width SHALL shrink along with the screen.
 
-Nesse último degrau a árvore comunica estrutura e quantidade, não identidade: a identificação de cada agente permanece disponível no log, e as contagens por estado, no rodapé. É a única situação em que a cor fica sem equivalente textual no próprio nó, e ela existe para caber mais agentes na tela em vez de escondê-los.
+At that final step, the tree communicates structure and count rather than identity: each agent's identification remains available in the log, and counts by state remain in the footer. This is the only situation where color lacks a textual equivalent on the node itself, and it exists to fit more agents on screen instead of hiding them.
 
-O sistema SHALL NOT deixar espaço livre suficiente para mais um nó enquanto houver agente em execução não exibido.
+The system SHALL NOT leave enough free space for one more node while any running agent is not displayed.
 
-Um agente que deixou de estar em execução SHALL sair da árvore; o registro dele permanece no log e na contagem do rodapé.
+An agent that is no longer running SHALL leave the tree; its record remains in the log and in the footer count.
 
-Um agente já encerrado que ainda é caminho para um descendente em execução SHALL ser exibido como nó de passagem, visualmente distinto de um nó ativo, para que nenhum galho apareça solto.
+An already-closed agent that is still on the path to a running descendant SHALL be displayed as a pass-through node, visually distinct from an active node, so no branch appears detached.
 
-O nó raiz SHALL usar a **mesma indicação de movimento** dos nós em execução enquanto a sessão estiver ocupada, e indicação estática quando ela estiver ociosa: quem trabalha se mexe na tela, seja a sessão ou um agente.
+The root node SHALL use the **same motion indicator** as running nodes while the session is busy, and a static indicator when it is idle: whoever is working moves on screen, whether the session or an agent.
 
-#### Scenario: Delegação em três níveis
+#### Scenario: Three-level delegation
 
-- **WHEN** a sessão tem um sub-agente em execução que por sua vez disparou outro sub-agente em execução
-- **THEN** a árvore mostra três colunas — sessão principal, o sub-agente e o sub-sub-agente — com os conectores ligando cada nó ao que o disparou
+- **WHEN** the session has a running sub-agent that in turn spawned another running sub-agent
+- **THEN** the tree shows three columns — main session, sub-agent, and sub-sub-agent — with connectors linking each node to the one that spawned it
 
-#### Scenario: Agente conclui durante a observação
+#### Scenario: Agent completes during observation
 
-- **WHEN** um agente que estava na árvore termina
-- **THEN** ele desaparece da árvore em até um segundo, e a contagem de concluídos no rodapé aumenta
+- **WHEN** an agent that was in the tree finishes
+- **THEN** it disappears from the tree within one second, and the completed count in the footer increases
 
-#### Scenario: Ancestral encerrado com descendente vivo
+#### Scenario: Closed ancestor with live descendant
 
-- **WHEN** um agente termina enquanto um descendente dele continua em execução
-- **THEN** o ancestral continua desenhado como nó de passagem, distinto de um nó ativo, e o descendente permanece ligado à sessão principal pela árvore
+- **WHEN** an agent finishes while one of its descendants continues running
+- **THEN** the ancestor remains drawn as a pass-through node, distinct from an active node, and the descendant remains linked to the main session through the tree
 
-#### Scenario: Nenhum agente em execução
+#### Scenario: No running agents
 
-- **WHEN** nenhum sub-agente está em execução
-- **THEN** a árvore mostra apenas a sessão principal e um estado vazio explícito, e as demais regiões continuam visíveis
+- **WHEN** no sub-agent is running
+- **THEN** the tree shows only the main session and an explicit empty state, and the remaining regions stay visible
 
-#### Scenario: Mais agentes ativos do que cabem
+#### Scenario: More active agents than fit
 
-- **WHEN** a quantidade de agentes em execução excede a área disponível
-- **THEN** são exibidos os níveis mais próximos da sessão principal e um indicador de quantos agentes ativos não estão sendo mostrados
+- **WHEN** the number of running agents exceeds the available area
+- **THEN** the levels closest to the main session are displayed along with an indicator of how many active agents are not being shown
 
-#### Scenario: Estado do agente não é binário
+#### Scenario: Agent state is not binary
 
-- **WHEN** um agente está interrompido, ou seu estado não pode ser determinado
-- **THEN** o nó mostra esse estado em texto, distinto de "em execução" e de "concluído", e não é tratado como ativo para efeito de permanência na árvore
+- **WHEN** an agent is interrupted, or its state cannot be determined
+- **THEN** the node shows that state in text, distinct from "running" and "completed", and is not treated as active for remaining in the tree
 
-#### Scenario: Nó compacto
+#### Scenario: Compact node
 
-- **WHEN** um agente em execução é exibido com espaço suficiente
-- **THEN** o nó mostra, no título da borda, o nome do agente com o quadrado na cor do modelo e o nome do modelo em texto e, como conteúdo, a descrição abreviada com o indicador de execução, e nada além disso
+- **WHEN** a running agent is displayed with sufficient space
+- **THEN** the node shows, in the border title, the agent name with the model-color square and the model name in text, and as content, the abbreviated description with the running indicator, and nothing else
 
-#### Scenario: Muitos agentes na tela
+#### Scenario: Many agents on screen
 
-- **WHEN** a quantidade de agentes em execução não cabe com os nós completos
-- **THEN** os nós perdem o nome do agente e o modelo do título, e depois o que mais for necessário, até restar só a descrição abreviada — e apenas então o indicador de agentes não exibidos é usado
+- **WHEN** the number of running agents does not fit with full nodes
+- **THEN** nodes drop the agent name and model from the title, and then whatever else is necessary, until only the abbreviated description remains — and only then is the hidden-agents indicator used
 
-#### Scenario: Conector apontando para o nó
+#### Scenario: Connector pointing to node
 
-- **WHEN** um nó é ligado ao que o disparou
-- **THEN** o conector termina numa seta destacada, alinhada ao centro vertical do nó de destino
+- **WHEN** a node is linked to the one that spawned it
+- **THEN** the connector ends in a highlighted arrow, aligned to the vertical center of the target node
 
-### Requirement: Tema aplicado à interface
+### Requirement: Theme applied to interface
 
-A interface SHALL obter todas as suas cores do tema resolvido pela configuração, e SHALL NOT depender de cores fixas no código.
+The interface SHALL obtain all its colors from the theme resolved from configuration, and SHALL NOT depend on hardcoded colors.
 
-A **única exceção** SHALL ser a cor da moldura quando há cor de sessão em efeito, conforme "Cor da moldura segundo a cor da sessão": nesse caso a cor vem da sessão observada ou do console do painel, e prevalece sobre a do tema. Sem cor de sessão, a moldura volta ao tema.
+The **sole exception** SHALL be the outer frame color when a session color is in effect, per "Frame color according to session color": in that case the color comes from the observed session or the panel console and overrides the theme's color. Without a session color, the frame falls back to the theme.
 
-Uma troca do tema do terminal ou da configuração SHALL se refletir no painel sem alteração de código.
+Changing the terminal theme or configuration SHALL be reflected in the panel without code changes.
 
-Um aviso de problema na configuração de tema SHALL aparecer na própria interface, em uma linha legível, sem impedir a observação.
+A warning about a theme configuration problem SHALL appear in the interface itself, in one legible line, without impeding observation.
 
-Sem tema configurado, a interface SHALL herdar frente e fundo do terminal em todas as regiões, **com uma exceção**: a barra de título e a barra de status SHALL receber um fundo próprio, para que os rótulos dessas barras se destaquem do corpo do painel. Esse fundo SHALL ser uma cor **ANSI nomeada**, nunca indexada nem RGB, de modo a continuar vindo da paleta do usuário; e o texto sobre ele SHALL usar uma cor ANSI clara, nunca a cor de reset, porque a cor de reset é escura em terminal de fundo claro e o texto desapareceria. Nenhuma outra região SHALL impor fundo.
+With no theme configured, the interface SHALL inherit foreground and background from the terminal in all regions, **with one exception**: the title bar and status bar SHALL receive their own background so their labels stand out from the panel body. That background SHALL be a **named ANSI** color, never indexed or RGB, so it still comes from the user's palette; and text over it SHALL use a light ANSI color, never the reset color, because the reset color is dark on light-background terminals and text would vanish. No other region SHALL impose a background.
 
-#### Scenario: Painel segue o terminal
+#### Scenario: Panel follows terminal
 
-- **WHEN** o usuário não configurou tema algum
-- **THEN** o painel é desenhado com as cores do terminal, e nenhuma região impõe fundo próprio além da barra de título e da barra de status
+- **WHEN** the user has not configured any theme
+- **THEN** the panel is drawn with the terminal's colors, and no region imposes its own background other than the title bar and status bar
 
-#### Scenario: Faixa das barras legível em terminal claro e escuro
+#### Scenario: Title and status bars legible in light and dark terminals
 
-- **WHEN** o usuário não configurou tema algum e observa o painel
-- **THEN** a barra de título e a barra de status aparecem com fundo em cor ANSI nomeada e texto em cor ANSI clara, legíveis tanto em terminal de fundo claro quanto escuro, e o restante do painel permanece com o fundo do terminal
+- **WHEN** the user has not configured any theme and observes the panel
+- **THEN** the title bar and status bar appear with a named ANSI background and light ANSI text, legible in both light-background and dark-background terminals, while the rest of the panel keeps the terminal background
 
-#### Scenario: Tema do usuário em vigor
+#### Scenario: User theme in effect
 
-- **WHEN** há um tema ativo válido na configuração
-- **THEN** as cores desse tema aparecem no grafo, no log e na legenda, de forma consistente entre as três regiões
+- **WHEN** a valid active theme is configured
+- **THEN** that theme's colors appear consistently across the graph, log, and legend
 
-#### Scenario: Cor de sessão prevalece sobre a do tema
+#### Scenario: Session color overrides theme color
 
-- **WHEN** há cor de sessão em efeito e o tema declara outra cor de moldura
-- **THEN** a moldura usa a cor da sessão, e as demais cores continuam vindo do tema
+- **WHEN** a session color is in effect and the theme declares a different frame color
+- **THEN** the frame uses the session color, while all other colors continue coming from the theme
 
-#### Scenario: Configuração problemática
+#### Scenario: Problematic configuration
 
-- **WHEN** a configuração de tema não pôde ser aplicada
-- **THEN** o painel continua observando a sessão, com o tema do terminal, e exibe uma linha explicando o problema
+- **WHEN** theme configuration could not be applied
+- **THEN** the panel continues observing the session using the terminal theme and displays a line explaining the problem

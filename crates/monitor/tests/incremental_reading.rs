@@ -112,7 +112,7 @@ fn restart_by_truncation() {
 fn replace(file: &std::path::Path, new: &str) {
     // New file created before the rename: the old inode still exists, so
     // the new one has a different inode.
-    let temp_file = file.with_extension("novo");
+    let temp_file = file.with_extension("new");
     fs::write(&temp_file, new).unwrap();
     fs::rename(&temp_file, file).unwrap();
 }

@@ -126,7 +126,7 @@ fn node_discovery_metadata_not_yet_written_and_completed_later() {
     .unwrap();
     let nodes = discover_nodes(&dir).unwrap();
     assert_eq!(nodes.len(), 1, "still a single node");
-    let meta = nodes[0].node.meta.as_ref().expect("meta lido");
+    let meta = nodes[0].node.meta.as_ref().expect("meta read");
     assert_eq!(meta.kind.as_deref(), Some("claude-code-guide"));
     assert_eq!(meta.model.as_deref(), Some("claude-haiku-5-5"));
     assert_eq!(meta.finished, Some(true));

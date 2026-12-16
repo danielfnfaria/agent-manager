@@ -15,7 +15,7 @@ fn directory_name_table() {
         ("/Users/dev/proj.demo", "-Users-dev-proj-demo"),
         ("/Users/dev/my project", "-Users-dev-my-project"),
         ("/Users/dev/my-project", "-Users-dev-my-project"),
-        ("/Users/dev/ação", "-Users-dev-ação"),
+        ("/Users/dev/café", "-Users-dev-café"),
         ("/a//b", "-a--b"),
         ("/tmp/x_y", "-tmp-x-y"),
     ];
@@ -121,9 +121,9 @@ fn discovery_explicit_project_wins_over_current_directory() {
 fn discovery_each_precedence_wins_over_the_next() {
     let (_t, root) = build();
     let demo = root.join("projects/-Users-dev-proj-demo");
-    let arquivo = demo.join(format!("{OLD}.jsonl"));
+    let file = demo.join(format!("{OLD}.jsonl"));
     let all = Request {
-        file: Some(arquivo.clone()),
+        file: Some(file.clone()),
         session: Some(MIDDLE.into()),
         project: Some(PathBuf::from("/Users/dev/other")),
         current_dir: PathBuf::from("/Users/dev/proj.demo"),
@@ -131,7 +131,7 @@ fn discovery_each_precedence_wins_over_the_next() {
     let r = resolve(&root, &all).unwrap();
     assert_eq!(
         (r.precedence, r.path.clone()),
-        (Precedence::ExplicitFile, arquivo)
+        (Precedence::ExplicitFile, file)
     );
 
     let r = resolve(

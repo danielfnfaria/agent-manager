@@ -384,7 +384,7 @@ fn dragging_the_divider_through_the_loop_changes_the_screen() {
         g_before.join("\n"),
         g_after.join("\n")
     );
-    let with_boxes = |g: &[String]| g.iter().any(|l| l.contains("╭ geral"));
+    let with_boxes = |g: &[String]| g.iter().any(|l| l.contains("╭ general"));
     assert!(
         with_boxes(&g_before) && !with_boxes(&g_after),
         "with the graph lower the placer must choose another step\ngraph after:\n{}",

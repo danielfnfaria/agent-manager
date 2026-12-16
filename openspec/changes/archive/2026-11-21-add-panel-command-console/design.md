@@ -1,105 +1,68 @@
 ## Context
 
-O painel já lê o evento `agent-color` que o `/color` do Claude Code grava no transcript e
-guarda a cor em `SessionState::session_color()`, last-wins. A cor nunca chegava à tela: a
-moldura era pintada com `theme.border`. A paleta RGB do Claude Code já estava em
-`theme::outline_color`, sem ninguém chamando.
+The panel already reads the `agent-color` event that Claude Code's `/color` writes to the transcript and stores the color in `SessionState::session_color()`, last-wins. That color never reached the screen: the border was painted with `theme.border`. Claude Code's RGB palette was already in `theme::outline_color`, with nothing calling it.
 
-O painel é **somente leitura** e a spec dizia, sem qualificação, que ele não oferece campo de
-entrada. Um console de comandos obriga a distinguir duas coisas que até aqui eram a mesma:
-entrada que comanda **a sessão observada** (proibida, e continua proibida) e entrada que
-comanda **o painel**.
+The panel is **read-only**, and the spec stated without qualification that it offers no input field. A command console forces a distinction between two things that until now were the same: input that commands **the observed session** (forbidden, and remains forbidden) and input that commands **the panel**.
 
 ## Goals / Non-Goals
 
 **Goals**
 
-- Uma tecla abre uma linha de comando do painel, e o primeiro comando troca a cor da moldura.
-- O painel respeita a cor que a sessão observada escolheu, sem o usuário pedir nada.
-- O usuário pode sobrepor essa cor, e pode desfazer a sobreposição.
-- A cor em efeito é legível em texto.
+- A key opens a panel command line, and the first command changes the border color.
+- The panel respects the color chosen by the observed session without the user asking for anything.
+- The user can override that color, and can undo the override.
+- The active color is readable as text.
 
 **Non-Goals**
 
-- Persistir a cor: ela vale para a execução corrente e não vira chave de configuração.
-- Enviar qualquer coisa à sessão observada — texto, comando ou sinal.
-- Outros comandos além de `color`. O console é a moldura do próximo comando, não um shell.
-- Histórico de comandos, completar com Tab, cursor que anda pela linha.
+- Persisting the color: it applies to the current run and does not become a configuration key.
+- Sending anything to the observed session — text, command, or signal.
+- Other commands beyond `color`. The console is the frame for the next command, not a shell.
+- Command history, Tab completion, or moving a cursor along the line.
 
 ## Decisions
 
-### D-a. O console ocupa a linha da barra de status
+### D-a. The console occupies the status bar row
 
-Enquanto aberto, o console **substitui** a linha da barra de status; não cria linha. Criar uma
-linha reabriria a disputa vertical (11.1) e a degradação por posicionamento real, e um console
-modal e passageiro não justifica mexer na geometria de todas as regiões. As linhas de aviso de
-configuração e de falha, acima da barra, continuam intocadas — é delas que vêm os erros.
+While open, the console **replaces** the status bar row; it does not add a row. Adding a row would reopen the vertical space competition (11.1) and real-placement degradation, and a transient modal console does not justify changing the geometry of all regions. The configuration and error warning lines above the bar remain untouched — that is where errors come from.
 
-Consequência aceita: a barra de status desaparece enquanto se digita. É o comportamento da
-linha de comando do `vim`, e o console fecha em uma tecla.
+Accepted trade-off: the status bar disappears while typing. This matches `vim`'s command line, and the console closes in a single keystroke.
 
-### D-b. A precedência mora em um lugar só
+### D-b. Precedence lives in one place
 
-`Snapshot::with_color_override` é o único ponto que decide entre a escolha do console e a do
-transcript. `Some(cor)` sobrepõe; `None` segue o transcript. Em particular
-`Some(SessionColor::Default)` — "quero o tema" — **não** é o mesmo que `None` — "quero o que a
-sessão escolher". Confundir os dois tornaria a escolha do usuário indistinguível de não ter
-escolhido.
+`Snapshot::with_color_override` is the single point deciding between the console choice and the transcript choice. `Some(color)` overrides; `None` follows the transcript. In particular, `Some(SessionColor::Default)` — "I want the theme" — is **not** the same as `None` — "I want whatever the session chooses". Conflating the two would make an explicit user choice indistinguishable from not having chosen.
 
-### D-c. Tudo que é `Role::Border` acompanha
+### D-c. Everything using `Role::Border` follows along
 
-A cor da sessão resolve o papel `Role::Border` inteiro, por `Snapshot::color(role)`: moldura
-externa, régua pontilhada do log e barra de rolagem. Pintar só a moldura externa deixaria uma
-régua verde dentro de uma moldura rosa — o usuário leria isso como defeito, e estaria certo.
-Nenhum outro papel muda: família de modelo, execução, erro e esforço continuam vindo do tema.
+The session color resolves the entire `Role::Border` role via `Snapshot::color(role)`: outer border, dotted log rule, and scrollbar. Painting only the outer border would leave a green rule inside a pink border — the user would read that as a bug, and they would be right. No other role changes: model family, running state, error, and effort still come from the theme.
 
-### D-d. `color auto` existe porque a escolha tem de ser reversível
+### D-d. `color auto` exists because the choice must be reversible
 
-Sem `auto`, sobrepor a cor seria irreversível até reiniciar o painel. `auto` limpa a
-sobreposição e a moldura volta a seguir o transcript. É o inverso de `D-b`: `default` escolhe o
-tema, `auto` escolhe não escolher.
+Without `auto`, overriding the color would be irreversible until restarting the panel. `auto` clears the override and the border goes back to following the transcript. It is the inverse of `D-b`: `default` chooses the theme, `auto` chooses not to choose.
 
-### D-e. Nome recusado no console, `Unknown` só do transcript
+### D-e. Rejected name in the console, `Unknown` only from the transcript
 
-`SessionColor::Unknown` existe para preservar o que a sessão observada gravou e o painel não
-conhece — nunca vira outra cor, e a moldura fica no tema. Um nome digitado errado no console é
-**recusado**: o console fica aberto, com a mensagem e com o texto preservado para corrigir.
-Aceitar o erro de digitação como `Unknown` esconderia o erro atrás de um comportamento válido.
+`SessionColor::Unknown` exists to preserve what the observed session wrote and the panel does not recognize — it never turns into another color, and the border stays on the theme. A mistyped name in the console is **rejected**: the console stays open, with the message and with the text preserved for correction. Accepting a typo as `Unknown` would hide the mistake behind valid behavior.
 
-### D-f. A cor em texto na barra de status
+### D-f. The color as text in the status bar
 
-Cor não é portador único de informação (achado 16). A barra ganha ` │ color <nome>`, e
-` │ color <nome> (theme)` quando o painel não pinta aquele nome — dizer só o nome seria mentir
-sobre o que está na tela. O campo só existe quando há cor em efeito: sem `/color` em lugar
-nenhum, não custa uma coluna.
+Color is not a sole carrier of information (finding 16). The bar gains ` │ color <name>`, and ` │ color <name> (theme)` when the panel does not paint that name — stating only the name would lie about what is on screen. The field exists only when a color is in effect: without `/color` anywhere, it costs zero columns.
 
-### D-g. Com o console aberto não há atalho
+### D-g. No shortcuts while the console is open
 
-A tecla digitada vira texto: `q` digita um `q`. A exceção é `Ctrl+C`, que sai de dentro do
-console pelo **mesmo** caminho de saída do atalho, com uma contabilidade de regime só. Mouse e
-redimensionamento seguem o caminho normal, então a divisória continua funcionando com o
-console aberto.
+Typed keys become text: `q` types a `q`. The exception is `Ctrl+C`, which exits from inside the console via the **same** exit path as the shortcut, with a single steady-state accounting. Mouse and resize events follow the normal path, so the divider keeps working while the console is open.
 
-### Divisão de implementação
+### Implementation breakdown
 
-`console.rs` é puro (sem terminal, sem relógio, sem `crossterm`), como `divider.rs` e
-`keys.rs`: `step(console, tecla, ctrl) -> (console, efeito)`. O laço só roteia e aplica o
-efeito. O parsing do comando e o desenho da linha ficam em lados diferentes — o console não
-sabe desenhar, o layout não sabe parsear.
+`console.rs` is pure (no terminal, no clock, no `crossterm`), like `divider.rs` and `keys.rs`: `step(console, key, ctrl) -> (console, effect)`. The loop only routes and applies the effect. Command parsing and row rendering stay on separate sides — the console does not know how to draw, and the layout does not know how to parse.
 
 ## Risks / Trade-offs
 
-- **Prender o usuário no console** é o risco real: uma linha de comando que engole o `q` e não
-  tem saída óbvia. Mitigado por quatro saídas (`Esc`, `Enter` vazio, `Backspace` vazio,
-  `Ctrl+C`) e pela linha na ajuda do `?`.
-- **Perder a barra de status enquanto digita** (D-a): aceito, em troca de não mexer na
-  geometria.
-- **A entrada cresce sem limite** se uma tecla ficar presa: teto de 80 graphemes.
-- **Apagar por byte** quebraria caractere multi-byte: o `Backspace` apaga por grapheme, como o
-  resto do painel mede.
+- **Trapping the user in the console** is the real risk: a command line that swallows `q` and has no obvious exit. Mitigated by four exits (`Esc`, empty `Enter`, empty `Backspace`, `Ctrl+C`) and by the line in the `?` help view.
+- **Losing the status bar while typing** (D-a): accepted in exchange for not touching layout geometry.
+- **Unbounded input growth** if a key gets stuck: capped at 80 graphemes.
+- **Deleting by byte** would corrupt multi-byte characters: `Backspace` deletes by grapheme, matching how the rest of the panel measures text.
 
 ## Open Questions
 
-Nenhuma. As duas decisões que eram do usuário — seguir o transcript, sobrepor pelo console, ou
-as duas; e a paleta em RGB — foram respondidas: **as duas fontes**, com o console sobrepondo, e
-os valores RGB do Claude Code.
+None. The two decisions belonging to the user — follow the transcript, override via console, or both; and the RGB palette — were answered: **both sources**, with the console overriding, and Claude Code's RGB values.

@@ -545,7 +545,7 @@ mod tests {
         AgentNode {
             id: id(name),
             meta: Some(AgentMeta {
-                kind: Some("geral".into()),
+                kind: Some("general".into()),
                 description: None,
                 tool_use_id: tool.map(ToolUseId::new),
                 depth: None,
@@ -675,11 +675,11 @@ mod tests {
     fn parentage_assumed_parent_is_flagged() {
         // No toolUseId (nothing to correlate), no parent in the meta, ghost parent and cycle.
         let nodes = vec![
-            node("sem_tool", None, None, true, false),
-            node("fantasma", Some("nao_existe"), None, true, false),
+            node("no_tool", None, None, true, false),
+            node("ghost", Some("does_not_exist"), None, true, false),
             node("c1", Some("c2"), None, true, false),
             node("c2", Some("c1"), None, true, false),
-            node("proprio", Some("proprio"), None, true, false),
+            node("self_loop", Some("self_loop"), None, true, false),
         ];
         let tree = build(&nodes, &HashMap::new());
         for a in tree.agents() {
@@ -692,7 +692,7 @@ mod tests {
     #[test]
     fn parentage_call_from_unknown_origin_is_assumed() {
         let nodes = vec![node("1", None, Some("t1"), true, false)];
-        let calls = HashMap::from([(ToolUseId::new("t1"), call(Origin::Subagent(id("sumiu"))))]);
+        let calls = HashMap::from([(ToolUseId::new("t1"), call(Origin::Subagent(id("gone"))))]);
         let a = build(&nodes, &calls);
         assert!(a.agent(&id("1")).is_some_and(|a| a.assumed_parent));
     }
